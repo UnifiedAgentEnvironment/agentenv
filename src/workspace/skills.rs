@@ -1,0 +1,608 @@
+use crate::config::{
+    canonical, git_source, Config, ConfigSource, MarketplaceType, SkillDeclaration,
+};
+use crate::{err, home, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub source: PathBuf,
+    pub identity: String,
+    pub digest: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_reference: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Selection {
+    pub path: String,
+    pub skills: BTreeMap<String, Skill>,
+}
+
+pub(super) struct Resolved {
+    pub selections: Vec<Selection>,
+    pub files: BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>,
+}
+
+pub(super) fn empty(roots: &[PathBuf]) -> Resolved {
+    Resolved {
+        selections: roots
+            .iter()
+            .map(|root| Selection {
+                path: if root == &roots[0] {
+                    ".".into()
+                } else {
+                    root.strip_prefix(&roots[0])
+                        .expect("project root")
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                skills: BTreeMap::new(),
+            })
+            .collect(),
+        files: BTreeMap::new(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Frontmatter {
+    name: String,
+    description: String,
+}
+
+struct Source {
+    inspected: PathBuf,
+    mapped: PathBuf,
+    revision: String,
+    staging: Option<tempfile::TempDir>,
+}
+
+fn git(directory: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .output()
+        .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
+    if !output.status.success() {
+        return Err(err(
+            11,
+            format!(
+                "Git {} failed: {}",
+                args[0],
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ResolveMode<'a> {
+    Preview,
+    Setup,
+    Installed(&'a [Selection]),
+}
+
+fn git_cache(remote: &str, commit: &str) -> Result<PathBuf> {
+    let key = format!("{:x}", Sha256::digest(remote.as_bytes()));
+    Ok(home()?
+        .join(".agentenv/skill-sources")
+        .join(key)
+        .join(commit))
+}
+
+fn verify_git_cache(path: &Path, commit: &str) -> Result<()> {
+    let status = git(
+        path,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ],
+    )?;
+    if !status.is_empty() || git(path, &["rev-parse", "HEAD"])? != commit {
+        return Err(err(11, format!("Managed skill source {} changed. Review and remove that cache entry, then rerun agentenv apply.", path.display())));
+    }
+    Ok(())
+}
+
+fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> Result<Source> {
+    if entry.source_type == MarketplaceType::Local {
+        let root = canonical(&config.root.join(&entry.source))?;
+        if !root.is_dir() {
+            return Err(err(
+                11,
+                format!("Local skill source {} must be a directory.", root.display()),
+            ));
+        }
+        return Ok(Source {
+            inspected: root.clone(),
+            mapped: root.clone(),
+            revision: format!("local:{}", root.display()),
+            staging: None,
+        });
+    }
+    let parsed = git_source(&entry.source)?;
+    let reference = entry
+        .reference
+        .as_deref()
+        .or(parsed.reference.as_deref())
+        .unwrap_or("HEAD");
+    let remote = if entry.source_type == MarketplaceType::Github {
+        format!(
+            "https://github.com/{}",
+            parsed.source.trim_end_matches(".git")
+        )
+    } else {
+        parsed.source
+    };
+    if let ResolveMode::Installed(selections) = mode {
+        let commit = selections
+            .iter()
+            .find_map(|selection| selection.skills.get(&entry.name))
+            .and_then(|skill| skill.revision.strip_prefix(&remote)?.strip_prefix('#'))
+            .filter(|commit| {
+                matches!(commit.len(), 40 | 64)
+                    && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .ok_or_else(|| {
+                err(
+                    11,
+                    format!(
+                        "No installed Git revision recorded for skill {:?}. Run 'agentenv apply'.",
+                        entry.name
+                    ),
+                )
+            })?;
+        let mapped = git_cache(&remote, commit)?;
+        let inspected = canonical(&mapped).map_err(|error| {
+            err(
+                11,
+                format!(
+                    "Cannot read installed Git cache for skill {:?}: {} Run 'agentenv apply'.",
+                    entry.name, error.message
+                ),
+            )
+        })?;
+        verify_git_cache(&inspected, commit)?;
+        return Ok(Source {
+            inspected,
+            mapped,
+            revision: format!("{remote}#{commit}"),
+            staging: None,
+        });
+    }
+    let staging = tempfile::tempdir()
+        .map_err(|e| err(11, format!("Cannot stage Marketplace source: {e}")))?;
+    let root = canonical(staging.path())?;
+    git(&root, &["init", "--quiet"])?;
+    git(
+        &root,
+        &[
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "--no-tags",
+            "--",
+            &remote,
+            reference,
+        ],
+    )?;
+    let commit = git(&root, &["rev-parse", "FETCH_HEAD^{commit}"])?;
+    git(&root, &["checkout", "--quiet", "--detach", &commit])?;
+    let mapped = git_cache(&remote, &commit)?;
+    if mapped.exists() {
+        verify_git_cache(&mapped, &commit)?;
+    }
+    Ok(Source {
+        inspected: root,
+        mapped,
+        revision: format!("{remote}#{commit}"),
+        staging: Some(staging),
+    })
+}
+
+fn activate(source: &Source) -> Result<()> {
+    let Some(staging) = &source.staging else {
+        return Ok(());
+    };
+    if source.mapped.is_dir() {
+        return Ok(());
+    }
+    let parent = source.mapped.parent().expect("cache parent");
+    fs::create_dir_all(parent).map_err(|e| {
+        err(
+            14,
+            format!("Cannot create skill cache {}: {e}", parent.display()),
+        )
+    })?;
+    let destination = tempfile::tempdir_in(parent).map_err(|e| {
+        err(
+            14,
+            format!("Cannot stage skill cache {}: {e}", parent.display()),
+        )
+    })?;
+    let location = staging
+        .path()
+        .to_str()
+        .ok_or_else(|| err(14, "Temporary skill cache path is not UTF-8"))?;
+    git(
+        destination.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--local",
+            "--no-hardlinks",
+            "--no-checkout",
+            "--",
+            location,
+            ".",
+        ],
+    )?;
+    let commit = git(staging.path(), &["rev-parse", "HEAD"])?;
+    git(
+        destination.path(),
+        &["checkout", "--quiet", "--detach", &commit],
+    )?;
+    match fs::rename(destination.path(), &source.mapped) {
+        Ok(()) => Ok(()),
+        Err(_) if source.mapped.is_dir() => Ok(()),
+        Err(e) => Err(err(
+            14,
+            format!(
+                "Cannot activate skill cache {}: {e}",
+                source.mapped.display()
+            ),
+        )),
+    }
+}
+
+fn frontmatter(bytes: &[u8]) -> Option<Frontmatter> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != "---" {
+        return None;
+    }
+    let mut yaml = String::new();
+    for line in lines {
+        if line == "---" {
+            return serde_yaml::from_str(&yaml).ok();
+        }
+        yaml.push_str(line);
+        yaml.push('\n');
+    }
+    None
+}
+
+fn entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
+    let error = |e| {
+        err(
+            11,
+            format!("Cannot read skill source {}: {e}", path.display()),
+        )
+    };
+    let mut entries = fs::read_dir(path)
+        .map_err(error)?
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(error)?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+fn find_candidates(
+    directory: &Path,
+    name: &str,
+    candidates: &mut Vec<(PathBuf, Frontmatter)>,
+) -> Result<()> {
+    for entry in entries(directory)? {
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| err(11, format!("Cannot inspect {}: {e}", path.display())))?;
+        if kind.is_dir() && entry.file_name() != ".git" {
+            find_candidates(&path, name, candidates)?;
+        } else if kind.is_file() && entry.file_name() == "SKILL.md" {
+            let bytes = fs::read(&path)
+                .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?;
+            if let Some(metadata) = frontmatter(&bytes).filter(|metadata| metadata.name == name) {
+                candidates.push((path, metadata));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_files(root: &Path, directory: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
+    for entry in entries(directory)? {
+        let path = entry.path();
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| err(11, format!("Cannot inspect {}: {e}", path.display())))?;
+        if kind.is_dir() {
+            read_files(root, &path, files)?;
+        } else if kind.is_file() {
+            let bytes = fs::read(&path)
+                .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?;
+            files.insert(
+                path.strip_prefix(root).expect("skill asset").to_path_buf(),
+                bytes,
+            );
+        } else {
+            return Err(err(
+                11,
+                format!(
+                    "Unsupported skill asset {}. Use regular files and directories.",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn display_source(entry: &SkillDeclaration) -> String {
+    fn directory_name(path: &str) -> String {
+        Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("directory")
+            .into()
+    }
+    match entry.source_type {
+        MarketplaceType::Local if Path::new(&entry.source).is_absolute() => {
+            directory_name(&entry.source)
+        }
+        MarketplaceType::Local | MarketplaceType::Github => entry.source.clone(),
+        MarketplaceType::Remote => {
+            if let Some(path) = entry.source.strip_prefix("file://") {
+                return format!("file://…/{}", directory_name(path));
+            }
+            if let Some((scheme, rest)) = entry.source.split_once("://") {
+                let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let authority = authority.rsplit('@').next().unwrap_or(authority);
+                let path = path.split('?').next().unwrap_or(path);
+                return format!("{scheme}://{authority}/{path}");
+            }
+            entry.source.trim_start_matches("git@").into()
+        }
+    }
+}
+
+fn read_skill(
+    source: &Source,
+    name: &str,
+    scope: &str,
+    declaration: &SkillDeclaration,
+) -> Result<(Skill, BTreeMap<PathBuf, Vec<u8>>)> {
+    let mut candidates = Vec::new();
+    find_candidates(&source.inspected, name, &mut candidates)?;
+    if candidates.len() > 1 {
+        let paths = candidates
+            .iter()
+            .map(|(path, _)| {
+                path.strip_prefix(&source.inspected)
+                    .expect("inside source")
+                    .display()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(err(
+            11,
+            format!(
+                "Skill {name:?} is ambiguous in {}. Matching SKILL.md files: {paths}.",
+                source.revision
+            ),
+        ));
+    }
+    let (path, metadata) = candidates.pop().ok_or_else(|| {
+        err(
+            11,
+            format!(
+                "No SKILL.md with frontmatter name {name:?} in {}.",
+                source.revision,
+            ),
+        )
+    })?;
+    if metadata.description.trim().is_empty() {
+        return Err(err(
+            11,
+            format!(
+                "Skill {name:?} needs a nonempty description in {}.",
+                source.revision
+            ),
+        ));
+    }
+    let directory = path.parent().expect("skill directory");
+    let relative = directory
+        .strip_prefix(&source.inspected)
+        .expect("under source");
+    let mut files = BTreeMap::new();
+    read_files(directory, directory, &mut files)?;
+    let mut digest = Sha256::new();
+    for (path, bytes) in &files {
+        let encoded = path.to_str().ok_or_else(|| {
+            err(
+                11,
+                format!("Skill asset path {} is not UTF-8.", path.display()),
+            )
+        })?;
+        if path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .chars()
+                .any(|ch| ch.is_control() || ch == '\\')
+        }) {
+            return Err(err(
+                11,
+                format!("Skill asset has unsafe path {}.", path.display()),
+            ));
+        }
+        digest.update((encoded.len() as u64).to_le_bytes());
+        digest.update(encoded);
+        digest.update(Sha256::digest(bytes));
+    }
+    Ok((
+        Skill {
+            name: name.into(),
+            description: metadata.description,
+            source: source.mapped.join(relative),
+            identity: format!("{}/{}", source.revision, relative.display()),
+            digest: format!("{:x}", digest.finalize()),
+            revision: source.revision.clone(),
+            scope: scope.into(),
+            source_kind: match declaration.source_type {
+                MarketplaceType::Github => "GitHub",
+                MarketplaceType::Remote => "Remote Git",
+                MarketplaceType::Local => "Local",
+            }
+            .into(),
+            source_reference: display_source(declaration),
+        },
+        files,
+    ))
+}
+
+struct Resolver<'a> {
+    config: &'a Config,
+    mode: ResolveMode<'a>,
+    diagnostics: ConfigSource<'a>,
+    sources: BTreeMap<(MarketplaceType, String), Source>,
+    selected: BTreeMap<String, Skill>,
+    files: BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>,
+}
+
+impl Resolver<'_> {
+    fn declarations(
+        &mut self,
+        skills: &[SkillDeclaration],
+        prefix: &str,
+        scope: &str,
+    ) -> Result<BTreeMap<String, Skill>> {
+        let mut selected = BTreeMap::new();
+        for (index, entry) in skills.iter().enumerate() {
+            let field = format!("{prefix}.skills[{index}].name");
+            let error = |message| {
+                self.diagnostics.issue(
+                    &field,
+                    &entry.name,
+                    "one available and unambiguous skill",
+                    message,
+                    "Correct the skill name or source, then rerun agentenv apply.",
+                )
+            };
+            let key = (
+                entry.source_type.clone(),
+                format!(
+                    "{}#{}",
+                    entry.source,
+                    entry.reference.as_deref().unwrap_or("")
+                ),
+            );
+            if !self.sources.contains_key(&key) {
+                let source = source(self.config, entry, self.mode).map_err(|cause| {
+                    error(format!(
+                        "Cannot open skill source {:?}: {}",
+                        entry.source, cause.message
+                    ))
+                })?;
+                self.sources.insert(key.clone(), source);
+            }
+            let (skill, files) = read_skill(&self.sources[&key], &entry.name, scope, entry)
+                .map_err(|cause| error(cause.message))?;
+            if let Some(previous) = self.selected.get(&entry.name) {
+                if previous.identity != skill.identity || previous.digest != skill.digest {
+                    return Err(error(format!(
+                        "Skill name conflict for {:?} between {} and {}.",
+                        skill.name, previous.identity, skill.identity
+                    )));
+                }
+            }
+            self.files.insert(skill.identity.clone(), files);
+            self.selected.insert(skill.name.clone(), skill.clone());
+            selected.insert(skill.name.clone(), skill);
+        }
+        Ok(selected)
+    }
+}
+
+pub(super) fn resolve(
+    config: &Config,
+    roots: &[PathBuf],
+    mode: ResolveMode<'_>,
+) -> Result<Resolved> {
+    let manifest = config.root.join("project.yaml");
+    let text = fs::read_to_string(&manifest)
+        .map_err(|e| err(11, format!("Cannot read {}: {e}", manifest.display())))?;
+    let mut resolver = Resolver {
+        config,
+        mode,
+        diagnostics: ConfigSource::new(&manifest, &text),
+        sources: BTreeMap::new(),
+        selected: BTreeMap::new(),
+        files: BTreeMap::new(),
+    };
+    let project = &config.manifest.project;
+    let mut scoped = vec![resolver.declarations(&project.skills, "project", ".")?];
+    for (index, path) in project.paths.iter().enumerate() {
+        scoped.push(resolver.declarations(
+            &path.skills,
+            &format!("project.paths[{index}]"),
+            &path.path,
+        )?);
+    }
+    if matches!(mode, ResolveMode::Setup) {
+        for source in resolver.sources.values() {
+            activate(source)?;
+        }
+    }
+    let selections = scoped
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let mut ancestors: Vec<_> = (0..roots.len())
+                .filter(|&ancestor| roots[index].starts_with(&roots[ancestor]))
+                .collect();
+            ancestors.sort_by_key(|&ancestor| roots[ancestor].components().count());
+            let mut skills = BTreeMap::new();
+            for ancestor in ancestors {
+                for (name, skill) in &scoped[ancestor] {
+                    skills.entry(name.clone()).or_insert_with(|| skill.clone());
+                }
+            }
+            Selection {
+                path: if index == 0 {
+                    ".".into()
+                } else {
+                    project.paths[index - 1].path.clone()
+                },
+                skills,
+            }
+        })
+        .collect();
+    Ok(Resolved {
+        selections,
+        files: resolver.files,
+    })
+}

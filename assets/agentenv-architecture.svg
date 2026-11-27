@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-labelledby="title desc">
+  <title id="title">AgentEnv configuration and workspace architecture</title>
+  <desc id="desc">A private project configuration and a code repository flow through AgentEnv into managed project files and isolated Codex and Claude Code environments.</desc>
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#0c252d"/><stop offset="1" stop-color="#07191f"/></linearGradient>
+    <linearGradient id="lime" x2="1"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#22d3b6"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".25"/></filter>
+  </defs>
+  <rect width="1200" height="470" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="8" rx="4" fill="url(#lime)"/>
+  <g font-family="Inter, ui-sans-serif, system-ui, sans-serif">
+    <text x="52" y="62" fill="#a3e635" font-size="15" font-weight="800" letter-spacing="3">UNIFIED AGENT ENVIRONMENT</text>
+    <text x="52" y="105" fill="#e2f1f4" font-size="30" font-weight="750">One private source of truth. Consistent local workspaces.</text>
+    <text x="52" y="136" fill="#7c9ea8" font-size="16">Portable project policy stays separate from machine-specific checkout state.</text>
+  </g>
+  <g filter="url(#shadow)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <rect x="52" y="184" width="286" height="222" rx="16" fill="#102b34" stroke="#2da8b3" stroke-width="2"/>
+    <text x="76" y="218" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="1.5">PRIVATE PROJECT CONFIG</text>
+    <text x="76" y="257" fill="#e2f1f4" font-size="18" font-weight="700">project.yaml</text>
+    <text x="76" y="288" fill="#a9c5cb" font-size="14">Marketplaces · profiles</text>
+    <text x="76" y="312" fill="#a9c5cb" font-size="14">Plugins · skills · project paths</text>
+    <text x="76" y="336" fill="#a9c5cb" font-size="14">Agents · environment · specs</text>
+    <path d="M76 358h238" stroke="#24434c"/>
+    <text x="76" y="384" fill="#7c9ea8" font-size="13">Local checkout path is stored locally</text>
+
+    <rect x="457" y="184" width="286" height="222" rx="16" fill="#102b34" stroke="#a78bfa" stroke-width="2"/>
+    <text x="481" y="218" fill="#a78bfa" font-size="13" font-weight="800" letter-spacing="1.5">AGENTENV</text>
+    <text x="481" y="262" fill="#e2f1f4" font-size="21" font-weight="750">config</text>
+    <text x="481" y="292" fill="#a9c5cb" font-size="14">Create or edit policy</text>
+    <text x="481" y="330" fill="#e2f1f4" font-size="21" font-weight="750">apply</text>
+    <text x="481" y="360" fill="#a9c5cb" font-size="14">Resolve · validate · reconcile</text>
+    <rect x="481" y="378" width="110" height="7" rx="4" fill="url(#lime)"/>
+
+    <rect x="862" y="184" width="286" height="222" rx="16" fill="#102b34" stroke="#2da8b3" stroke-width="2"/>
+    <text x="886" y="218" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="1.5">LOCAL WORKSPACE</text>
+    <text x="886" y="257" fill="#e2f1f4" font-size="17" font-weight="700">Code checkout</text>
+    <text x="886" y="286" fill="#a9c5cb" font-size="14">Managed instructions &amp; specs</text>
+    <text x="886" y="310" fill="#a9c5cb" font-size="14">Scoped profiles, hooks &amp; skills</text>
+    <path d="M886 334h238" stroke="#24434c"/>
+    <text x="886" y="362" fill="#a3e635" font-size="15" font-weight="700">Codex</text>
+    <text x="1004" y="362" fill="#a3e635" font-size="15" font-weight="700">Claude Code</text>
+    <text x="886" y="388" fill="#7c9ea8" font-size="12">Each agent runs with an isolated home</text>
+  </g>
+  <g fill="none" stroke="url(#lime)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M354 294h86"/><path d="m428 284 12 10-12 10"/>
+    <path d="M759 294h86"/><path d="m833 284 12 10-12 10"/>
+  </g>
+  <text x="52" y="446" fill="#7c9ea8" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">Configuration contract: UAC manifest · uae@v1</text>
+</svg>

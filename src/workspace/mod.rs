@@ -1,0 +1,50 @@
+mod diagnostics;
+mod guidance;
+mod mapping;
+mod skills;
+mod state;
+
+pub(crate) use diagnostics::check_installed;
+pub use diagnostics::{doctor, doctor_installed, doctor_with_progress};
+pub use mapping::apply;
+pub use state::{
+    cleanup, cleanup_with_progress, discover, get, id, init, list, path_status, preview, state_dir,
+    Link, Workspace,
+};
+
+fn available_config(config: &crate::config::Config) -> crate::config::Config {
+    let mut available = config.clone();
+    available.manifest.agents.retain(|agent| {
+        crate::find_executable(if agent == "claude-code" {
+            "claude"
+        } else {
+            "codex"
+        })
+        .is_some()
+    });
+    available.manifest.project.plugins.retain(|plugin| {
+        plugin.agents.is_empty()
+            || plugin
+                .agents
+                .iter()
+                .any(|agent| available.manifest.agents.contains(agent))
+    });
+    available
+}
+
+fn available_profiles(
+    config: &crate::config::Config,
+    profiles: Vec<crate::profiles::ActiveProfile>,
+) -> Vec<crate::profiles::ActiveProfile> {
+    profiles
+        .into_iter()
+        .filter(|profile| {
+            profile.profile.agents.is_empty()
+                || profile
+                    .profile
+                    .agents
+                    .iter()
+                    .any(|agent| config.manifest.agents.contains(agent))
+        })
+        .collect()
+}

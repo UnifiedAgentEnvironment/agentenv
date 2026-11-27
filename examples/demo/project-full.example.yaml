@@ -1,0 +1,82 @@
+kind: project
+apiVersion: uae@v1
+id: dummy-project-config
+name: Project Example
+version: 1.0.0
+
+agents:
+  - id: codex
+  - id: claude-code
+
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+  - key: DISABLE_ERROR_REPORTING
+    value: 1
+  - key: CLAUDE_CODE_ENABLE_TELEMETRY
+    value: 0
+  - key: CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY
+    value: 1
+  - key: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    value: 1
+
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
+
+marketplaces:
+  - type: github
+    source: UnifiedAgentEnvironment/dummy-marketplace
+    artefacts:
+      - agents: false
+      - plugins: false
+      - mcp: false
+    agentenv: true
+  - type: github
+    source: DietrichGebert/ponytail
+    ref: v5.3.3
+  - type: github
+    source: GoogleChrome/modern-web-guidance
+
+plugins:
+  - id: ponytail@ponytail
+  - id: modern-web-guidance@googlechrome
+
+project:
+  repository:
+    type: github
+    source: UnifiedAgentEnvironment/dummy-project-repo
+  profiles:
+    - id: base@dummy-marketplace
+  skills:
+    - type: github
+      source: wshobson/agents
+      name: architecture-patterns
+    - type: remote
+      source: https://github.com/github/awesome-copilot
+      name: git-commit
+    - type: local
+      source: ./skills
+      name: hello-world
+  paths:
+    - path: frontend
+      profiles:
+        - id: react@dummy-marketplace
+      skills:
+        - type: github
+          source: wshobson/agents
+          name: tailwind-design-system
+        - type: remote
+          source: https://github.com/wshobson/agents
+          name: modern-javascript-patterns
+    - path: playwright
+      profiles:
+        - id: playwright@dummy-marketplace
+      skills:
+        - type: github
+          source: openai/skills
+          name: playwright

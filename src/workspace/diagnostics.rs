@@ -1,0 +1,238 @@
+use super::guidance;
+use super::mapping::{
+    exclude_path, excluded, exclusion, exclusion_for_copy, link_valid, project_roots, read_copy,
+    remote_matches, specification_links, validate_checkout_path,
+};
+use super::skills;
+use super::state::{CopyRecord, Workspace};
+use crate::config::{load, repository_source};
+use crate::profiles;
+use crate::{Check, Result};
+
+pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
+    check_workspace(workspace, skills::ResolveMode::Preview, &mut |_| Ok(()))
+}
+
+pub fn doctor_with_progress(
+    workspace: &Workspace,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
+    check_workspace(workspace, skills::ResolveMode::Preview, progress)
+}
+
+pub fn doctor_installed(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
+    check_workspace(
+        workspace,
+        skills::ResolveMode::Installed(&workspace.selections),
+        &mut |_| Ok(()),
+    )
+}
+
+pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
+    let (_, code) = check_workspace(
+        workspace,
+        skills::ResolveMode::Installed(&workspace.selections),
+        &mut |_| Ok(()),
+    )?;
+    Ok(code)
+}
+
+fn check_workspace(
+    workspace: &Workspace,
+    mode: skills::ResolveMode<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
+    progress("Validate project configuration")?;
+    let config = load(&workspace.config_root).map_err(|mut error| {
+        error.code = 17;
+        error
+    })?;
+    let mut checks = Vec::new();
+    let Some(target) = &workspace.target_root else {
+        return Ok((
+            vec![Check::fail(
+                "workspace.target",
+                "Run agentenv apply --target <repo>",
+            )],
+            17,
+        ));
+    };
+    progress("Check repository and workspace state")?;
+    checks.push(Check::new(
+        "workspace.source",
+        repository_source(&config)? == workspace.repository_source,
+        "Repository source matches workspace state. Run agentenv apply after correcting the checkout origin or project.repository.",
+    ));
+    checks.push(Check::new(
+        "workspace.manifest",
+        config.digest == workspace.manifest_digest && profiles::selection_digest(&config)? == workspace.profile_selection_digest,
+        "Project manifest and private profile selection match installed state. Run agentenv apply after editing private configuration.",
+    ));
+    checks.push(Check::new(
+        "repository.origin",
+        remote_matches(target, &repository_source(&config)?).is_ok(),
+        "Target Git origin matches project.repository. Correct the origin or project.yaml if this fails.",
+    ));
+    let roots = match project_roots(&config, target) {
+        Ok(roots) => roots,
+        Err(error) => {
+            checks.push(Check::fail("workspace.layout", error.message));
+            return Ok((checks, 17));
+        }
+    };
+    progress("Resolve profiles and skills")?;
+    let available = super::available_config(&config);
+    let resolved = if available.manifest.agents.is_empty() {
+        skills::empty(&roots)
+    } else {
+        skills::resolve(&config, &roots, mode).map_err(|mut error| {
+            error.code = 17;
+            error
+        })?
+    };
+    let active_profiles = if matches!(mode, skills::ResolveMode::Installed(_)) {
+        workspace.active_profiles.clone()
+    } else {
+        if available.manifest.agents.is_empty() {
+            Vec::new()
+        } else {
+            super::available_profiles(&available, profiles::active(&config)?)
+        }
+    };
+    let planned =
+        guidance::plan(&available, &roots, &resolved, &active_profiles).map_err(|mut error| {
+            error.code = 17;
+            error
+        })?;
+    let expected = specification_links(&config, &roots, target);
+    let copies: Vec<_> = planned
+        .iter()
+        .map(|(path, bytes)| CopyRecord::new(path.clone(), bytes))
+        .collect();
+    checks.push(Check::new(
+        "workspace.layout",
+        roots == workspace.project_roots && expected == workspace.links && copies == workspace.copies
+            && resolved.selections == workspace.selections && active_profiles == workspace.active_profiles && workspace.generated.is_empty(),
+        "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentenv apply after changes.",
+    ));
+    for selection in &resolved.selections {
+        let recorded = workspace
+            .selections
+            .iter()
+            .find(|prior| selection.path == prior.path);
+        for skill in selection.skills.values() {
+            checks.push(Check::new(
+                format!("skills.{}.{}", selection.path, skill.name),
+                recorded.and_then(|prior| prior.skills.get(&skill.name)) == Some(skill),
+                format!("Skill {} in {} matches {}. Review source changes and run agentenv apply if this fails.", skill.name, selection.path, skill.source.display()),
+            ));
+        }
+    }
+    let exclude = exclude_path(target)?;
+    progress("Compare managed files and links")?;
+    for link in &expected {
+        let ok = link_valid(link)
+            && validate_checkout_path(&link.target, &link.relative, target).is_ok()
+            && excluded(&exclude, &exclusion(&link.relative)?)?;
+        checks.push(Check::new(
+            format!("link.{}", link.relative.display()),
+            ok,
+            format!(
+                "Managed link {} points to {} and is Git-excluded. Run agentenv apply if it fails.",
+                link.target.display(),
+                link.source.display()
+            ),
+        ));
+    }
+    for file in &copies {
+        let relative = file.path.strip_prefix(target).expect("checkout copy");
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            if relative.starts_with(".agentenv/git-hooks")
+                || relative.starts_with(".agentenv/profile-assets")
+            {
+                std::fs::metadata(&file.path)
+                    .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+            } else {
+                true
+            }
+        };
+        #[cfg(not(unix))]
+        let executable = true;
+        let ok = validate_checkout_path(&file.path, relative, target).is_ok()
+            && excluded(&exclude, &exclusion_for_copy(relative)?)?
+            && read_copy(&file.path)
+                .ok()
+                .flatten()
+                .is_some_and(|bytes| file.matches(&bytes))
+            && executable;
+        checks.push(Check::new(
+            format!("copy.{}", relative.display()), ok,
+            format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentenv apply if it fails.", file.path.display()),
+        ));
+    }
+    if let Some(hooks_path) = &workspace.git_hooks_path {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(target)
+            .args(["config", "--get", "core.hooksPath"])
+            .output();
+        let current = output
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        checks.push(Check::new(
+            "git.hooksPath",
+            current.as_deref() == hooks_path.to_str(),
+            "Git worktree uses the AgentEnv hook directory. Run agentenv apply to restore it.",
+        ));
+    }
+    progress("Check native agent registrations")?;
+    for agent in &config.manifest.agents {
+        let native = if agent == "claude-code" {
+            "claude"
+        } else {
+            "codex"
+        };
+        if crate::find_executable(native).is_none() {
+            checks.push(Check::skip(
+                format!("agent.{native}"),
+                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
+            ));
+            continue;
+        }
+        checks.push(Check::new(
+            format!("marketplace.{native}"),
+            crate::runtime::marketplaces_current(native, target, &config),
+            format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentenv apply if this fails.", target.display()),
+        ));
+        checks.push(Check::new(
+            format!("plugins.{native}"),
+            crate::runtime::plugins_current(native, target, target, &config),
+            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
+        ));
+        if native == "claude" {
+            checks.push(Check::new(
+                "claude.settings",
+                crate::runtime::claude_home_clean(target, &config),
+                format!("Managed Claude settings are clean for {}. Remove unexpected settings if this fails.", target.display()),
+            ));
+        }
+    }
+    checks.push(Check::new(
+        "skills.behavior",
+        true,
+        "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
+    ));
+    progress("Summarize findings")?;
+    let code = if checks
+        .iter()
+        .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))
+    {
+        0
+    } else {
+        17
+    };
+    Ok((checks, code))
+}

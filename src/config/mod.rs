@@ -1,0 +1,18 @@
+mod diagnostics;
+mod parser;
+mod source;
+mod types;
+mod version;
+
+pub(crate) use diagnostics::ConfigSource;
+pub use parser::{load, normalize_manifest, public_manifest, valid_identifier, validate_text};
+pub use source::{
+    canonical, git_source, inside, marketplace_source, repository_source, safe_relative,
+};
+pub use types::{
+    Artefact, Config, DocumentSource, Documentation, EnvVar, GitSource, Manifest, Marketplace,
+    MarketplaceType, Plugin, ProfileDeclaration, Project, ProjectPath, Repository,
+    SkillDeclaration, SpecSystem, Specification,
+};
+
+pub(crate) use version::version_matches;

@@ -1,0 +1,126 @@
+pub mod config;
+pub mod console;
+pub mod profiles;
+pub mod project;
+pub mod runtime;
+pub mod ui;
+pub mod workspace;
+
+use serde::Serialize;
+use std::fmt;
+use std::path::PathBuf;
+
+pub type Result<T> = std::result::Result<T, AppError>;
+
+#[derive(Debug)]
+pub struct AppError {
+    pub code: i32,
+    pub message: String,
+    pub title: Option<String>,
+    pub context: Option<Box<ErrorContext>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorContext {
+    pub file: Option<PathBuf>,
+    pub line: Option<usize>,
+    pub field: Option<String>,
+    pub expected: Option<String>,
+    pub found: Option<String>,
+    pub help: Option<String>,
+}
+
+impl AppError {
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn with_context(mut self, context: ErrorContext) -> Self {
+        self.context = Some(Box::new(context));
+        self
+    }
+}
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+impl std::error::Error for AppError {}
+
+pub fn err(code: i32, message: impl Into<String>) -> AppError {
+    AppError {
+        code,
+        message: message.into(),
+        title: None,
+        context: None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    pub id: String,
+    pub status: String,
+    pub mandatory: bool,
+    pub message: String,
+}
+impl Check {
+    pub fn new(id: impl Into<String>, passed: bool, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: if passed { "PASS" } else { "FAIL" }.into(),
+            mandatory: true,
+            message: message.into(),
+        }
+    }
+    pub fn fail(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(id, false, message)
+    }
+    pub fn skip(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: "SKIP".into(),
+            mandatory: false,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn home() -> Result<PathBuf> {
+    std::env::var_os("AGENTENV_USER_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| err(1, "Cannot determine user home directory"))
+}
+
+pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let extensions: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or(".EXE;.CMD;.BAT".into())
+        .split(';')
+        .map(str::to_string)
+        .collect();
+    for directory in std::env::split_paths(&path) {
+        #[cfg(windows)]
+        {
+            for extension in &extensions {
+                let candidate = directory.join(format!("{name}{extension}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let candidate = directory.join(name);
+            if let Ok(metadata) = candidate.metadata() {
+                if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}

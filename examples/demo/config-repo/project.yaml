@@ -1,0 +1,42 @@
+kind: project
+apiVersion: uae@v1
+id: demo
+name: Demo Project
+version: 1.0.0
+
+agents:
+  - id: codex
+  - id: claude-code
+
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
+
+marketplaces: []
+plugins: []
+
+project:
+  repository:
+    type: github
+    source: UnifiedAgentEnvironment/dummy-project-repo
+    ref: main
+  profiles: []
+  skills:
+    - type: local
+      source: ./skills
+      name: demo-context
+  paths:
+    - path: frontend
+      profiles: []
+      skills: []
+    - path: backend
+      profiles: []
+      skills: []

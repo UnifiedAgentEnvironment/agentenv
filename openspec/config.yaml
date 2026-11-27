@@ -1,0 +1,12 @@
+schema: spec-driven
+context: |
+  agentenv is a Rust CLI for private project configuration,
+  local Git checkout reconciliation, and isolated Codex/Claude execution.
+  The current manifest API is uae@v1. The behavior in
+  openspec/specs is the supported contract.
+rules:
+  specs:
+    - Describe observable behavior with requirements and WHEN/THEN scenarios.
+    - Keep requirements limited to named AgentEnv capabilities; do not infer roadmap features.
+  design:
+    - Keep command handling, terminal input, manifest parsing, project configuration, workspace state, and native agent runtime separate.

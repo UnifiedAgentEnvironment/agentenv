@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
+  <title id="title">AgentEnv commands and terminal workflow</title>
+  <desc id="desc">The config editor has three tabs. Apply and doctor reconcile and inspect the workspace. Workspace selection loads a checkout, and start launches an isolated agent.</desc>
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#0c252d"/><stop offset="1" stop-color="#07191f"/></linearGradient>
+    <linearGradient id="accent" x2="1"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#22d3b6"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".22"/></filter>
+  </defs>
+  <rect width="1200" height="560" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="8" rx="4" fill="url(#accent)"/>
+  <g font-family="Inter, ui-sans-serif, system-ui, sans-serif">
+    <text x="52" y="62" fill="#a3e635" font-size="15" font-weight="800" letter-spacing="3">THE AGENTENV WORKFLOW</text>
+    <text x="52" y="104" fill="#e2f1f4" font-size="30" font-weight="750">Configure once. Apply and inspect whenever the project changes.</text>
+    <text x="52" y="135" fill="#7c9ea8" font-size="16">Interactive screens share one visual language, with layouts shaped for each task.</text>
+  </g>
+  <g filter="url(#shadow)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <rect x="52" y="176" width="530" height="314" rx="16" fill="#10252e" stroke="#2da8b3" stroke-width="2"/>
+    <rect x="52" y="176" width="530" height="48" rx="16" fill="#12323c"/>
+    <rect x="52" y="208" width="530" height="16" fill="#12323c"/>
+    <text x="76" y="207" fill="#a3e635" font-size="15" font-weight="800">&gt;_</text>
+    <text x="113" y="207" fill="#e2f1f4" font-size="15" font-weight="750">agentenv</text>
+    <rect x="477" y="188" width="82" height="25" rx="7" fill="#241e35" stroke="#a78bfa"/>
+    <text x="494" y="205" fill="#c4a7ff" font-size="12" font-weight="700">CONFIG</text>
+    <text x="76" y="257" fill="#e2f1f4" font-size="16" font-weight="700">Project configuration</text>
+    <rect x="76" y="274" width="150" height="40" rx="8" fill="#17414b" stroke="#2dd4bf"/>
+    <text x="97" y="299" fill="#a3e635" font-size="13" font-weight="700">Project Settings</text>
+    <rect x="236" y="274" width="146" height="40" rx="8" fill="#102b34" stroke="#24434c"/>
+    <text x="260" y="299" fill="#a9c5cb" font-size="13">Marketplaces</text>
+    <rect x="392" y="274" width="164" height="40" rx="8" fill="#102b34" stroke="#24434c"/>
+    <text x="410" y="299" fill="#a9c5cb" font-size="13">Project Paths</text>
+    <rect x="76" y="334" width="220" height="118" rx="10" fill="#0c252d" stroke="#24434c"/>
+    <rect x="76" y="334" width="4" height="118" rx="2" fill="#2dd4bf"/>
+    <text x="96" y="360" fill="#2dd4bf" font-size="12" font-weight="800">PROJECT SETTINGS</text>
+    <text x="96" y="388" fill="#e2f1f4" font-size="13">Information</text>
+    <text x="96" y="411" fill="#e2f1f4" font-size="13">Agents · Environment</text>
+    <text x="96" y="434" fill="#e2f1f4" font-size="13">Specification · Repository</text>
+    <rect x="314" y="334" width="242" height="118" rx="10" fill="#0c252d" stroke="#24434c"/>
+    <rect x="314" y="334" width="4" height="118" rx="2" fill="#a78bfa"/>
+    <text x="334" y="360" fill="#c4a7ff" font-size="12" font-weight="800">DETAIL / EDITOR</text>
+    <text x="334" y="389" fill="#7c9ea8" font-size="13">Select a setting to inspect,</text>
+    <text x="334" y="412" fill="#7c9ea8" font-size="13">edit values, browse paths,</text>
+    <text x="334" y="435" fill="#7c9ea8" font-size="13">or manage scoped selections.</text>
+    <text x="76" y="472" fill="#7c9ea8" font-size="12">Tab changes page · Enter opens · Esc back · F10 save</text>
+
+    <rect x="618" y="176" width="530" height="144" rx="16" fill="#102b34" stroke="#a78bfa" stroke-width="2"/>
+    <text x="646" y="211" fill="#c4a7ff" font-size="13" font-weight="800" letter-spacing="1">RECONCILE</text>
+    <text x="646" y="250" fill="#e2f1f4" font-size="18" font-weight="700">agentenv apply</text>
+    <text x="646" y="280" fill="#a9c5cb" font-size="14">Resolve sources · apply managed rules · verify</text>
+    <rect x="646" y="296" width="466" height="6" rx="3" fill="#193a44"/>
+    <rect x="646" y="296" width="282" height="6" rx="3" fill="url(#accent)"/>
+
+    <rect x="618" y="344" width="252" height="146" rx="16" fill="#102b34" stroke="#2da8b3" stroke-width="2"/>
+    <text x="644" y="379" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="1">INSPECT</text>
+    <text x="644" y="418" fill="#e2f1f4" font-size="17" font-weight="700">agentenv doctor</text>
+    <text x="644" y="448" fill="#a9c5cb" font-size="13">Check drift and managed state</text>
+    <text x="644" y="472" fill="#7c9ea8" font-size="12">Results stay visible in the TUI</text>
+
+    <rect x="896" y="344" width="252" height="146" rx="16" fill="#102b34" stroke="#2da8b3" stroke-width="2"/>
+    <text x="922" y="379" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="1">LOAD &amp; START</text>
+    <text x="922" y="418" fill="#e2f1f4" font-size="17" font-weight="700">workspace · start</text>
+    <text x="922" y="448" fill="#a9c5cb" font-size="13">Select a checkout, launch agent</text>
+    <text x="922" y="472" fill="#7c9ea8" font-size="12">Isolated Codex / Claude homes</text>
+  </g>
+  <g fill="none" stroke="url(#accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M590 248h17"/><path d="m600 240 8 8-8 8"/>
+    <path d="M750 328v10"/><path d="m742 332 8 8 8-8"/>
+    <path d="M882 417h10"/><path d="m886 409 8 8-8 8"/>
+  </g>
+  <text x="52" y="532" fill="#7c9ea8" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">Process screens show steps and live details; workspace selection shows a list and selected workspace details.</text>
+</svg>

@@ -1,0 +1,27 @@
+# agentenv OpenSpec
+
+**Contract version:** 1.0.0
+
+`config.yaml` selects the `spec-driven` schema. The supported behavior is in `specs/<capability>/spec.md`.
+
+## Capabilities
+
+- [Project manifest](specs/project-manifest/spec.md)
+- [Configuration TUI](specs/configuration-tui/spec.md)
+- [Workspace apply](specs/workspace-apply/spec.md)
+- [Agent start](specs/agent-start/spec.md)
+- [Marketplaces and plugins](specs/marketplaces-and-plugins/spec.md)
+- [Marketplace profiles](specs/marketplace-profiles/spec.md)
+- [Standalone skills](specs/standalone-skills/spec.md)
+- [Diagnostics and output](specs/diagnostics-and-output/spec.md)
+- [Installation](specs/installation/spec.md)
+
+## Try the CLI
+
+Build with `cargo build --release --locked` and inspect `target/release/agentenv --help`. Run `agentenv config PROJECT_CONFIG_DIR` in an interactive terminal to create or edit the project configuration, then run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR`. From inside the checkout, run `agentenv start codex resume` or `agentenv start claude`.
+
+The local example uses an isolated temporary home and no network marketplaces: `cargo build --locked && ./examples/demo/run-demo.sh`. It creates a private configuration and a Git checkout with two project paths, then prints their paths for inspection.
+
+## Change state
+
+The capability specifications in `specs/` are the current contract. There are no active change proposals or unarchived changes under `changes/`, so there is nothing additional to archive. The `openspec` CLI is not required by this repository workflow; synchronization is maintained directly in the capability specifications and this index.

@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "ratatui": {
+      "commit": "0ab214b6298c088872f44a8f02952bef8614014c",
+      "computedHash": "0c139990a9eba36f04d4fa95d954bed286b3cb7ea2fb4e7c4eec521f295bb087",
+      "skillPath": "frameworks/ratatui/SKILL.md",
+      "source": "CodeAtCode/oss-ai-skills",
+      "sourceType": "github"
+    },
+    "rust-skills": {
+      "commit": "0e94a9e517cb2539bfd30694f5d785f610c27374",
+      "computedHash": "eb4cf75480d31d48bd1ff4f4ac7d9eabe19b50e294d3166fc558b9d8adf526c4",
+      "skillPath": "SKILL.md",
+      "source": "leonardomso/rust-skills",
+      "sourceType": "github"
+    },
+    "tui-design": {
+      "commit": "03e76c06caa83f5c1c606cf28d46b92f6e129ef0",
+      "computedHash": "c6f6cd2dc4a411950f7b85e9123f0ff0c11fddf3af48e2f07b6d7cfeb9f0b715",
+      "skillPath": "skills/tui-design/SKILL.md",
+      "source": "pageton/tui-design-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

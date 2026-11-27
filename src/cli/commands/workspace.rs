@@ -1,0 +1,190 @@
+use super::super::*;
+use super::{apply, workspace_selector, workspace_shell};
+
+fn shell_arg(args: &Args, start: usize) -> Result<(Vec<&str>, workspace_shell::Shell)> {
+    let tail = &args.command[start..];
+    let Some(index) = tail.iter().position(|part| part == "--shell") else {
+        return Err(err(2, "Workspace load and unload need shell integration. Run 'agentenv workspace shell-init' for command instructions."));
+    };
+    if index + 2 != tail.len() {
+        return Err(err(
+            2,
+            "Usage: agentenv workspace load [NAME] --shell bash|zsh|powershell",
+        ));
+    }
+    let shell = workspace_shell::Shell::parse(&tail[index + 1])?;
+    Ok((tail[..index].iter().map(String::as_str).collect(), shell))
+}
+
+fn load(args: &Args) -> Result<i32> {
+    if args.json {
+        return Err(err(2, "Workspace load emits shell commands. Use the shell-init integration instead of --json."));
+    }
+    let (names, shell) = shell_arg(
+        args,
+        if args.command.get(1).is_some_and(|s| s == "load") {
+            2
+        } else {
+            1
+        },
+    )?;
+    if names.len() > 1 {
+        return Err(err(2, "Usage: agentenv workspace load [NAME]"));
+    }
+    let entries = workspace_selector::loadable()?;
+    let selected = match names.first() {
+        Some(name) => {
+            let matches = entries
+                .iter()
+                .filter(|entry| entry.project_id == *name || entry.id == *name)
+                .collect::<Vec<_>>();
+            match matches.as_slice() {
+                [entry] => *entry,
+                [] => return Err(err(10, format!("Workspace '{name}' is not loadable. Run 'agentenv workspace' to choose an available workspace."))),
+                _ => return Err(err(10, format!("Workspace name '{name}' is ambiguous. Use its unique ID."))),
+            }
+        }
+        None => match workspace_selector::pick(&entries)? {
+            Some(index) => &entries[index],
+            None => return Ok(0),
+        },
+    };
+    let checkout = selected.target_root.as_ref().expect("loadable checkout");
+    let mut progress = console::tui::Progress::start(
+        "WORKSPACE LOAD",
+        &selected.project_id,
+        &[
+            "Refresh target from project configuration",
+            "Prepare shell environment",
+        ],
+    )?;
+    let apply_args = Args {
+        json: false,
+        quiet: true,
+        command: vec![
+            "apply".into(),
+            selected.config_root.display().to_string(),
+            "--target".into(),
+            checkout.display().to_string(),
+        ],
+    };
+    apply::run(&apply_args)?;
+    if let Some(view) = &mut progress {
+        view.note("Target refreshed and rules applied")?;
+        view.advance()?;
+    }
+    let config = config::load(&selected.config_root)?;
+    let refreshed = workspace::get(&selected.config_root)?
+        .ok_or_else(|| err(10, "Workspace registration disappeared during apply"))?;
+    let shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
+    if let Some(view) = &mut progress {
+        view.note("Shell environment prepared")?;
+        view.complete()?;
+    }
+    drop(progress);
+    print!("{shell_code}");
+    eprintln!("Workspace '{}' loaded and applied.", refreshed.project_id);
+    Ok(0)
+}
+
+fn unload(args: &Args) -> Result<i32> {
+    if args.json {
+        return Err(err(2, "Workspace unload emits shell commands. Use the shell-init integration instead of --json."));
+    }
+    let (names, shell) = shell_arg(args, 2)?;
+    if !names.is_empty() {
+        return Err(err(2, "Usage: agentenv workspace unload"));
+    }
+    print!("{}", workspace_shell::unload(shell)?);
+    Ok(0)
+}
+
+pub(crate) fn run(args: &Args) -> Result<i32> {
+    match args.command.get(1).map(String::as_str) {
+        None if args.command.len() == 1 => load(args),
+        Some("--shell") => load(args),
+        Some("shell-init") if args.command.len() == 2 && !args.json => {
+            print!("{}", workspace_shell::instructions());
+            Ok(0)
+        }
+        Some("shell-init") if args.command.len() == 3 && !args.json => {
+            let shell = workspace_shell::Shell::parse(&args.command[2])?;
+            print!("{}", workspace_shell::init(shell));
+            Ok(0)
+        }
+        Some("load") => load(args),
+        Some("unload") => unload(args),
+        Some("cleanup")
+            if args.command.len() == 2
+                || (args.command.len() == 3 && args.command[2] == "--dry-run") =>
+        {
+            let dry_run = args.command.len() == 3;
+            let mut progress = if !args.json && !args.quiet {
+                console::tui::Progress::start(
+                    "WORKSPACE CLEANUP",
+                    "Local registry",
+                    &[
+                        "Read workspace registry",
+                        "Check paths and remove stale registrations",
+                        "Summarize cleanup",
+                    ],
+                )?
+            } else {
+                None
+            };
+            let mut stage = 0usize;
+            let removed = workspace::cleanup_with_progress(dry_run, &mut |message| {
+                if let Some(view) = &mut progress {
+                    if stage > 0 {
+                        view.advance()?;
+                    }
+                    view.note(message)?;
+                }
+                stage += 1;
+                Ok(())
+            })?;
+            let changes = removed
+                .iter()
+                .map(|entry| {
+                    let action = if dry_run { "Would remove" } else { "Removed" };
+                    format!(
+                        "{action} stale workspace registration '{}' (private: {}; checkout: {})",
+                        entry.project_id,
+                        entry.config_root.display(),
+                        entry
+                            .target_root
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "not set up".to_owned())
+                    )
+                })
+                .collect::<Vec<_>>();
+            if let Some(view) = &mut progress {
+                for change in &changes {
+                    view.note(change.clone())?;
+                }
+                let status = if removed.is_empty() {
+                    "No stale registrations".to_owned()
+                } else if dry_run {
+                    format!("{} stale registrations found", removed.len())
+                } else {
+                    format!("{} registrations removed", removed.len())
+                };
+                view.note(status.clone())?;
+                view.finish_and_wait(status)?;
+            }
+            drop(progress);
+            emit(
+                args,
+                "workspace cleanup",
+                json!({"dryRun": dry_run, "changes": changes, "workspaces": removed}),
+                0,
+            );
+            Ok(0)
+        }
+        _ => Err(err(
+            2,
+            "Use 'agentenv workspace' to load a workspace, or 'agentenv workspace cleanup|unload|shell-init'.",
+        )),
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "agentenv"
+version = "1.0.0"
+edition = "2021"
+description = "CLI for Unified Agent Environment workspaces"
+
+[[bin]]
+name = "agentenv"
+path = "src/main.rs"
+
+[dependencies]
+dirs = "5"
+fs2 = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+md-5 = "0.10"
+tempfile = "3"
+toml_edit = "0.22"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+crossterm = "0.29.0"

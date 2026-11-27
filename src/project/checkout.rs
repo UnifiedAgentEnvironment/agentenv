@@ -1,0 +1,120 @@
+use crate::config::{canonical, git_source};
+use crate::{err, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<String>)> {
+    let parsed = git_source(repository)?;
+    if target.exists() {
+        if !target.is_dir() {
+            return Err(err(
+                11,
+                format!(
+                    "Checkout target {} is a file. Choose a directory instead.",
+                    target.display()
+                ),
+            ));
+        }
+        let result = Command::new("git")
+            .arg("-C")
+            .arg(target)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .map_err(|e| err(11, format!("Cannot run Git: {e}. Install Git and retry.")))?;
+        if !result.status.success() {
+            let empty = fs::read_dir(target)
+                .map_err(|e| {
+                    err(
+                        11,
+                        format!("Cannot inspect checkout target {}: {e}", target.display()),
+                    )
+                })?
+                .next()
+                .is_none();
+            if !empty {
+                return Err(err(11, format!("{} exists but is neither a Git checkout nor an empty directory. Choose a new or empty target directory.", target.display())));
+            }
+        } else {
+            return Ok((canonical(target)?, Vec::new()));
+        }
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| err(11, "Checkout target needs a parent directory"))?;
+    fs::create_dir_all(parent).map_err(|e| {
+        err(
+            11,
+            format!(
+                "Cannot create checkout parent {}: {e}. Check permissions.",
+                parent.display()
+            ),
+        )
+    })?;
+    let url = if parsed.source.contains("://") || parsed.source.starts_with("git@") {
+        parsed.source
+    } else {
+        format!("https://github.com/{}.git", parsed.source)
+    };
+    crate::console::format::info(format!("Cloning {url} into {}", target.display()));
+    let output = Command::new("git")
+        .arg("clone")
+        .arg(&url)
+        .arg(target)
+        .output()
+        .map_err(|e| {
+            err(
+                11,
+                format!("Cannot run Git clone: {e}. Install Git and retry."),
+            )
+        })?;
+    if !output.status.success() {
+        return Err(err(11, format!("Git clone failed for {url} into {}: {}. Check the URL, access rights, and network, then retry.", target.display(), String::from_utf8_lossy(&output.stderr).trim())));
+    }
+    let mut changes = vec![format!("Cloned {url} into {}", target.display())];
+    if let Some(reference) = parsed.reference {
+        let checkout = Command::new("git")
+            .arg("-C")
+            .arg(target)
+            .arg("checkout")
+            .arg(&reference)
+            .output()
+            .map_err(|e| err(11, format!("Cannot run Git checkout {reference}: {e}")))?;
+        if !checkout.status.success() {
+            return Err(err(11, format!("Repository cloned, but ref '{reference}' could not be checked out: {}. The checkout remains at {}; inspect it and rerun agentenv apply.", String::from_utf8_lossy(&checkout.stderr).trim(), target.display())));
+        }
+        changes.push(format!("Checked out Git ref {reference}"));
+    }
+    Ok((canonical(target)?, changes))
+}
+
+pub fn project_root(directory: &Path) -> Result<(PathBuf, String)> {
+    let cwd = canonical(directory)?;
+    if let Ok(output) = Command::new("git")
+        .arg("-C")
+        .arg(&cwd)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+    {
+        if output.status.success() {
+            let root = canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))?;
+            return Ok((root, "Git worktree root".into()));
+        }
+    }
+    let mut path = cwd.clone();
+    loop {
+        if path.join("AGENTS.md").is_file() || path.join("CLAUDE.md").is_file() {
+            return Ok((
+                path,
+                "nearest instructions directory (no Git worktree found)".into(),
+            ));
+        }
+        if !path.pop() {
+            break;
+        }
+    }
+    Ok((
+        cwd,
+        "current directory (no Git worktree or instruction root found)".into(),
+    ))
+}

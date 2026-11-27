@@ -1,0 +1,279 @@
+# agentenv
+
+**Version:** 1.0
+
+AgentEnv distributes a complete, project-specific configuration and starts Codex or Claude Code inside the resulting workspace. It brings agent settings, MCP servers, plugins, skills, instructions, environment variables, and Git behavior together from a project manifest, declared Marketplaces, and a code checkout. Apply tracks the files it manages so later runs can reconcile configuration changes safely.
+
+![AgentEnv project configuration and managed workspace flow](assets/agentenv-architecture.svg)
+
+![AgentEnv commands and interactive terminal views](assets/agentenv-workflow.svg)
+
+## What AgentEnv manages
+
+AgentEnv covers the project setup and runtime around a coding agent. The features fall into five related groups:
+
+### 1. Project definition and configuration sources
+
+- A versioned `project.yaml` declares Codex, Claude Code, or both; the code repository; Marketplaces; plugins; skills; environment variables; specification directories; and project paths.
+- Project configuration can live separately from the code checkout. Sources may be local directories, Git remotes, or GitHub repositories, with optional refs for Git-backed sources.
+- Project paths let teams scope skills, profiles, and environment variables to parts of a repository.
+- OpenSpec and Spec Kit project structures can be connected to the workspace.
+
+### 2. Shared agent configuration and project guidance
+
+- Marketplaces distribute native plugins, including their bundled MCP servers, skills, and hooks, plus agent-specific defaults for Codex and Claude Code.
+- AgentEnv profiles bundle conventions, instructions, assets, and optional or forced settings. Forced profiles apply automatically when their Marketplace is declared; optional selections can be committed with the project configuration.
+- Private Markdown templates become managed `AGENTS.md` instructions and, for Claude Code, a `CLAUDE.md` import. Standalone skills can be sourced from local or Git repositories and installed at the repository root or a configured path.
+
+### 3. Workspace setup and configuration reconciliation
+
+- `agentenv apply` prepares an existing checkout or clones a repository into a target directory, then installs selected configuration. `--dry-run` previews changes.
+- AgentEnv records ownership of managed files, links, skills, and hook configuration. It updates or removes only content it can verify as managed and stops when a destination conflicts with project-owned or modified content.
+- AgentEnv records managed paths in Git's local `info/exclude`, keeping them out of normal repository status. Selected Git hooks use a worktree-specific `core.hooksPath`; AI hooks are written to the supported native agent configuration.
+- `agentenv doctor` checks installation and configuration drift. Re-running `apply` reconciles changes from the project manifest and declared sources.
+
+### 4. Project environment and agent launch
+
+- Codex and Claude Code use separate, project-isolated managed homes, keeping personal agent settings separate from project settings.
+- Project-wide and path-specific environment variables are applied when a workspace is loaded or an agent is started from a configured path.
+- `agentenv start codex` and `agentenv start claude` launch the native CLI with the selected workspace, isolated home, and applicable project environment.
+- The workspace selector can register, inspect, load, unload, and clean up local workspaces. Shell integration supports Bash, Zsh, and PowerShell so loading a workspace can also change the current shell directory and environment.
+
+### 5. Configuration and operations interface
+
+- Full-screen terminal views support configuration, apply, diagnosis, workspace selection, and cleanup. JSON output supports scripts and other tools.
+- Installers and the `upgrade` command support macOS, Linux, and Windows.
+
+AgentEnv manages configuration and local policy hooks; it does not create an operating-system sandbox or replace native trust prompts and server-side Git protections.
+
+## Install or upgrade AgentEnv
+
+The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `1.0` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
+
+On macOS or Linux, run the POSIX installer from any shell:
+
+```sh
+curl -fL https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.sh -o install.sh
+sh install.sh
+sh install.sh 1.0
+```
+
+It installs to `~/.local/bin/agentenv` by default. Use `--install-dir DIR` or `AGENTENV_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
+
+On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS and Linux):
+
+```powershell
+Invoke-WebRequest https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.ps1 -OutFile install.ps1
+./install.ps1
+./install.ps1 1.0
+```
+
+Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentenv\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
+
+After the first installation, upgrade from any directory:
+
+```text
+agentenv upgrade
+agentenv upgrade --tag 1.0
+```
+
+`upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. No workspace registration or project configuration is changed.
+
+The installer verifies the release's SHA-256 sidecar and runs the downloaded binary's version command before replacing an existing installation. Public releases need no GitHub credentials. For private releases, obtain the scripts from an authenticated checkout and set `GH_TOKEN` or `GITHUB_TOKEN`; the POSIX installer also needs `jq` or `python3` to read private release metadata. Each release must contain a binary named `agentenv-<Rust target>` (with `.exe` on Windows) and a matching `.sha256` file. Tag pushes publish these assets and the installers through the release workflow.
+
+## Configure and apply a project
+
+1. Run `agentenv config PROJECT_CONFIG_DIR` to create or edit `project.yaml`; this works in a new empty directory. Without a manifest, config starts from defaults and prepares the private project directories. Its three tabs are **Project Settings** (Information, Agents, Environment variables, Specification, Repository), **Marketplaces**, and **Project Paths**. It indexes configured Marketplaces and offers to prepare the selected repository checkout so project paths can be browsed locally. On finish, choose **Save and apply**, **Save only**, **Exit without saving**, or **Continue editing**. Pass `--target DIR` to preselect a checkout.
+2. Run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` to preview managed changes against an existing checkout.
+3. Run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to reconcile the configuration or clone its repository into an empty target. Re-run apply after changing configuration or to repair missing managed files. Apply stops if a managed destination was modified or replaced by an unowned file.
+4. Run `agentenv doctor` to check configuration and workspace drift.
+
+Interactive config, apply, doctor, workspace cleanup, and workspace selection use the full-screen terminal UI. Config uses panes tailored to each editor; process and workspace-selection views use a two-panel layout. The interface expects a wide terminal and does not reflow to one column. The shared header and footer show the command, current view, key hints, workspace, config location, and status. Process views remain open until F10 or Esc. `--json` retains machine-readable output; config requires an interactive terminal. Workspace loading applies configuration before writing shell commands to stdout; selector UI and completion messages use stderr.
+
+A teammate with a fresh machine can run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentenv/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive apply from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the project lead's choices.
+
+A Marketplace entry with `agentenv: true` can include `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. Apply merges these files into the isolated local agent homes. Marketplace values override matching local values; other local values stay in place. JSON objects merge recursively. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in Marketplace values for the canonical paths. When several Marketplaces set the same value, the last declared one wins. The target option is `--target`.
+
+Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and F10 or Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
+
+Running `agentenv` without arguments displays the grouped command help.
+
+## Configure `project.yaml`
+
+`agentenv config PROJECT_CONFIG_DIR` creates a starting manifest, an `instructions/` directory, a `skills/` directory, and the selected specification directories when saving a new project. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
+
+The runnable demo is in [`examples/demo/config-repo`](examples/demo/config-repo); [`project-full.example.yaml`](examples/demo/project-full.example.yaml) shows all manifest sections and scoped profiles.
+
+```yaml
+kind: project
+apiVersion: uae@v1
+id: example
+name: Example
+version: 1.0.0
+agents:
+  - id: codex
+  - id: claude-code
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
+marketplaces:
+  - type: github
+    source: organization/marketplace
+    agentenv: true
+    artefacts:
+      - agents: true
+      - plugins: true
+      - mcp: true
+      - skills: true
+plugins:
+  - id: shared-tools@marketplace-name
+project:
+  repository:
+    type: github
+    source: organization/example
+  profiles:
+    - id: base@marketplace-name
+  skills:
+    - type: local
+      source: ./skills
+      name: project-context
+  paths:
+    - path: frontend
+      profiles:
+        - id: react@marketplace-name
+      skills:
+        - type: github
+          source: owner/skills
+          name: frontend-workflow
+```
+
+`project.repository.type`, `marketplaces[].type`, `project.skills[].type`, and `project.paths[].skills[].type` accept `github`, `remote`, or `local`:
+
+| Type | Source | Example |
+| --- | --- | --- |
+| `github` | GitHub `owner/repo` shorthand | `owner/skills` |
+| `remote` | Git URL, including HTTPS or SSH syntax | `https://host/owner/repo.git`, `git@host:owner/repo.git` |
+| `local` | Directory path, absolute or relative to `project.yaml` | `./skills`, `/srv/marketplace` |
+
+SSH remotes use the machine's Git and SSH configuration. Git-backed repositories and marketplaces can select a branch, tag, or commit with `ref`; marketplaces can also set `sparse`. A local repository or marketplace cannot set `ref`. A skill's `name` must match the name in its `SKILL.md` frontmatter. To distribute shared settings, configure a Marketplace with `agentenv: true` and a forced profile.
+
+## Conformance profiles and policy hooks
+
+Set `agentenv: true` on a Marketplace entry to load its `.agentenv/config.yaml`. Its named technology profiles act as conformance profiles: a central or project team can bundle conventions and hook-based checks. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentEnv expects this layout at the Marketplace repository root:
+
+```text
+.agentenv/
+  config.yaml
+  profiles/
+    java/
+      profile.yaml
+      AGENTS.md
+      scripts/
+        session-context.sh
+        verify.sh
+```
+
+For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default; at least one of `agentenv` or `plugins` must be enabled. An organization-wide configuration is a normal Marketplace with `agentenv: true`; its forced profiles apply to the whole project.
+
+```yaml
+# .agentenv/config.yaml
+apiVersion: agentenv.uae/v1
+profiles: [java]
+```
+
+```yaml
+# .agentenv/profiles/java/profile.yaml
+id: java
+name: Java
+description: Java development rules and checks
+activation: optional # or forced
+assets: [scripts/session-context.sh, scripts/verify.sh]
+aiHooks:
+  - id: context
+    event: SessionStart
+    command: '"$AGENTENV_PROFILE_ROOT/scripts/session-context.sh"'
+    agents: [codex, claude-code] # optional
+    matcher: startup             # optional native matcher
+gitHooks:
+  - id: verify
+    event: pre-commit
+    command: '"$AGENTENV_PROFILE_ROOT/scripts/verify.sh"'
+```
+
+The optional `AGENTS.md` in a profile is merged into the managed `AGENTS.md` at the scope where the profile is active. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+
+Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
+
+A Marketplace entry's optional `agents` list limits native plugin registration and generated AI hooks to those agents. Profile snippets and Git hooks remain project-level content.
+
+Config writes optional profile selections and individually accepted hook IDs to the private project's `.agentenv/selections.yaml`:
+
+```yaml
+apiVersion: agentenv.uae/v1
+selections:
+  - marketplace: organization/marketplace
+    profile: java
+    scope: frontend # use "." for the repository root
+    hooks: [ai:context]
+```
+
+`apply` reads this file without asking again. It fetches current Marketplace profiles, applies forced profiles and hooks, and uses the saved optional profile and hook selections. New optional profiles and hooks stay inactive until selected in config. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
+
+`forced` means AgentEnv installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. Native agents may still require the user to trust project hooks before executing them. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
+
+Supported AI events are `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`. Supported Git events are `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, `pre-push`, `post-checkout`, `post-merge`, and `pre-merge-commit`. Hook event behavior and decision outputs are defined by the native agents; see the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Claude Code hook reference](https://code.claude.com/docs/en/hooks).
+
+## Enter a workspace in your shell
+
+Shell integration is needed because an external program cannot change its parent shell's directory or environment. Evaluate the matching initializer once per terminal session, or add it to your shell profile:
+
+Run `agentenv workspace shell-init` to display instructions for all supported shells.
+
+```bash
+eval "$(agentenv workspace shell-init bash)" # bash
+eval "$(agentenv workspace shell-init zsh)"  # zsh
+```
+
+```powershell
+Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
+```
+
+Then run `agentenv workspace` to open the two-column selector and load a registered checkout. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` plus `AGENTENV_WORKSPACE_NAME`; F10 or Esc exits without loading. `agentenv workspace load PROJECT_ID` loads a specific workspace. Run `agentenv workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. If no workspace is loaded, `agentenv start codex` or `agentenv start claude` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
+
+## Plugins and standalone skills
+
+Declare native plugins under `plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Path declarations accept profiles and skills; environment variables apply project-wide.
+
+Declare standalone skills under `project.skills` or `project.paths[].skills`:
+
+```yaml
+skills:
+  - type: github
+    source: wshobson/agents
+    name: architecture-patterns
+  - type: remote
+    source: https://github.com/github/awesome-copilot
+    name: git-commit
+  - type: local
+    source: ./skills
+    name: hello-world
+```
+
+AgentEnv finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, at the repository root or configured path. Relative local sources resolve from `project.yaml`, so project configuration skills can live under `PROJECT_CONFIG_DIR/skills/`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants.
+
+## Private instruction templates
+
+Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Apply copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. It also creates an `AGENTS.md` for a configured path with skills even when no path template exists. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentEnv does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Where Claude Code is configured, AgentEnv writes a sibling `CLAUDE.md` containing `@AGENTS.md`. It keeps templates untouched and excludes managed checkout files and directories with Git-local `info/exclude`.
+
+Start the agent with `agentenv start codex` after loading a workspace, or choose one when prompted. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
+
+See the [manifest contract](openspec/specs/project-manifest/spec.md) and [standalone skill contract](openspec/specs/standalone-skills/spec.md).
+
+Copyright © 2026 Stefan Bechtold. Alle Rechte vorbehalten.

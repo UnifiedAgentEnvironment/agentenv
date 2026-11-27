@@ -1,0 +1,208 @@
+use super::types::{Config, GitSource, Marketplace, MarketplaceType};
+use crate::{err, home, Result};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+pub fn safe_relative(value: &str, label: &str) -> Result<PathBuf> {
+    let path = Path::new(value);
+    if value.is_empty()
+        || value.chars().any(char::is_control)
+        || path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(err(
+            11,
+            format!("{label} must be a relative path without '..': {value}"),
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+pub fn canonical(path: &Path) -> Result<PathBuf> {
+    let resolved = fs::canonicalize(path).map_err(|e| {
+        err(
+            10,
+            format!(
+                "Cannot resolve {}: {e}. Check that the path exists.",
+                path.display()
+            ),
+        )
+    })?;
+    #[cfg(windows)]
+    {
+        let text = resolved
+            .to_str()
+            .ok_or_else(|| err(10, "Canonical path is not UTF-8"))?;
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{rest}")));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(resolved)
+}
+
+pub fn inside(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+}
+
+pub(super) fn private_path(root: &Path, relative: &str, is_dir: bool) -> Result<PathBuf> {
+    let path = canonical(&root.join(safe_relative(relative, "specification.path")?))?;
+    if !inside(&path, root)
+        || if is_dir {
+            !path.is_dir()
+        } else {
+            !path.is_file()
+        }
+    {
+        return Err(err(11, format!("Private source {relative} is unavailable or escapes {}. Create it inside the private project.", root.display())));
+    }
+    Ok(path)
+}
+
+pub fn git_source(value: &str) -> Result<GitSource> {
+    if value.trim() != value || value.chars().any(char::is_control) || value.is_empty() {
+        return Err(err(11, "Git source is empty or contains whitespace/control characters. Use owner/repo, https://host/owner/repo.git, or git@host:owner/repo.git."));
+    }
+    if value.starts_with("git@http://") || value.starts_with("git@https://") {
+        return Err(err(11, format!("Invalid Git source '{value}': git@https:// is not Git syntax. Use https://host/path/repo.git or git@host:path/repo.git.")));
+    }
+    let (base, reference) = match value.rsplit_once('#') {
+        Some((base, reference))
+            if !base.is_empty() && !reference.is_empty() && !reference.contains('#') =>
+        {
+            (base, Some(reference.to_string()))
+        }
+        Some(_) => return Err(err(11, "Git source has an invalid #ref")),
+        None => (value, None),
+    };
+    let (base, reference) =
+        if reference.is_none() && !base.contains("://") && !base.starts_with("git@") {
+            match base.rsplit_once('@') {
+                Some((repo, r)) if !repo.is_empty() && !r.is_empty() => (repo, Some(r.to_string())),
+                _ => (base, reference),
+            }
+        } else {
+            (base, reference)
+        };
+    if base.contains(char::is_whitespace)
+        || reference
+            .as_deref()
+            .is_some_and(|r| r.contains(char::is_whitespace))
+    {
+        return Err(err(11, "Git source contains whitespace"));
+    }
+    let shorthand = !base.contains("://") && !base.starts_with("git@");
+    if shorthand
+        && (base.split('/').count() != 2
+            || base
+                .split('/')
+                .any(|p| p.is_empty() || p == "." || p == ".." || p.contains('\\')))
+    {
+        return Err(err(11, "Use owner/repo or a Git URL for the source"));
+    }
+    if !shorthand
+        && !(base.starts_with("https://")
+            || base.starts_with("http://")
+            || base.starts_with("file://")
+            || base.starts_with("git@"))
+    {
+        return Err(err(11, "Unsupported Git URL scheme"));
+    }
+    let repository = if shorthand {
+        format!("github.com/{base}")
+    } else if let Some(rest) = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+    {
+        rest.to_string()
+    } else if base.starts_with("file://") {
+        base.to_string()
+    } else {
+        base.trim_start_matches("git@").replacen(':', "/", 1)
+    };
+    let repository = repository
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase();
+    if !repository.contains('/') {
+        return Err(err(11, "Git source must name a repository"));
+    }
+    Ok(GitSource {
+        source: base.to_string(),
+        repository,
+        reference,
+    })
+}
+
+pub fn marketplace_source(config: &Config, entry: &Marketplace) -> Result<String> {
+    match entry.source_type {
+        MarketplaceType::Local => {
+            let path = if entry.source == "~" {
+                home()?
+            } else if let Some(rest) = entry.source.strip_prefix("~/") {
+                home()?.join(rest)
+            } else {
+                let path = PathBuf::from(&entry.source);
+                if path.is_absolute() {
+                    path
+                } else {
+                    config.root.join(path)
+                }
+            };
+            if !path.is_dir() {
+                return Err(err(11, format!("Local marketplace source '{}' does not exist at {}. Create it or correct marketplaces[].source.", entry.source, path.display())));
+            }
+            Ok(canonical(&path)?.to_string_lossy().to_string())
+        }
+        MarketplaceType::Github | MarketplaceType::Remote => Ok(git_source(&entry.source)?.source),
+    }
+}
+
+pub fn repository_source(config: &Config) -> Result<String> {
+    let repository = &config.manifest.project.repository;
+    let base = match repository.source_type {
+        MarketplaceType::Local => {
+            let path = if repository.source == "~" {
+                home()?
+            } else if let Some(rest) = repository.source.strip_prefix("~/") {
+                home()?.join(rest)
+            } else {
+                let path = PathBuf::from(&repository.source);
+                if path.is_absolute() {
+                    path
+                } else {
+                    config.root.join(path)
+                }
+            };
+            let path = canonical(&path)?;
+            if !path.is_dir() {
+                return Err(err(11, format!("Local repository source {} is not a directory. Correct project.repository.source.", path.display())));
+            }
+            let slash_path = path.to_string_lossy().replace('\\', "/");
+            let slash_path = slash_path
+                .bytes()
+                .map(|byte| match byte {
+                    b' ' | b'#' | b'%' | b'?' | 0x80..=0xff => format!("%{byte:02X}"),
+                    _ => (byte as char).to_string(),
+                })
+                .collect::<String>();
+            #[cfg(windows)]
+            let url = format!("file:///{slash_path}");
+            #[cfg(not(windows))]
+            let url = format!("file://{slash_path}");
+            url
+        }
+        MarketplaceType::Github | MarketplaceType::Remote => repository.source.clone(),
+    };
+    Ok(match &repository.reference {
+        Some(reference) => format!("{base}#{reference}"),
+        None => base,
+    })
+}

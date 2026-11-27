@@ -1,0 +1,122 @@
+use crate::AppError;
+use std::io::{self, IsTerminal};
+
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Heading,
+    Info,
+    Success,
+    Warning,
+    Error,
+    Muted,
+}
+
+fn color_enabled(stderr: bool) -> bool {
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    if std::env::var_os("CLICOLOR_FORCE").is_some_and(|value| value != "0") {
+        return true;
+    }
+    if std::env::var("TERM").is_ok_and(|value| value == "dumb") {
+        return false;
+    }
+    if stderr {
+        io::stderr().is_terminal()
+    } else {
+        io::stdout().is_terminal()
+    }
+}
+
+pub fn paint(value: &str, tone: Tone, stderr: bool) -> String {
+    if !color_enabled(stderr) {
+        return value.to_string();
+    }
+    let code = match tone {
+        Tone::Heading => "1;36",
+        Tone::Info => "36",
+        Tone::Success => "1;32",
+        Tone::Warning => "1;33",
+        Tone::Error => "1;31",
+        Tone::Muted => "2",
+    };
+    format!("\x1b[{code}m{value}\x1b[0m")
+}
+
+pub fn heading(value: &str) {
+    println!("\n{}", paint(value, Tone::Heading, false));
+}
+
+pub fn info(value: impl AsRef<str>) {
+    if super::tui::active() {
+        return;
+    }
+    eprintln!("  {} {}", paint("›", Tone::Info, true), value.as_ref());
+}
+
+pub fn success(value: impl AsRef<str>) {
+    println!("  {} {}", paint("✓", Tone::Success, false), value.as_ref());
+}
+
+pub fn warning(value: impl AsRef<str>) {
+    println!("  {} {}", paint("!", Tone::Warning, false), value.as_ref());
+}
+
+pub fn prompt(value: &str) -> String {
+    paint(value, Tone::Heading, false)
+}
+
+pub fn labeled(label: &str, value: &str, stderr: bool) {
+    let label = paint(&format!("{label:<10}"), Tone::Muted, stderr);
+    if stderr {
+        eprintln!("  {label} {value}");
+    } else {
+        println!("  {label} {value}");
+    }
+}
+
+pub fn error_title<'a>(error: &'a AppError, command: Option<&str>) -> &'a str {
+    error.title.as_deref().unwrap_or(match command {
+        Some("start") => "Agent start error",
+        Some("doctor") => "Workspace diagnostics error",
+        Some("workspace") => "Workspace error",
+        _ if error.code == 2 => "Command usage error",
+        _ => "AgentEnv error",
+    })
+}
+
+pub fn render_error(error: &AppError, command: Option<&str>) {
+    let title = error_title(error, command);
+    eprintln!("{}", paint(title, Tone::Error, true));
+    eprintln!();
+    for (index, line) in error.message.lines().enumerate() {
+        if index == 0 {
+            labeled("Details", line, true);
+        } else {
+            eprintln!("             {line}");
+        }
+    }
+    if let Some(context) = &error.context {
+        eprintln!();
+        if let Some(file) = &context.file {
+            let location = match context.line {
+                Some(line) => format!("{}:{line}", file.display()),
+                None => file.display().to_string(),
+            };
+            labeled("Location", &location, true);
+        }
+        if let Some(field) = &context.field {
+            labeled("Field", field, true);
+        }
+        if let Some(expected) = &context.expected {
+            labeled("Expected", expected, true);
+        }
+        if let Some(found) = &context.found {
+            labeled("Found", found, true);
+        }
+        if let Some(help) = &context.help {
+            labeled("Fix", help, true);
+        }
+    }
+    eprintln!();
+}
