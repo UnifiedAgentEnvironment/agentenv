@@ -785,9 +785,8 @@ impl Progress {
         self.finished = Some(status.into());
         self.draw()?;
         loop {
-            match self.tui.key()?.code {
-                KeyCode::F(10) => return Ok(()),
-                _ => {}
+            if let KeyCode::F(10) = self.tui.key()?.code {
+                return Ok(());
             }
         }
     }

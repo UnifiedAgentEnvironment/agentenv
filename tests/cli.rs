@@ -1998,7 +1998,7 @@ fn optional_profile_new_hook_waits_for_private_selection() {
         .unwrap()
         .replace("activation: forced", "activation: optional")
         .replace(
-            "gitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n",
+            "gitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n    commandWindows: 'exit 0'\n",
             "",
         );
     fs::write(&file, &original).unwrap();
