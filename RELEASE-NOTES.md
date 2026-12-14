@@ -1,8 +1,8 @@
 # AgentEnv – Release Notes
 
-## 1.0 – AgentEnv pre-release
+## 1.1 – AgentEnv release
 
-This pre-release establishes the product identity **AgentEnv** under the **UnifiedAgentEnvironment** organization. The repository, executable, installers, package metadata, documentation, examples, Marketplace contract, environment variables, and local state paths use the same name.
+This release establishes the product identity **AgentEnv** under the **UnifiedAgentEnvironment** organization. The repository, executable, installers, package metadata, documentation, examples, Marketplace contract, environment variables, and local state paths use the same name.
 
 The contract is intentionally new for the first publication. It uses the `agentenv` CLI and environment-variable prefix, the `.agentenv/` Marketplace and project metadata directory, and `~/.agentenv/` for machine-local workspace state and isolated agent homes. There are no compatibility aliases for earlier names or paths.
 
