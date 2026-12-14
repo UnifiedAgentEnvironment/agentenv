@@ -51,6 +51,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked
+        env:
+          AGENTENV_BUILD_HASH: ${{ github.sha }}
       - name: Prepare build artifact
         shell: bash
         run: |
