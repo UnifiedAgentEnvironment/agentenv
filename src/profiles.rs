@@ -43,7 +43,26 @@ struct CatalogFile {
     id: String,
     #[serde(default)]
     name: String,
-    profiles: Vec<String>,
+    profiles: Vec<ProfileDeclaration>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ProfileDeclaration {
+    Id(String),
+    File { id: String, path: PathBuf },
+}
+
+impl ProfileDeclaration {
+    fn parts(self) -> (String, PathBuf) {
+        match self {
+            Self::Id(id) => {
+                let path = PathBuf::from("profiles").join(&id).join("profile.yaml");
+                (id, path)
+            }
+            Self::File { id, path } => (id, path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -253,15 +272,24 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
             ));
         }
         let mut seen = BTreeSet::new();
-        for id in index.profiles {
+        for declaration in index.profiles {
+            let (id, relative_path) = declaration.parts();
             if !valid_identifier(&id) || !seen.insert(id.clone()) {
                 return Err(err(
                     11,
                     format!("Invalid or duplicate marketplace profile id {id:?}"),
                 ));
             }
-            let directory = base.join("profiles").join(&id);
-            let file = directory.join("profile.yaml");
+            if relative_path.is_absolute() {
+                return Err(err(
+                    11,
+                    format!(
+                        "Marketplace profile path must be relative: {}",
+                        relative_path.display()
+                    ),
+                ));
+            }
+            let file = base.join(relative_path);
             regular_file(&file, &root)?;
             let profile: ProfileFile = yaml(&file)?;
             if profile.id != id || profile.name.trim().is_empty() {
