@@ -54,6 +54,15 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
     let index = root.join(".agentenv/config.yaml");
     if let Ok(bytes) = fs::read(index) {
         if let Ok(data) = serde_yaml::from_slice::<Yaml>(&bytes) {
+            if info.name.is_none() {
+                let id = data.get("id").and_then(Yaml::as_str);
+                let name = data
+                    .get("name")
+                    .and_then(Yaml::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .or(id);
+                info.name = name.map(str::to_owned);
+            }
             if let Some(profiles) = data.get("profiles").and_then(Yaml::as_sequence) {
                 for declaration in profiles {
                     let id = declaration

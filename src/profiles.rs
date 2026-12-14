@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "agentenv.uae/v1";
+const VERSION: &str = "uae@v1";
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -40,6 +40,9 @@ const GIT_EVENTS: &[&str] = &[
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct CatalogFile {
     api_version: String,
+    id: String,
+    #[serde(default)]
+    name: String,
     profiles: Vec<String>,
 }
 
@@ -238,6 +241,15 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
             return Err(err(
                 11,
                 format!("{} requires apiVersion: {VERSION}", config_file.display()),
+            ));
+        }
+        if !valid_identifier(&index.id) {
+            return Err(err(
+                11,
+                format!(
+                    "{} must declare a valid Marketplace id",
+                    config_file.display()
+                ),
             ));
         }
         let mut seen = BTreeSet::new();

@@ -224,7 +224,7 @@ fn local_marketplace_catalog_exposes_indexed_configuration_choices() {
     .unwrap();
     fs::write(
         market.join(".agentenv/config.yaml"),
-        "apiVersion: agentenv.uae/v1\nprofiles: [rust]\n",
+        "apiVersion: uae@v1\nid: team-market\nname: Team Market\nprofiles: [rust]\n",
     )
     .unwrap();
     fs::write(
