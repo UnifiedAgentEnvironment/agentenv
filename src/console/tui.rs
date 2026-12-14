@@ -604,6 +604,7 @@ pub struct Progress {
     tui: Tui,
     section: String,
     workspace: String,
+    config_dir: Option<String>,
     steps: Vec<String>,
     current: usize,
     activity: Vec<String>,
@@ -612,6 +613,24 @@ pub struct Progress {
 
 impl Progress {
     pub fn start(section: &str, workspace: &str, steps: &[&str]) -> Result<Option<Self>> {
+        Self::start_inner(section, workspace, None, steps)
+    }
+
+    pub fn start_with_config(
+        section: &str,
+        workspace: &str,
+        config_dir: &str,
+        steps: &[&str],
+    ) -> Result<Option<Self>> {
+        Self::start_inner(section, workspace, Some(config_dir), steps)
+    }
+
+    fn start_inner(
+        section: &str,
+        workspace: &str,
+        config_dir: Option<&str>,
+        steps: &[&str],
+    ) -> Result<Option<Self>> {
         if !available() {
             return Ok(None);
         }
@@ -619,6 +638,7 @@ impl Progress {
             tui: Tui::new()?,
             section: section.to_owned(),
             workspace: workspace.to_owned(),
+            config_dir: config_dir.map(str::to_owned),
             steps: steps.iter().map(|s| (*s).to_owned()).collect(),
             current: 0,
             activity: Vec::new(),
@@ -631,11 +651,32 @@ impl Progress {
     fn draw(&mut self) -> Result<()> {
         let section = self.section.clone();
         let workspace = self.workspace.clone();
+        let config_dir = self.config_dir.clone();
         let steps = self.steps.clone();
         let current = self.current;
         let activity = self.activity.clone();
         let finished = self.finished.clone();
         self.tui.draw(|frame| {
+            if let Some(config_dir) = config_dir {
+                let status = finished
+                    .as_deref()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{} / {} complete", current, steps.len()));
+                let body = config_shell(
+                    frame,
+                    "APPLY",
+                    if finished.is_some() {
+                        "F10 Exit"
+                    } else {
+                        "Progress updates automatically"
+                    },
+                    &workspace,
+                    &config_dir,
+                    &status,
+                );
+                render_config_progress(frame, body, &steps, current, &activity);
+                return;
+            }
             let needs_attention = finished
                 .as_deref()
                 .is_some_and(|status| status.contains("failed") || status.contains("failure"));
@@ -750,6 +791,89 @@ impl Progress {
             }
         }
     }
+}
+
+fn config_progress_panel(frame: &mut Frame<'_>, area: Rect, title: &str, accent: Color) -> Rect {
+    let panel = theme::config_panel(accent);
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner)
+        .as_ref()
+        .try_into()
+        .expect("two progress panel regions");
+    frame.render_widget(
+        Paragraph::new(title).style(Style::default().fg(TEAL).add_modifier(Modifier::BOLD)),
+        heading,
+    );
+    content
+}
+
+fn render_config_progress(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    steps: &[String],
+    current: usize,
+    activity: &[String],
+) {
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(30),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(area);
+    let left = config_progress_panel(frame, columns[0], "STEPS", TEAL);
+    let rows = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            theme::item(
+                format!(
+                    "{} {step}",
+                    if index < current {
+                        "✓"
+                    } else if index == current {
+                        "●"
+                    } else {
+                        "○"
+                    }
+                ),
+                false,
+            )
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(List::new(rows), left);
+
+    let right_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(8),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(columns[2]);
+    let progress_area = config_progress_panel(frame, right_rows[0], "PROGRESS", TEAL);
+    frame.render_widget(
+        Gauge::default()
+            .gauge_style(Style::default().fg(LIME).bg(FOCUS))
+            .percent(if steps.is_empty() {
+                100
+            } else {
+                (current * 100 / steps.len()) as u16
+            }),
+        progress_area,
+    );
+    let activity_area = config_progress_panel(frame, right_rows[2], "ACTIVITY", theme::VIOLET);
+    frame.render_widget(
+        Paragraph::new(activity.join("\n"))
+            .style(Style::default().fg(TEXT))
+            .wrap(Wrap { trim: false }),
+        activity_area,
+    );
 }
 
 pub fn shell(

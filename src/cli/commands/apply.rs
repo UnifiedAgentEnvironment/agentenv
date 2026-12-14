@@ -48,9 +48,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
     };
     let mut progress = if !args.json && !args.quiet {
-        console::tui::Progress::start(
+        console::tui::Progress::start_with_config(
             "APPLY",
             &config.manifest.id,
+            &config.root.display().to_string(),
             if dry_run {
                 &[
                     "Validate target directory",
