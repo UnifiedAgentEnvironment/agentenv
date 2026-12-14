@@ -1459,7 +1459,7 @@ fn invalid_marketplace_defaults_leave_local_config_intact() {
     fs::create_dir_all(market.join("agents/codex")).unwrap();
     fs::write(
         market.join("config.yaml"),
-        "apiVersion: agentenv.uae/v1\nprofiles: []\n",
+        "apiVersion: uae@v1\nid: test-market\nprofiles: []\n",
     )
     .unwrap();
     fs::write(
@@ -1856,7 +1856,7 @@ fn profile_fixture() -> Fixture {
     .unwrap();
     fs::write(
         f.private.join("market/.agentenv/config.yaml"),
-        "apiVersion: agentenv.uae/v1\nprofiles: [java]\n",
+        "apiVersion: uae@v1\nid: test-market\nprofiles:\n  - id: java\n    path: profiles/java/profile.yaml\n",
     )
     .unwrap();
     fs::write(profile.join("profile.yaml"), "id: java\nname: Java\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n").unwrap();
@@ -1994,7 +1994,7 @@ fn optional_profile_new_hook_waits_for_private_selection() {
         );
     fs::write(&file, &original).unwrap();
     fs::create_dir_all(f.private.join(".agentenv")).unwrap();
-    fs::write(f.private.join(".agentenv/selections.yaml"), "apiVersion: agentenv.uae/v1\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
+    fs::write(f.private.join(".agentenv/selections.yaml"), "apiVersion: uae@v1\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
     f.json(
         &f.private,
         &["--json", "apply", "--target", f.repo.to_str().unwrap()],
