@@ -332,7 +332,7 @@ fn shell_init_without_name_explains_each_supported_shell() {
     assert!(guide.contains("~/.bashrc"));
     assert!(guide.contains("~/.zshrc"));
     assert!(guide.contains("$PROFILE"));
-    assert!(guide.contains("workspace load [PROJECT_ID]"));
+    assert!(guide.contains("workspace load [DIRECTORY]"));
     let named = f.run(&f.private, &["workspace", "shell-init", "bash"]);
     assert!(named.status.success());
     assert!(String::from_utf8_lossy(&named.stdout).starts_with("agentenv()"));

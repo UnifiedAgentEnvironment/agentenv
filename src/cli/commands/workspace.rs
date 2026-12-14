@@ -9,7 +9,7 @@ fn shell_arg(args: &Args, start: usize) -> Result<(Vec<&str>, workspace_shell::S
     if index + 2 != tail.len() {
         return Err(err(
             2,
-            "Usage: agentenv workspace load [NAME] --shell bash|zsh|powershell",
+            "Usage: agentenv workspace load [DIRECTORY] --shell bash|zsh|powershell",
         ));
     }
     let shell = workspace_shell::Shell::parse(&tail[index + 1])?;
@@ -29,24 +29,31 @@ fn load(args: &Args) -> Result<i32> {
         },
     )?;
     if names.len() > 1 {
-        return Err(err(2, "Usage: agentenv workspace load [NAME]"));
+        return Err(err(2, "Usage: agentenv workspace load [DIRECTORY]"));
     }
     let entries = workspace_selector::loadable()?;
-    let selected = match names.first() {
-        Some(name) => {
-            let matches = entries
+    let requested_directory = names
+        .first()
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let associated = requested_directory
+        .as_deref()
+        .and_then(|path| workspace::discover(path).ok());
+    let selected = match associated
+        .as_ref()
+        .and_then(|workspace| entries.iter().find(|entry| entry.id == workspace.id))
+    {
+        Some(entry) => entry,
+        None => match names.first().and_then(|name| {
+            entries
                 .iter()
-                .filter(|entry| entry.project_id == *name || entry.id == *name)
-                .collect::<Vec<_>>();
-            match matches.as_slice() {
-                [entry] => *entry,
-                [] => return Err(err(10, format!("Workspace '{name}' is not loadable. Run 'agentenv workspace' to choose an available workspace."))),
-                _ => return Err(err(10, format!("Workspace name '{name}' is ambiguous. Use its unique ID."))),
-            }
-        }
-        None => match workspace_selector::pick(&entries)? {
-            Some(index) => &entries[index],
-            None => return Ok(0),
+                .find(|entry| entry.project_id == *name || entry.id == *name)
+        }) {
+            Some(entry) => entry,
+            None => match workspace_selector::pick(&entries)? {
+                Some(index) => &entries[index],
+                None => return Ok(0),
+            },
         },
     };
     let checkout = selected.target_root.as_ref().expect("loadable checkout");

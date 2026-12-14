@@ -1,5 +1,6 @@
-use agentenv::{config, console, err, workspace, workspace::Workspace, Result};
+use agentenv::{config, console, workspace, workspace::Workspace, Result};
 use crossterm::event::KeyCode;
+use ratatui::layout::{Constraint, Direction, Layout};
 
 pub(super) fn loadable() -> Result<Vec<Workspace>> {
     let mut entries = workspace::list()?
@@ -30,12 +31,6 @@ pub(super) fn loadable() -> Result<Vec<Workspace>> {
             entry.config_root.clone(),
         )
     });
-    if entries.is_empty() {
-        return Err(err(
-            10,
-            "No loadable workspaces found. Run 'agentenv apply' to register a workspace.",
-        ));
-    }
     Ok(entries)
 }
 
@@ -47,49 +42,59 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
             .iter()
             .map(|entry| entry.project_id.clone())
             .collect::<Vec<_>>();
-        let selected = &entries[cursor];
-        let declared = config::load(&selected.config_root).ok();
-        let details = vec![
-            format!("ID                  {}", selected.project_id),
-            format!(
-                "Name                {}",
-                declared
-                    .as_ref()
-                    .map(|config| config.manifest.name.as_str())
-                    .unwrap_or("Unavailable")
-            ),
-            format!("Config directory    {}", selected.config_root.display()),
-            format!("Repository          {}", selected.repository_source),
-            format!(
-                "Target directory    {}",
-                selected
-                    .target_root
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ),
-            format!(
-                "Agents              {}",
-                declared
-                    .as_ref()
-                    .map(|c| c.manifest.agents.join(", "))
-                    .unwrap_or_else(|| "Unavailable".into())
-            ),
-            format!(
-                "Specification       {}",
-                declared
-                    .as_ref()
-                    .map(|c| match c.manifest.project.specification.system {
-                        config::SpecSystem::Openspec => "openspec",
-                        config::SpecSystem::Speckit => "speckit",
-                    })
-                    .unwrap_or("Unavailable")
-            ),
-            format!(
-                "Project paths       {}",
-                selected.project_roots.len().saturating_sub(1)
-            ),
-        ];
+        let selected = entries.get(cursor);
+        let declared = selected.and_then(|entry| config::load(&entry.config_root).ok());
+        let details = if let Some(selected) = selected {
+            vec![
+                format!("ID                  {}", selected.project_id),
+                format!(
+                    "Name                {}",
+                    declared
+                        .as_ref()
+                        .map(|config| config.manifest.name.as_str())
+                        .unwrap_or("Unavailable")
+                ),
+                format!("Config directory    {}", selected.config_root.display()),
+                format!("Repository          {}", selected.repository_source),
+                format!(
+                    "Target directory    {}",
+                    selected
+                        .target_root
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                ),
+                format!(
+                    "Agents              {}",
+                    declared
+                        .as_ref()
+                        .map(|c| c.manifest.agents.join(", "))
+                        .unwrap_or_else(|| "Unavailable".into())
+                ),
+                format!(
+                    "Specification       {}",
+                    declared
+                        .as_ref()
+                        .map(|c| match c.manifest.project.specification.system {
+                            config::SpecSystem::Openspec => "openspec",
+                            config::SpecSystem::Speckit => "speckit",
+                        })
+                        .unwrap_or("Unavailable")
+                ),
+                format!(
+                    "Project paths       {}",
+                    selected.project_roots.len().saturating_sub(1)
+                ),
+            ]
+        } else {
+            vec![
+                "No loadable workspaces are registered.".into(),
+                "Run agentenv apply to set one up.".into(),
+            ]
+        };
+        let title = selected
+            .map(|entry| entry.project_id.to_uppercase())
+            .unwrap_or_else(|| "WORKSPACE DETAILS".into());
         tui.draw(|frame| {
             let body = console::tui::shell(
                 frame,
@@ -97,17 +102,27 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
                 "SELECT WORKSPACE",
                 "Which workspace do you want to load?",
                 "↑↓ Navigate  ·  Enter Load  ·  F10 / Esc Exit",
-                &selected.project_id,
+                selected
+                    .map(|entry| entry.project_id.as_str())
+                    .unwrap_or("No workspace"),
                 &format!("{} workspaces", entries.len()),
             );
-            let [left, right] = console::tui::columns(body);
+            let panes = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Percentage(30),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                ])
+                .split(body);
+            let [left, right] = [panes[0], panes[2]];
             console::tui::list(frame, left, "WORKSPACES", &rows, cursor, console::tui::TEAL);
-            console::tui::details(frame, right, &selected.project_id.to_uppercase(), &details);
+            console::tui::details(frame, right, &title, &details);
         })?;
         match tui.key()?.code {
             KeyCode::Up => cursor = cursor.saturating_sub(1),
-            KeyCode::Down => cursor = (cursor + 1).min(entries.len() - 1),
-            KeyCode::Enter => return Ok(Some(cursor)),
+            KeyCode::Down => cursor = (cursor + 1).min(entries.len().saturating_sub(1)),
+            KeyCode::Enter if !entries.is_empty() => return Ok(Some(cursor)),
             KeyCode::Esc | KeyCode::F(10) => return Ok(None),
             _ => {}
         }
