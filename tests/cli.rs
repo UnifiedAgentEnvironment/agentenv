@@ -1868,7 +1868,7 @@ fn profile_fixture() -> Fixture {
         "apiVersion: uae@v1\nid: test-market\nprofiles:\n  - id: java\n    path: profiles/java/profile.yaml\n",
     )
     .unwrap();
-    fs::write(profile.join("profile.yaml"), "id: java\nname: Java\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n").unwrap();
+    fs::write(profile.join("profile.yaml"), "apiVersion: uae@v1\nid: java\nname: Java\ntags: general\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\n    commandWindows: 'echo context'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n    commandWindows: 'exit 0'\n").unwrap();
     fs::write(profile.join("AGENTS.md"), "Use Java conventions.\n").unwrap();
     let manifest = fs::read_to_string(f.private.join("project.yaml")).unwrap()
         .replace("agents: [codex, claude-code]", "agents: [codex]")

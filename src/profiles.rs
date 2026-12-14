@@ -99,9 +99,10 @@ pub struct GitHook {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ProfileFile {
+    api_version: String,
     id: String,
     name: String,
-    #[serde(default = "default_category")]
+    #[serde(default = "default_category", alias = "tags")]
     category: String,
     #[serde(default)]
     description: String,
@@ -296,6 +297,12 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 .expect("profile file path has a parent directory")
                 .to_path_buf();
             let profile: ProfileFile = yaml(&file)?;
+            if profile.api_version != VERSION {
+                return Err(err(
+                    11,
+                    format!("{} requires apiVersion: {VERSION}", file.display()),
+                ));
+            }
             if profile.id != id || profile.name.trim().is_empty() {
                 return Err(err(
                     11,
