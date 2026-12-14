@@ -41,8 +41,8 @@ const GIT_EVENTS: &[&str] = &[
 struct CatalogFile {
     api_version: String,
     id: String,
-    #[serde(default)]
-    name: String,
+    #[serde(default, rename = "name")]
+    _name: String,
     profiles: Vec<ProfileDeclaration>,
 }
 
@@ -291,6 +291,10 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
             }
             let file = base.join(relative_path);
             regular_file(&file, &root)?;
+            let directory = file
+                .parent()
+                .expect("profile file path has a parent directory")
+                .to_path_buf();
             let profile: ProfileFile = yaml(&file)?;
             if profile.id != id || profile.name.trim().is_empty() {
                 return Err(err(
