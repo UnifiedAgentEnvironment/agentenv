@@ -2904,7 +2904,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             }
             _ => "↑↓ Select  ·  Enter Open / Confirm  ·  Esc Back",
         };
-        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F10 Save");
+        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F10 Exit");
         tui.draw(|frame| {
             let body = tui::config_shell(frame, "config", &keys, &workspace, &config_dir, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
@@ -3105,14 +3105,6 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         })?;
 
         let key_event = tui.key()?;
-        let root_escape = key_event.code == KeyCode::Esc
-            && matches!(inspector, InspectorState::View)
-            && match active_tab {
-                0 => column_focus == 0,
-                1 => market_focus == 0,
-                2 => path_focus == 0,
-                _ => false,
-            };
         if matches!(key_event.code, KeyCode::Tab | KeyCode::BackTab) {
             active_tab = if key_event.code == KeyCode::Tab {
                 (active_tab + 1) % tabs.len()
@@ -3125,7 +3117,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             inspector = InspectorState::View;
             continue;
         }
-        if key_event.code == KeyCode::F(10) || root_escape {
+        if key_event.code == KeyCode::F(10) {
             let mut refresh = false;
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {

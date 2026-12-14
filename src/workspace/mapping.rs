@@ -607,6 +607,16 @@ pub fn apply(
     target: &Path,
     dry_run: bool,
 ) -> Result<(Workspace, Vec<String>)> {
+    apply_with_progress(workspace, target, dry_run, &mut |_| Ok(()))
+}
+
+pub fn apply_with_progress(
+    workspace: &Workspace,
+    target: &Path,
+    dry_run: bool,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Workspace, Vec<String>)> {
+    progress("Loading project configuration")?;
     let config = load(&workspace.config_root)?;
     let target = canonical(target)?;
     if !target.is_dir() {
@@ -638,6 +648,7 @@ pub fn apply(
     {
         return Err(err(10, "This private project is already bound to another checkout. Use that checkout, or remove its machine-local workspace state after reviewing existing links before binding a new target."));
     }
+    progress("Resolving project paths and profiles")?;
     let roots = project_roots(&config, &target)?;
     let mode = if dry_run {
         skills::ResolveMode::Preview
@@ -645,6 +656,7 @@ pub fn apply(
         skills::ResolveMode::Setup
     };
     let available = super::available_config(&config);
+    progress("Resolving Marketplace skills and hooks")?;
     let resolved = if available.manifest.agents.is_empty() {
         skills::empty(&roots)
     } else {
@@ -655,6 +667,7 @@ pub fn apply(
     } else {
         super::available_profiles(&available, crate::profiles::active(&config)?)
     };
+    progress("Planning managed files and links")?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
     let hooks_path = planned
         .keys()
@@ -678,6 +691,7 @@ pub fn apply(
         }
     }
     let mut exclusions = BTreeSet::new();
+    progress("Comparing managed links")?;
     for link in &desired {
         validate_link(link, &workspace.links, &target)?;
         exclusions.insert(exclusion(&link.relative)?);
@@ -706,7 +720,9 @@ pub fn apply(
 
     let mut edits = Vec::new();
     let mut copies = Vec::new();
+    progress("Comparing managed files")?;
     for (path, next) in &planned {
+        progress(&format!("Checking {}", path.display()))?;
         let relative = path.strip_prefix(&target).expect("checkout copy");
         if desired
             .iter()
@@ -779,6 +795,7 @@ pub fn apply(
                 .map(|old| CopyRecord::new(old.path.clone(), old.content.as_bytes())),
         );
     for stale in stale_files {
+        progress(&format!("Checking stale file {}", stale.path.display()))?;
         let relative = stale
             .path
             .strip_prefix(&target)
@@ -836,7 +853,9 @@ pub fn apply(
     // Record completed ownership changes as they happen so interrupted update can be retried.
     let mut applied = workspace.clone();
     applied.target_root = Some(target.clone());
+    progress("Removing stale managed links")?;
     for stale in stale_links {
+        progress(&format!("Reconciling link {}", stale.target.display()))?;
         validate_link(stale, &workspace.links, &target)?;
         if link_matches(stale) {
             remove_link(stale)?;
@@ -845,6 +864,15 @@ pub fn apply(
         save(&applied)?;
     }
     for edit in edits {
+        progress(&format!(
+            "{} {}",
+            if edit.next.is_some() {
+                "Writing"
+            } else {
+                "Removing"
+            },
+            edit.path.display()
+        ))?;
         let relative = edit.path.strip_prefix(&target).expect("checkout copy");
         validate_checkout_path(&edit.path, relative, &target)?;
         if let Some(next) = &edit.next {
@@ -898,6 +926,7 @@ pub fn apply(
         }
     }
     for link in &updated.links {
+        progress(&format!("Linking {}", link.target.display()))?;
         if !link_valid(link) {
             create_link(link)?;
             applied.links.push(link.clone());
@@ -905,6 +934,7 @@ pub fn apply(
         }
     }
     if exclude_edit.next != exclude_edit.previous {
+        progress("Updating .git/info/exclude")?;
         if let Some(next) = &exclude_edit.next {
             write_copy(
                 &exclude_edit.path,
@@ -913,6 +943,7 @@ pub fn apply(
             )?;
         }
     }
+    progress("Updating Git hook configuration")?;
     git_hooks_apply(
         &target,
         workspace.git_hooks_path.as_deref(),

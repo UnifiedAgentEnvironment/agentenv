@@ -659,7 +659,7 @@ impl Progress {
                     }
                 ),
                 if finished.is_some() {
-                    "F10 Close  ·  Esc Close"
+                    "F10 Exit"
                 } else {
                     "Progress updates automatically"
                 },
@@ -745,7 +745,7 @@ impl Progress {
         self.draw()?;
         loop {
             match self.tui.key()?.code {
-                KeyCode::F(10) | KeyCode::Esc => return Ok(()),
+                KeyCode::F(10) => return Ok(()),
                 _ => {}
             }
         }

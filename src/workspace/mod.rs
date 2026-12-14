@@ -6,7 +6,7 @@ mod state;
 
 pub(crate) use diagnostics::check_installed;
 pub use diagnostics::{doctor, doctor_installed, doctor_with_progress};
-pub use mapping::apply;
+pub use mapping::{apply, apply_with_progress};
 pub use state::{
     cleanup, cleanup_with_progress, discover, get, id, init, list, path_status, preview, state_dir,
     Link, Workspace,

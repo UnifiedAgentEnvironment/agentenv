@@ -91,7 +91,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         ),
     );
     let current = workspace::preview(&config.root)?;
-    let (updated, copy_changes) = workspace::apply(&current, &target, dry_run)?;
+    if let Some(view) = &mut progress {
+        view.note("Reconciling managed files and links")?;
+    }
+    let (updated, copy_changes) =
+        workspace::apply_with_progress(&current, &target, dry_run, &mut |message| {
+            match &mut progress {
+                Some(view) => view.note(message),
+                None => Ok(()),
+            }
+        })?;
     changes.extend(copy_changes);
     if let Some(view) = &mut progress {
         view.note(format!("{} managed changes", changes.len()))?;
