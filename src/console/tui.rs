@@ -851,7 +851,7 @@ fn render_config_progress(
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(8),
+            Constraint::Length(5),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
