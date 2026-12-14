@@ -4,6 +4,7 @@ Examples: ./install.ps1 ; ./install.ps1 1.0 ; ./install.ps1 -Tag 1.0
 #>
 param(
     [Parameter(Position = 0)] [string] $Tag = 'latest',
+    [string] $BuildRun,
     [string] $InstallDir,
     [switch] $NoShellIntegration,
     [int] $ParentPid = 0,
@@ -13,6 +14,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
     throw "Invalid release tag: $Tag"
+}
+if ($PSBoundParameters.ContainsKey('BuildRun')) {
+    if ($BuildRun -notmatch '^\d+$') { throw 'GitHub Actions build ID must contain only digits.' }
+    if ($PSBoundParameters.ContainsKey('Tag')) { throw 'Provide either -Tag or -BuildRun, not both.' }
 }
 
 $windows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
@@ -55,7 +60,29 @@ $checksumFile = "$candidate.sha256"
 $staged = $null
 $ProgressPreference = 'SilentlyContinue'
 try {
-    if ($token -and -not $env:AGENTENV_RELEASE_BASE_URL) {
+    if ($PSBoundParameters.ContainsKey('BuildRun')) {
+        if ($env:AGENTENV_RELEASE_BASE_URL) { throw '-BuildRun cannot be combined with AGENTENV_RELEASE_BASE_URL.' }
+        $headers = @{ Accept = 'application/vnd.github+json' }
+        if ($token) { $headers.Authorization = "Bearer $token" }
+        $api = "https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/actions/runs/$BuildRun/artifacts?per_page=100"
+        $runArtifacts = Invoke-RestMethod -Uri $api -Headers $headers
+        $artifactName = "agentenv-$architecture-$platform"
+        $artifact = $runArtifacts.artifacts | Where-Object { $_.name -eq $artifactName -and -not $_.expired } | Select-Object -First 1
+        if (-not $artifact) { throw "Build $BuildRun has no unexpired $artifactName artifact." }
+        $archive = Join-Path $temporary 'artifact.zip'
+        $extractDirectory = Join-Path $temporary 'artifact'
+        New-Item -ItemType Directory -Path $extractDirectory | Out-Null
+        Invoke-WebRequest -Uri $artifact.archive_download_url -Headers $headers -OutFile $archive -UseBasicParsing
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $extractDirectory)
+        $artifactBinary = Join-Path $extractDirectory $asset
+        $artifactChecksum = "$artifactBinary.sha256"
+        if (-not (Test-Path -LiteralPath $artifactBinary -PathType Leaf) -or -not (Test-Path -LiteralPath $artifactChecksum -PathType Leaf)) {
+            throw "Build artifact does not contain $asset and its checksum."
+        }
+        Copy-Item -LiteralPath $artifactBinary -Destination $candidate
+        Copy-Item -LiteralPath $artifactChecksum -Destination $checksumFile
+    } elseif ($token -and -not $env:AGENTENV_RELEASE_BASE_URL) {
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
         $api = if ($Tag -eq 'latest') {
             'https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/releases/latest'

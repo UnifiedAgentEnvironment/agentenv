@@ -20,6 +20,8 @@ fail() {
 
 tag=latest
 tag_given=no
+build_run=
+build_given=no
 shell_integration=yes
 install_dir=${AGENTENV_INSTALL_DIR:-"$HOME/.local/bin"}
 while [ "$#" -gt 0 ]; do
@@ -28,6 +30,13 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || fail '--tag needs a release tag'
             tag=$2
             tag_given=yes
+            shift 2
+            ;;
+        --build)
+            [ "$#" -ge 2 ] || fail '--build needs a GitHub Actions run ID'
+            [ "$build_given" = no ] || fail 'provide only one build run ID'
+            build_run=$2
+            build_given=yes
             shift 2
             ;;
         --install-dir)
@@ -53,6 +62,11 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [ "$build_given" = yes ]; then
+    case $build_run in *[!0-9]*|'') fail "invalid GitHub Actions run ID: $build_run" ;; esac
+    [ "$tag_given" = no ] || fail 'provide either --tag or --build, not both'
+fi
+
 case $tag in
     ''|.|..|*[!A-Za-z0-9._-]*) fail "invalid release tag: $tag" ;;
 esac
@@ -77,7 +91,9 @@ asset=agentenv-$target$extension
 
 release_root=${AGENTENV_RELEASE_BASE_URL:-https://github.com/UnifiedAgentEnvironment/agentenv/releases}
 release_root=${release_root%/}
-if [ "$tag" = latest ]; then
+if [ "$build_run" ]; then
+    release_url=
+elif [ "$tag" = latest ]; then
     release_url=$release_root/latest/download
 else
     release_url=$release_root/download/$tag
@@ -101,9 +117,49 @@ download() {
     fi
 }
 
+# Download a platform artifact from a specific Actions run.
+if [ "$build_given" = yes ]; then
+    [ -z "${AGENTENV_RELEASE_BASE_URL:-}" ] || fail '--build cannot be combined with AGENTENV_RELEASE_BASE_URL'
+    command -v unzip >/dev/null 2>&1 || fail 'unzip is required to install an Actions build'
+    if command -v jq >/dev/null 2>&1; then
+        artifact_parser=jq
+    elif command -v python3 >/dev/null 2>&1; then
+        artifact_parser=python3
+    else
+        fail 'Actions build downloads require jq or python3'
+    fi
+    api=https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/actions/runs/$build_run/artifacts?per_page=100
+    token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+    if [ -n "$token" ]; then
+        curl --fail --location --silent --show-error --retry 3 \
+            --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
+            --output "$temporary/artifacts.json" "$api" || fail "cannot read artifacts for build $build_run"
+    else
+        curl --fail --location --silent --show-error --retry 3 \
+            --header 'Accept: application/vnd.github+json' \
+            --output "$temporary/artifacts.json" "$api" || fail "cannot read artifacts for build $build_run"
+    fi
+    artifact_name=agentenv-$target
+    if [ "$artifact_parser" = jq ]; then
+        archive_url=$(jq -r --arg name "$artifact_name" '.artifacts[] | select(.name == $name and .expired == false) | .archive_download_url' "$temporary/artifacts.json")
+    else
+        archive_url=$(python3 -c 'import json,sys; print(next((a["archive_download_url"] for a in json.load(open(sys.argv[1]))["artifacts"] if a["name"] == sys.argv[2] and not a["expired"]), ""))' "$temporary/artifacts.json" "$artifact_name")
+    fi
+    [ -n "$archive_url" ] || fail "build $build_run has no unexpired $artifact_name artifact"
+    if [ -n "$token" ]; then
+        curl --fail --location --silent --show-error --retry 3 \
+            --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
+            --output "$temporary/artifact.zip" "$archive_url" || fail "cannot download $artifact_name from build $build_run"
+    else
+        curl --fail --location --silent --show-error --retry 3 \
+            --header 'Accept: application/vnd.github+json' \
+            --output "$temporary/artifact.zip" "$archive_url" || fail "cannot download $artifact_name from build $build_run"
+    fi
+    unzip -p "$temporary/artifact.zip" "$asset" > "$temporary/$asset" || fail "build artifact does not contain $asset"
+    unzip -p "$temporary/artifact.zip" "$asset.sha256" > "$temporary/$asset.sha256" || fail "build artifact does not contain $asset.sha256"
 # Authenticated private releases use the GitHub asset API. Public releases use
 # stable download URLs, so jq or Python is not needed for a normal install.
-if [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ] && [ -z "${AGENTENV_RELEASE_BASE_URL:-}" ]; then
+elif [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ] && [ -z "${AGENTENV_RELEASE_BASE_URL:-}" ]; then
     api=https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/releases
     if [ "$tag" = latest ]; then api=$api/latest; else api=$api/tags/$tag; fi
     curl --fail --location --silent --show-error --retry 3 \

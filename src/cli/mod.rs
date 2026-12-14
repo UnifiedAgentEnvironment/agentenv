@@ -68,6 +68,7 @@ fn parse() -> Result<Args> {
     let mut raw = std::env::args().skip(1).peekable();
     let mut json = false;
     let mut quiet = false;
+    let mut build_run = None;
     while let Some(value) = raw.peek() {
         match value.as_str() {
             "--json" => {
@@ -77,6 +78,13 @@ fn parse() -> Result<Args> {
             "--quiet" => {
                 quiet = true;
                 raw.next();
+            }
+            "--build" => {
+                raw.next();
+                let run_id = raw
+                    .next()
+                    .ok_or_else(|| err(2, "--build needs a GitHub Actions run ID"))?;
+                build_run = Some(run_id);
             }
             "--help" | "-h" => {
                 print_help();
@@ -94,6 +102,18 @@ fn parse() -> Result<Args> {
         }
     }
     let mut command: Vec<String> = raw.collect();
+    if let Some(run_id) = build_run {
+        if command.is_empty() {
+            command.push("upgrade".into());
+        }
+        if command[0] != "upgrade" {
+            return Err(err(
+                2,
+                "--build can only be used to select an upgrade build",
+            ));
+        }
+        command.splice(1..1, ["--build".to_owned(), run_id]);
+    }
     if command.is_empty() {
         print_help();
         std::process::exit(0);

@@ -178,6 +178,7 @@ fn help_groups_commands_and_rejects_removed_entries() {
     assert!(project_configuration.contains("doctor"));
     assert!(workspace_commands.contains("start <codex|claude>"));
     assert!(tool_commands.contains("upgrade [--tag TAG]"));
+    assert!(!help.contains("--build"));
     assert!(help.contains("workspace [COMMAND]"));
     assert!(help.contains("Manage project configurations"));
     assert!(!help.contains("private project"));
@@ -208,6 +209,14 @@ fn help_groups_commands_and_rejects_removed_entries() {
     ] {
         assert_eq!(f.run(&f.private, removed).status.code(), Some(2));
     }
+}
+
+#[test]
+fn hidden_build_selector_requires_a_numeric_run_id() {
+    let f = Fixture::new(false);
+    let output = f.run(&f.private, &["--build", "not-a-run-id"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must contain only digits"));
 }
 
 #[test]
@@ -1382,7 +1391,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     fs::create_dir_all(market.join("agents/claude-code")).unwrap();
     fs::write(
         market.join("config.yaml"),
-        "apiVersion: agentenv.uae/v1\nprofiles: []\n",
+        "apiVersion: uae@v1\nid: test-market\nprofiles: []\n",
     )
     .unwrap();
     fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();

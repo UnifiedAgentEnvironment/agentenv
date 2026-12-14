@@ -9,9 +9,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             "agentenv upgrade runs the release installer and does not support --json.",
         ));
     }
-    let tag = match args.command.as_slice() {
-        [_] => None,
-        [_, option, tag] if option == "--tag" => Some(tag.as_str()),
+    let (tag, build_run) = match args.command.as_slice() {
+        [_] => (None, None),
+        [_, option, value] if option == "--tag" => (Some(value.as_str()), None),
+        [_, option, value] if option == "--build" => (None, Some(value.as_str())),
         _ => return Err(err(2, "Usage: agentenv upgrade [--tag TAG]")),
     };
     if tag.is_some_and(|tag| {
@@ -24,6 +25,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             2,
             "Release tag may contain only letters, numbers, '.', '_', and '-'.",
         ));
+    }
+    if build_run.is_some_and(|run| run.is_empty() || !run.chars().all(|c| c.is_ascii_digit())) {
+        return Err(err(2, "GitHub Actions build ID must contain only digits."));
     }
     let executable = std::env::current_exe()
         .map_err(|error| err(1, format!("Cannot locate AgentEnv executable: {error}")))?;
@@ -50,6 +54,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .arg(&install_dir);
         if let Some(tag) = tag {
             command.arg("--tag").arg(tag);
+        }
+        if let Some(run) = build_run {
+            command.arg("--build").arg(run);
         }
         if args.quiet {
             command.stdout(Stdio::null());
@@ -85,6 +92,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .arg("-CleanupSelf");
         if let Some(tag) = tag {
             command.arg("-Tag").arg(tag);
+        }
+        if let Some(run) = build_run {
+            command.arg("-BuildRun").arg(run);
         }
         if args.quiet {
             command.stdout(Stdio::null());
