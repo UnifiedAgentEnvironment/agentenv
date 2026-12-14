@@ -1,0 +1,76 @@
+name: Release AgentEnv
+
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find the build for this commit
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          for attempt in $(seq 1 60); do
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs" \
+              -f head_sha="$COMMIT_SHA" -f event=push -F per_page=100)
+            run_id=$(jq -r '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
+            if [ -n "$run_id" ]; then
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            run_id=$(jq -r '[.workflow_runs[] | select(.status != "completed")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
+            if [ -n "$run_id" ]; then
+              if gh run watch "$run_id" --exit-status --interval 20; then
+                echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Matching build run $run_id did not succeed." >&2
+              exit 1
+            fi
+            echo "Waiting for a push build for commit $COMMIT_SHA ($attempt/60)."
+            sleep 10
+          done
+          echo "No successful push build found for commit $COMMIT_SHA." >&2
+          exit 1
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.build.outputs.run_id }}
+          pattern: agentenv-*
+          merge-multiple: true
+          path: dist
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          cp install.sh install.ps1 dist/
+          for target in \
+            aarch64-apple-darwin x86_64-apple-darwin \
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-pc-windows-msvc.exe aarch64-pc-windows-msvc.exe; do
+            test -s "dist/agentenv-$target"
+            test -s "dist/agentenv-$target.sha256"
+          done
+          files=(dist/*)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --notes-file RELEASE-NOTES.md
+          else
+            flags=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --title "$RELEASE_TAG" --notes-file RELEASE-NOTES.md "${flags[@]}"
+          fi
