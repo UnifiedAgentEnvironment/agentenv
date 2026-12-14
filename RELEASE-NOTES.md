@@ -2,9 +2,28 @@
 
 ## 1.1 – AgentEnv release
 
-This release establishes the product identity **AgentEnv** under the **UnifiedAgentEnvironment** organization. The repository, executable, installers, package metadata, documentation, examples, Marketplace contract, environment variables, and local state paths use the same name.
+Version 1.1 refines Marketplace profile support, workspace loading, build identification, and the interactive terminal experience. It also streamlines releases by reusing the successful build for the same commit.
 
-The contract is intentionally new for the first publication. It uses the `agentenv` CLI and environment-variable prefix, the `.agentenv/` Marketplace and project metadata directory, and `~/.agentenv/` for machine-local workspace state and isolated agent homes. There are no compatibility aliases for earlier names or paths.
+### Marketplace profiles and workspace loading
+
+- Support explicit Marketplace IDs and display names, with the name optional and defaulting to the ID.
+- Parse profile declarations with stable IDs and file paths, and accept the current profile schema including `apiVersion` and `tags`.
+- Allow `agentenv workspace load` to load the workspace associated with a supplied directory or the current directory. If no workspace matches, open the workspace selector, including when there are no known workspaces.
+
+### Builds and releases
+
+- Include the short source revision in `agentenv --version`; release builds embed the commit SHA during compilation.
+- Reuse the successful build artifact for the same commit when creating a tagged release, avoiding a duplicate build run.
+
+### Interactive terminal interface
+
+- Show live file and link reconciliation activity during `agentenv apply`.
+- Align the Apply screen with the Config interface, including consistent headers and footers, clearer tab content spacing, and a compact progress bar.
+- Use a consistent 30/70 layout for operation progress panes.
+
+### Product capabilities
+
+AgentEnv uses the `agentenv` CLI and environment-variable prefix, the `.agentenv/` Marketplace and project metadata directory, and `~/.agentenv/` for machine-local workspace state and isolated agent homes. The configuration contract was introduced with the 1.0 release and has no compatibility aliases for earlier names or paths.
 
 ### Project configuration and sources
 
