@@ -1006,6 +1006,7 @@ pub fn config_shell(
             Constraint::Length(1), // Header accent rule
             Constraint::Length(1), // Spacing before tabs
             Constraint::Min(1),    // Tabs and active view
+            Constraint::Length(1), // Spacing before footer
             Constraint::Length(1), // Footer accent rule
             Constraint::Length(1), // Key legend
             Constraint::Length(1), // Spacing before status
@@ -1075,9 +1076,9 @@ pub fn config_shell(
         Block::default().style(Style::default().bg(CHROME)),
         Rect::new(
             area.x,
-            regions[4].y,
+            regions[5].y,
             area.width,
-            area.height.saturating_sub(regions[4].y - area.y),
+            area.height.saturating_sub(regions[5].y - area.y),
         ),
     );
     frame.render_widget(
@@ -1085,7 +1086,7 @@ pub fn config_shell(
             .borders(Borders::TOP)
             .border_style(Style::default().fg(LIME))
             .style(Style::default().bg(CHROME)),
-        regions[4],
+        regions[5],
     );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -1094,12 +1095,12 @@ pub fn config_shell(
             Span::styled(keys.to_owned(), Style::default().fg(TEXT)),
         ]))
         .style(Style::default().bg(CHROME)),
-        regions[5],
+        regions[6],
     );
     let footer = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(1), Constraint::Length(22)])
-        .split(regions[7].inner(ratatui::layout::Margin {
+        .split(regions[8].inner(ratatui::layout::Margin {
             horizontal: 2,
             vertical: 0,
         }));
@@ -1155,16 +1156,15 @@ pub fn config_tabs(frame: &mut Frame<'_>, area: Rect, tabs: &[&str], selected: u
                 )),
                 Line::default(),
             ]))
-            .block(
-                Block::default()
-                    .borders(Borders::BOTTOM)
-                    .border_style(Style::default().fg(if active { LIME } else { LINE })),
-            )
             .style(Style::default().bg(if active { FOCUS } else { BG })),
             *tab_area,
         );
     }
-    content
+    frame.render_widget(Block::default().style(Style::default().bg(FOCUS)), content);
+    content.inner(ratatui::layout::Margin {
+        horizontal: 1,
+        vertical: 1,
+    })
 }
 
 pub fn columns(area: Rect) -> [Rect; 2] {
