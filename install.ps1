@@ -62,8 +62,15 @@ $ProgressPreference = 'SilentlyContinue'
 try {
     if ($PSBoundParameters.ContainsKey('BuildRun')) {
         if ($env:AGENTENV_RELEASE_BASE_URL) { throw '-BuildRun cannot be combined with AGENTENV_RELEASE_BASE_URL.' }
-        $headers = @{ Accept = 'application/vnd.github+json' }
-        if ($token) { $headers.Authorization = "Bearer $token" }
+        if (-not $token -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+            $tokenOutput = & gh auth token --hostname github.com 2>$null
+            if ($LASTEXITCODE -eq 0) { $token = ($tokenOutput | Out-String).Trim() }
+        }
+        if (-not $token) {
+            Write-Host 'Skipping build upgrade: no GitHub authentication is available.'
+            return
+        }
+        $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
         $api = "https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/actions/runs/$BuildRun/artifacts?per_page=100"
         $runArtifacts = Invoke-RestMethod -Uri $api -Headers $headers
         $artifactName = "agentenv-$architecture-$platform"

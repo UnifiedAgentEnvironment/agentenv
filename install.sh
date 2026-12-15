@@ -120,6 +120,14 @@ download() {
 # Download a platform artifact from a specific Actions run.
 if [ "$build_given" = yes ]; then
     [ -z "${AGENTENV_RELEASE_BASE_URL:-}" ] || fail '--build cannot be combined with AGENTENV_RELEASE_BASE_URL'
+    token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+    if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
+        token=$(gh auth token --hostname github.com 2>/dev/null || true)
+    fi
+    if [ -z "$token" ]; then
+        printf '%s\n' 'Skipping build upgrade: no GitHub authentication is available.'
+        exit 0
+    fi
     command -v unzip >/dev/null 2>&1 || fail 'unzip is required to install an Actions build'
     if command -v jq >/dev/null 2>&1; then
         artifact_parser=jq
@@ -129,16 +137,9 @@ if [ "$build_given" = yes ]; then
         fail 'Actions build downloads require jq or python3'
     fi
     api=https://api.github.com/repos/UnifiedAgentEnvironment/agentenv/actions/runs/$build_run/artifacts?per_page=100
-    token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
-    if [ -n "$token" ]; then
-        curl --fail --location --silent --show-error --retry 3 \
-            --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
-            --output "$temporary/artifacts.json" "$api" || fail "cannot read artifacts for build $build_run"
-    else
-        curl --fail --location --silent --show-error --retry 3 \
-            --header 'Accept: application/vnd.github+json' \
-            --output "$temporary/artifacts.json" "$api" || fail "cannot read artifacts for build $build_run"
-    fi
+    curl --fail --location --silent --show-error --retry 3 \
+        --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
+        --output "$temporary/artifacts.json" "$api" || fail "cannot read artifacts for build $build_run"
     artifact_name=agentenv-$target
     if [ "$artifact_parser" = jq ]; then
         archive_url=$(jq -r --arg name "$artifact_name" '.artifacts[] | select(.name == $name and .expired == false) | .archive_download_url' "$temporary/artifacts.json")
@@ -146,15 +147,9 @@ if [ "$build_given" = yes ]; then
         archive_url=$(python3 -c 'import json,sys; print(next((a["archive_download_url"] for a in json.load(open(sys.argv[1]))["artifacts"] if a["name"] == sys.argv[2] and not a["expired"]), ""))' "$temporary/artifacts.json" "$artifact_name")
     fi
     [ -n "$archive_url" ] || fail "build $build_run has no unexpired $artifact_name artifact"
-    if [ -n "$token" ]; then
-        curl --fail --location --silent --show-error --retry 3 \
-            --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
-            --output "$temporary/artifact.zip" "$archive_url" || fail "cannot download $artifact_name from build $build_run"
-    else
-        curl --fail --location --silent --show-error --retry 3 \
-            --header 'Accept: application/vnd.github+json' \
-            --output "$temporary/artifact.zip" "$archive_url" || fail "cannot download $artifact_name from build $build_run"
-    fi
+    curl --fail --location --silent --show-error --retry 3 \
+        --header "Authorization: Bearer $token" --header 'Accept: application/vnd.github+json' \
+        --output "$temporary/artifact.zip" "$archive_url" || fail "cannot download $artifact_name from build $build_run"
     unzip -p "$temporary/artifact.zip" "$asset" > "$temporary/$asset" || fail "build artifact does not contain $asset"
     unzip -p "$temporary/artifact.zip" "$asset.sha256" > "$temporary/$asset.sha256" || fail "build artifact does not contain $asset.sha256"
 # Authenticated private releases use the GitHub asset API. Public releases use
