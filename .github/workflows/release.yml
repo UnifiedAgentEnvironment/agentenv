@@ -23,14 +23,14 @@ jobs:
         shell: bash
         run: |
           for attempt in $(seq 1 60); do
-            runs=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs" \
+            runs=$(gh api "repos/$GH_REPO/actions/runs" \
               -f head_sha="$COMMIT_SHA" -f event=push -F per_page=100)
-            run_id=$(jq -r '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
+            run_id=$(jq -r '[.workflow_runs[] | select((.path | startswith(".github/workflows/build.yml@")) and .conclusion == "success")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
             if [ -n "$run_id" ]; then
               echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            run_id=$(jq -r '[.workflow_runs[] | select(.status != "completed")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
+            run_id=$(jq -r '[.workflow_runs[] | select((.path | startswith(".github/workflows/build.yml@")) and .status != "completed")] | sort_by(.created_at) | last | .id // empty' <<< "$runs")
             if [ -n "$run_id" ]; then
               if gh run watch "$run_id" --exit-status --interval 20; then
                 echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
