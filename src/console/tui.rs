@@ -19,6 +19,31 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut result = Vec::new();
+    for line in text.split('\n') {
+        let mut current = String::new();
+        for word in line.split_whitespace() {
+            if !current.is_empty() && Span::raw(format!("{current} {word}")).width() > width {
+                result.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            for ch in word.chars() {
+                let next_width = Span::raw(format!("{current}{ch}")).width();
+                if !current.is_empty() && next_width > width {
+                    result.push(std::mem::take(&mut current));
+                }
+                current.push(ch);
+            }
+        }
+        result.push(current);
+    }
+    result
+}
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn active() -> bool {
@@ -283,6 +308,92 @@ impl Tui {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Present validation diagnostics until the user returns to editing.
+    pub fn validation_error(
+        &mut self,
+        error: &crate::AppError,
+        tabs: &[&str],
+        active_tab: usize,
+        workspace: &str,
+        config_dir: &str,
+    ) -> Result<()> {
+        let mut lines = vec![error.message.clone()];
+        if let Some(context) = &error.context {
+            lines.push(String::new());
+            if let Some(file) = &context.file {
+                let location = match context.line {
+                    Some(line) => format!("{} · line {line}", file.display()),
+                    None => file.display().to_string(),
+                };
+                lines.push(format!("File: {location}"));
+            }
+            if let Some(field) = &context.field {
+                lines.push(format!("Field: {field}"));
+            }
+            if let Some(expected) = &context.expected {
+                lines.push(format!("Expected: {expected}"));
+            }
+            if let Some(found) = &context.found {
+                lines.push(format!("Found: {found}"));
+            }
+            if let Some(help) = &context.help {
+                lines.push(String::new());
+                lines.push(format!("How to fix: {help}"));
+            }
+        }
+        let text = lines.join("\n");
+        let mut scroll = 0u16;
+        loop {
+            let mut max_scroll = 0u16;
+            self.draw(|frame| {
+                let body = config_shell(
+                    frame,
+                    "CONFIG",
+                    "Enter / Esc Continue Editing",
+                    workspace,
+                    config_dir,
+                    "Configuration was not saved",
+                );
+                let content = config_tabs(frame, body, tabs, active_tab);
+                let block = theme::config_panel(theme::ERROR);
+                let inner = block.inner(content);
+                frame.render_widget(block, content);
+                let regions = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(2), Constraint::Min(1)])
+                    .split(inner);
+                config_heading(
+                    frame,
+                    regions[0],
+                    error
+                        .title
+                        .as_deref()
+                        .unwrap_or("Configuration validation failed"),
+                );
+                let width = regions[1].width.max(1) as usize;
+                let height = regions[1].height as usize;
+                let wrapped = wrap_diagnostic(&text, width);
+                max_scroll = wrapped.len().saturating_sub(height).min(u16::MAX as usize) as u16;
+                frame.render_widget(
+                    Paragraph::new(wrapped.join("\n"))
+                        .scroll((scroll.min(max_scroll), 0))
+                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                    regions[1],
+                );
+            })?;
+            match self.key()?.code {
+                KeyCode::Enter | KeyCode::Esc => return Ok(()),
+                KeyCode::Up => scroll = scroll.saturating_sub(1),
+                KeyCode::Down => scroll = scroll.saturating_add(1).min(max_scroll),
+                KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => scroll = scroll.saturating_add(10).min(max_scroll),
+                KeyCode::Home => scroll = 0,
+                KeyCode::End => scroll = max_scroll,
+                _ => {}
+            }
+        }
+    }
+
     pub fn confirm_config(
         &mut self,
         tabs: &[&str],
@@ -1100,7 +1211,12 @@ pub fn config_shell(
     );
     let footer = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(1), Constraint::Length(22)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(
+                (status.chars().count().saturating_add(3).min(48) as u16).min(regions[8].width / 2),
+            ),
+        ])
         .split(regions[8].inner(ratatui::layout::Margin {
             horizontal: 2,
             vertical: 0,
@@ -1500,7 +1616,7 @@ pub fn config_grid_table(
         rows,
         [
             Constraint::Percentage(34),
-            Constraint::Percentage(28),
+            Constraint::Length(12),
             Constraint::Min(12),
         ],
     )
@@ -1921,5 +2037,21 @@ mod grid_alignment_tests {
             };
             assert_eq!(position(&focused), position(&unselected), "{label}");
         }
+    }
+}
+
+#[cfg(test)]
+mod validation_display_tests {
+    use super::wrap_diagnostic;
+
+    #[test]
+    fn wraps_long_diagnostics_without_losing_content() {
+        let lines = wrap_diagnostic("Field: project.repository.source\n\nCorrect this value", 12);
+        assert!(lines.iter().all(|line| line.chars().count() <= 12));
+        assert!(lines.iter().any(String::is_empty));
+        assert_eq!(
+            lines.join("").replace(' ', ""),
+            "Field:project.repository.sourceCorrectthisvalue"
+        );
     }
 }

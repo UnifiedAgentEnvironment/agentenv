@@ -1550,10 +1550,23 @@ fn render_project_paths(
                 focus == 2 && matches!(inspector, InspectorState::View),
                 crate::ui::theme::INSPECTOR_ACCENT,
             );
+        } else if global_rows.is_empty() {
+            tui::config_grid_table(
+                frame,
+                rows[0],
+                "PATH SKILLS",
+                ["NAME", "TYPE", "SOURCE"],
+                &path_rows,
+                path_selected,
+                focus == 2 && matches!(inspector, InspectorState::View),
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
         } else {
+            let global_height = (global_rows.len().saturating_add(6) as u16)
+                .min((rows[0].height * 45 / 100).max(1));
             let [global_area, path_area] = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Percentage(50), Constraint::Min(1)])
+                .constraints([Constraint::Length(global_height), Constraint::Min(1)])
                 .areas(rows[0]);
             tui::config_grid_table(
                 frame,
@@ -2204,18 +2217,6 @@ fn render_marketplace_config(
     }
 
     let selected_info = infos.get(selected);
-    if focus == 0 {
-        if let Some(info) = selected_info {
-            tui::config_text(
-                frame,
-                right_rows[2],
-                "FETCH OUTPUT",
-                &info.output,
-                crate::ui::theme::INSPECTOR_ACCENT,
-            );
-            return;
-        }
-    }
     let profiles = selected_info
         .into_iter()
         .flat_map(|info| info.profiles.iter())
@@ -3041,6 +3042,9 @@ pub fn run(
     let mut profile_catalog = profile_options(&infos);
     let mut hook_states = load_profile_hook_states(root, &profile_catalog);
     let mut changed_hooks = BTreeSet::new();
+    let initial_yaml = yaml.clone();
+    let initial_hooks = hook_states.clone();
+    let initial_target_snapshot = target.clone();
     let mut configure_profiles = false;
     let mut market_selected = 0usize;
     let mut market_focus = 0usize;
@@ -3087,6 +3091,20 @@ pub fn run(
                 InspectorState::Browser(_) => "Browsing directories".into(),
             }
         };
+        let pending_input = matches!(&inspector, InspectorState::Input(form)
+            if form.typing && form.buffer.iter().collect::<String>() != form.values[form.selected]);
+        let modified = yaml != initial_yaml
+            || hook_states != initial_hooks
+            || target != initial_target_snapshot
+            || pending_input;
+        let status = format!(
+            "{} · {status}",
+            if modified {
+                "Config modified"
+            } else {
+                "Config unchanged"
+            }
+        );
         let (can_new, can_delete) = match &inspector {
             InspectorState::View if active_tab == 0 => (
                 column_focus == 1 && selected_section == 2,
@@ -3361,7 +3379,8 @@ pub fn run(
             let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
                 .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
             if let Err(error) = config::validate_text(root, &serialized) {
-                notice = error.message;
+                tui.validation_error(&error, &tabs, active_tab, &workspace, &config_dir)?;
+                notice.clear();
                 continue;
             }
             return Ok(Some(ConfigResult {
@@ -3449,15 +3468,17 @@ pub fn run(
             if let Some(choice @ (0 | 1)) = choice {
                 let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
                     .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
-                if let Err(error) = config::validate_text(root, &serialized) {
-                    notice = error.message;
-                    continue;
-                }
+                let proposed = match config::validate_text(root, &serialized) {
+                    Ok(proposed) => proposed,
+                    Err(error) => {
+                        tui.validation_error(&error, &tabs, active_tab, &workspace, &config_dir)?;
+                        notice.clear();
+                        continue;
+                    }
+                };
                 if choice == 1 {
-                    if let Ok(proposed) = config::validate_text(root, &serialized) {
-                        if let Some(local) = config::local_repository(&proposed)? {
-                            target = Some(local);
-                        }
+                    if let Some(local) = config::local_repository(&proposed)? {
+                        target = Some(local);
                     }
                 }
                 if choice == 1 && target.is_none() {
