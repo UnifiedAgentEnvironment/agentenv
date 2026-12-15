@@ -20,6 +20,22 @@ pub struct MarketplaceInfo {
 }
 
 fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
+    // Compare canonical paths on both sides, including temporary directories
+    // reached through aliases such as macOS /var -> /private/var.
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            return MarketplaceInfo {
+                signature,
+                status: format!(
+                    "Cannot resolve Marketplace directory {}: {error}",
+                    root.display()
+                ),
+                ..Default::default()
+            }
+        }
+    };
+    let root = root.as_path();
     let mut info = MarketplaceInfo {
         signature,
         status: "Ready".into(),
@@ -286,4 +302,130 @@ pub fn fetch(
     });
     info.output = output;
     info
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn discovers_catalog_entries_through_a_noncanonical_marketplace_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("marketplace");
+        fs::create_dir_all(root.join(".agentenv/profiles/demo")).unwrap();
+        fs::write(
+            root.join(".agentenv/config.yaml"),
+            "id: demo-market\nprofiles: [demo]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agentenv/profiles/demo/profile.yaml"),
+            "id: demo\nname: Demo\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        fs::write(
+            root.join(".claude-plugin/marketplace.json"),
+            r#"{"name":"demo-market","plugins":[{"name":"demo-plugin"}]}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("skills/demo")).unwrap();
+        fs::write(
+            root.join("skills/demo/SKILL.md"),
+            "---\nname: demo-skill\n---\n",
+        )
+        .unwrap();
+        let alias = temp.path().join("alias");
+        symlink(&root, &alias).unwrap();
+        let info = inspect(&alias, "test".into());
+        assert_eq!(info.profiles.len(), 1);
+        assert_eq!(info.plugins.len(), 1);
+        assert_eq!(info.skills, vec!["demo-skill"]);
+    }
+
+    #[test]
+    fn rejects_profile_outside_marketplace() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("marketplace");
+        fs::create_dir_all(root.join(".agentenv/profiles/demo")).unwrap();
+        fs::write(
+            root.join(".agentenv/config.yaml"),
+            "id: demo-market\nprofiles: [demo]\n",
+        )
+        .unwrap();
+        let outside = temp.path().join("outside.yaml");
+        fs::write(&outside, "id: demo\nname: Demo\n").unwrap();
+        symlink(outside, root.join(".agentenv/profiles/demo/profile.yaml")).unwrap();
+        assert!(inspect(&root, "test".into()).profiles.is_empty());
+    }
+    #[test]
+    fn remote_fetch_with_alias_tmpdir() {
+        const CHILD_SOURCE: &str = "AGENTENV_TEST_REMOTE_ALIAS_SOURCE";
+        if let Ok(source) = std::env::var(CHILD_SOURCE) {
+            let info = fetch(Path::new("."), "remote", &source, None, None);
+            assert_eq!(info.status, "Ready", "{:?}", info.output);
+            assert_eq!(info.profiles.len(), 1);
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let real_tmp = temp.path().join("real-tmp");
+        let alias_tmp = temp.path().join("alias-tmp");
+        fs::create_dir_all(repo.join(".agentenv/profiles/demo")).unwrap();
+        fs::create_dir(&real_tmp).unwrap();
+        symlink(&real_tmp, &alias_tmp).unwrap();
+        fs::write(
+            repo.join(".agentenv/config.yaml"),
+            "id: demo-market\nprofiles: [demo]\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join(".agentenv/profiles/demo/profile.yaml"),
+            "id: demo\nname: Demo\n",
+        )
+        .unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        ] {
+            let result = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let source = format!("file://{}", repo.display());
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "console::catalog::tests::remote_fetch_with_alias_tmpdir",
+                "--nocapture",
+            ])
+            .env(CHILD_SOURCE, source)
+            .env("TMPDIR", alias_tmp)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
 }
