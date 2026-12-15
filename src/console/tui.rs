@@ -1455,17 +1455,44 @@ pub fn config_grid_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
+    let header = Row::new([
+        format!("  {}", headers[0]),
+        headers[1].to_owned(),
+        headers[2].to_owned(),
+    ])
+    .style(
+        Style::default()
+            .fg(theme::TEXT)
+            .bg(PANEL)
+            .add_modifier(Modifier::BOLD),
+    )
+    .bottom_margin(1);
     let rows = rows
         .iter()
-        .map(|row| Row::new(row.clone()))
+        .enumerate()
+        .map(|(index, row)| {
+            let mut cells = row.clone();
+            cells[0] = format!(
+                "{}{}",
+                if focused && index == selected {
+                    "▸ "
+                } else {
+                    "  "
+                },
+                cells[0]
+            );
+            let row = Row::new(cells);
+            if index == selected {
+                row.style(
+                    Style::default()
+                        .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+                        .bg(FOCUS)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                row
+            }
+        })
         .collect::<Vec<_>>();
     let table = Table::new(
         rows,
@@ -1477,7 +1504,6 @@ pub fn config_grid_table(
     )
     .header(header)
     .column_spacing(2)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
             .fg(if focused { LIME } else { theme::STATUS_YELLOW })
@@ -1485,8 +1511,13 @@ pub fn config_grid_table(
             .add_modifier(Modifier::BOLD),
     )
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
+    let visible = content.height.saturating_sub(2) as usize;
+    let offset = if selected == usize::MAX {
+        0
+    } else {
+        selected.saturating_add(1).saturating_sub(visible.max(1))
+    };
+    let mut state = TableState::default().with_offset(offset);
     frame.render_stateful_widget(table, content, &mut state);
 }
 
@@ -1837,4 +1868,56 @@ pub fn overlay(frame: &mut Frame<'_>, title: &str, content: &str) {
             .wrap(Wrap { trim: false }),
         rect,
     );
+}
+
+#[cfg(test)]
+mod grid_alignment_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    fn render_grid(focused: bool, selected: usize) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(90, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let rows = vec![
+                    ["Alpha".into(), "local".into(), "source-a".into()],
+                    ["Beta".into(), "remote".into(), "source-b".into()],
+                ];
+                config_grid_table(
+                    frame,
+                    frame.area(),
+                    "SKILLS",
+                    ["NAME", "TYPE", "SOURCE"],
+                    &rows,
+                    selected,
+                    focused,
+                    TEAL,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn grid_columns_do_not_shift_when_selection_changes() {
+        let focused = render_grid(true, 0);
+        let unselected = render_grid(false, usize::MAX);
+        for label in ["NAME", "TYPE", "SOURCE", "Alpha", "Beta"] {
+            let position = |lines: &[String]| {
+                lines
+                    .iter()
+                    .enumerate()
+                    .find_map(|(y, line)| line.find(label).map(|x| (x, y)))
+                    .unwrap()
+            };
+            assert_eq!(position(&focused), position(&unselected), "{label}");
+        }
+    }
 }

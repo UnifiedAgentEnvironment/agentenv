@@ -62,7 +62,7 @@ fn page_name(page: usize) -> &'static str {
     [
         "Project Settings",
         "Marketplaces",
-        "Project Paths",
+        "Path Configuration",
         "Activation",
     ][page.min(3)]
 }
@@ -1178,6 +1178,32 @@ fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry>
     entries
 }
 
+// Scope field IDs are shared with the detail handlers. Their display order
+// depends on whether the selected scope is global.
+fn scope_fields(global: bool) -> &'static [(usize, &'static str)] {
+    if global {
+        &[
+            (0, "Relative Path"),
+            (3, "Plugins"),
+            (1, "Profiles"),
+            (2, "Skills"),
+        ]
+    } else {
+        &[(0, "Relative Path"), (1, "Profiles"), (2, "Skills")]
+    }
+}
+
+fn move_scope_selection(selected: &mut usize, down: bool, global: bool) -> bool {
+    let fields = scope_fields(global);
+    let mut position = fields
+        .iter()
+        .position(|(id, _)| id == selected)
+        .unwrap_or(0);
+    let changed = move_selection(&mut position, down, fields.len());
+    *selected = fields[position].0;
+    changed
+}
+
 /// Move within a menu, reporting whether the selection actually changed.
 fn move_selection(selected: &mut usize, down: bool, count: usize) -> bool {
     let next = if down {
@@ -1355,18 +1381,21 @@ fn render_project_paths(
 
     let path_scope = selected_path.checked_sub(1);
     let selected_path_name = current_scope_name(yaml, path_scope);
-    let middle_rows = vec![
-        "Relative Path".into(),
-        "Profiles".into(),
-        "Skills".into(),
-        "Plugins".into(),
-    ];
+    let fields = scope_fields(path_scope.is_none());
+    let middle_rows: Vec<_> = fields
+        .iter()
+        .map(|(_, label)| (*label).to_owned())
+        .collect();
+    let field_position = fields
+        .iter()
+        .position(|(id, _)| *id == field_cursor)
+        .unwrap_or(0);
     tui::config_list(
         frame,
         middle,
         "SCOPE SETTINGS",
         &middle_rows,
-        field_cursor.min(3),
+        field_position,
         focus == 1 && matches!(inspector, InspectorState::View),
         if focus == 1 {
             tui::TEAL
@@ -1424,7 +1453,7 @@ fn render_project_paths(
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage(54),
+            Constraint::Percentage(if field_cursor == 2 { 70 } else { 54 }),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -1503,40 +1532,49 @@ fn render_project_paths(
             .count();
         let global_rows = skill_grid_rows(yaml, &skills[..global_count]);
         let path_rows = skill_grid_rows(yaml, &skills[global_count..]);
-        let [global_area, path_area] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(50), Constraint::Min(1)])
-            .areas(rows[0]);
         let global_selected = if skill_cursor < global_count {
             skill_cursor
         } else {
             usize::MAX
         };
         let path_selected = skill_cursor.checked_sub(global_count).unwrap_or(usize::MAX);
-        tui::config_grid_table(
-            frame,
-            global_area,
-            if path_scope.is_some() {
-                "GLOBAL SKILLS · READ ONLY"
-            } else {
-                "GLOBAL SKILLS"
-            },
-            ["NAME", "TYPE", "SOURCE"],
-            &global_rows,
-            global_selected,
-            focus == 2 && matches!(inspector, InspectorState::View),
-            crate::ui::theme::INSPECTOR_ACCENT,
-        );
-        tui::config_grid_table(
-            frame,
-            path_area,
-            "PATH SKILLS",
-            ["NAME", "TYPE", "SOURCE"],
-            &path_rows,
-            path_selected,
-            focus == 2 && matches!(inspector, InspectorState::View),
-            crate::ui::theme::INSPECTOR_ACCENT,
-        );
+        if path_scope.is_none() {
+            tui::config_grid_table(
+                frame,
+                rows[0],
+                "SKILLS",
+                ["NAME", "TYPE", "SOURCE"],
+                &global_rows,
+                global_selected,
+                focus == 2 && matches!(inspector, InspectorState::View),
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
+        } else {
+            let [global_area, path_area] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(50), Constraint::Min(1)])
+                .areas(rows[0]);
+            tui::config_grid_table(
+                frame,
+                global_area,
+                "GLOBAL SKILLS",
+                ["NAME", "TYPE", "SOURCE"],
+                &global_rows,
+                global_selected,
+                focus == 2 && matches!(inspector, InspectorState::View),
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
+            tui::config_grid_table(
+                frame,
+                path_area,
+                "PATH SKILLS",
+                ["NAME", "TYPE", "SOURCE"],
+                &path_rows,
+                path_selected,
+                focus == 2 && matches!(inspector, InspectorState::View),
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
+        }
         if let InspectorState::Input(form) = inspector {
             if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
                 let lines = form
@@ -2985,7 +3023,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 .into_owned()
         });
     let config_dir = root.display().to_string();
-    let tabs = ["Project Settings", "Marketplaces", "Project Paths"];
+    let tabs = ["Project Settings", "Marketplaces", "Path Configuration"];
     let mut active_tab = 0usize;
     let mut selected_section = 0usize;
     let mut field_cursor = 0usize;
@@ -3016,7 +3054,12 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
         field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
         path_selected = path_selected.min(project_path_rows(&yaml).len().saturating_sub(1));
-        path_field_cursor = path_field_cursor.min(3);
+        if !scope_fields(path_selected == 0)
+            .iter()
+            .any(|(id, _)| *id == path_field_cursor)
+        {
+            path_field_cursor = 0;
+        }
         let status = if !notice.is_empty() {
             notice.clone()
         } else if active_tab == 1 {
@@ -3090,16 +3133,16 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             }
             InspectorState::Browser(_) => "↑↓ Directory  ·  Enter Open / Select  ·  Esc Back",
             InspectorState::View if active_tab == 0 && column_focus == 0 => {
-                "↑↓ Sections  ·  Enter Select  ·  Esc Save / Exit"
+                "↑↓ Sections  ·  Enter Select"
             }
             InspectorState::View if active_tab == 1 => match market_focus {
-                0 => "↑↓ Marketplace  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
+                0 => "↑↓ Marketplace  ·  Enter Details  ·  a Add  ·  x Remove",
                 1 => "↑↓ Property  ·  Enter Edit / Browse  ·  Esc Back  ·  a Add  ·  x Remove",
                 2 => "↑↓ Profiles  ·  Esc Back to Properties",
                 _ => "↑↓ Artefacts  ·  Esc Back to Properties",
             },
             InspectorState::View if active_tab == 2 => match path_focus {
-                0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
+                0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove",
                 1 => "↑↓ Setting  ·  Enter Open  ·  Esc Back  ·  a/x Manage entries",
                 2 if path_field_cursor == 3 => "↑↓ Plugin  ·  Space Toggle global  ·  Esc Back",
                 2 if path_field_cursor == 1 => {
@@ -3129,7 +3172,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             }
             _ => "↑↓ Select  ·  Enter Open / Confirm  ·  Esc Back",
         };
-        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F10 Exit");
+        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F2 Save  ·  F10 Menu");
         tui.draw(|frame| {
             let body = tui::config_shell(frame, "config", &keys, &workspace, &config_dir, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
@@ -4272,7 +4315,11 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     }
                 }
                 KeyCode::Up | KeyCode::Down if path_focus == 1 => {
-                    if move_selection(&mut path_field_cursor, key_event.code == KeyCode::Down, 4) {
+                    if move_scope_selection(
+                        &mut path_field_cursor,
+                        key_event.code == KeyCode::Down,
+                        scope.is_none(),
+                    ) {
                         path_profile_cursor = 0;
                         path_plugin_cursor = 0;
                         path_hook_cursor = 0;
@@ -5529,5 +5576,23 @@ mod menu_navigation_tests {
         let mut selected = 0;
         assert!(!move_selection(&mut selected, true, 0));
         assert_eq!(selected, 0);
+    }
+}
+
+#[cfg(test)]
+mod scope_menu_tests {
+    use super::{move_scope_selection, scope_fields};
+
+    #[test]
+    fn plugins_are_global_and_follow_relative_path() {
+        let mut selected = 0;
+        assert!(move_scope_selection(&mut selected, true, true));
+        assert_eq!(selected, 3);
+        assert!(move_scope_selection(&mut selected, true, true));
+        assert_eq!(selected, 1);
+        assert!(scope_fields(false).iter().all(|(id, _)| *id != 3));
+        selected = 0;
+        assert!(move_scope_selection(&mut selected, true, false));
+        assert_eq!(selected, 1);
     }
 }
