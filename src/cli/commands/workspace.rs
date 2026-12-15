@@ -57,9 +57,10 @@ fn load(args: &Args) -> Result<i32> {
         },
     };
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
-    let mut progress = console::tui::Progress::start(
-        "WORKSPACE LOAD",
+    let mut progress = console::tui::Progress::start_with_config(
+        "LOAD",
         &selected.project_id,
+        &selected.config_root.display().to_string(),
         &[
             "Refresh target from project configuration",
             "Prepare shell environment",

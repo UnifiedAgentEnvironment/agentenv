@@ -6,9 +6,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     }
     let workspace = selected()?;
     let mut progress = if !args.json && !args.quiet {
-        console::tui::Progress::start(
+        console::tui::Progress::start_with_config(
             "DOCTOR",
             &workspace.project_id,
+            &workspace.config_root.display().to_string(),
             &[
                 "Validate project configuration",
                 "Check repository and workspace state",

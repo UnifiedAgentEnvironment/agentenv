@@ -664,7 +664,7 @@ impl Progress {
                     .unwrap_or_else(|| format!("{} / {} complete", current, steps.len()));
                 let body = config_shell(
                     frame,
-                    "APPLY",
+                    &section,
                     if finished.is_some() {
                         "F10 Exit"
                     } else {
