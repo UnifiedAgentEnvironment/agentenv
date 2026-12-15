@@ -1,5 +1,21 @@
 # AgentEnv – Release Notes
 
+## 1.3 – AgentEnv release
+
+Version 1.3 improves Marketplace metadata and makes profile and plugin configuration easier to inspect.
+
+### Marketplace profiles
+
+- Show activation as Req or Opt and display profile tags in the Marketplace table.
+- Support multiple tags in profile YAML while retaining support for a single tag and legacy categories.
+- Show profile IDs, descriptions, tags, activation and hooks in separate sections of Path Configuration.
+
+### Plugin details and configuration
+
+- Show plugin descriptions, versions, owners and licenses when available.
+- List registered AI hooks below plugin details as read-only information, with keyboard navigation for long lists.
+- Display the project ID in the Config footer, falling back to the configuration directory name when the ID is empty.
+
 ## 1.2 – AgentEnv release
 
 Version 1.2 improves interactive configuration, Marketplace discovery, and local repository handling.
