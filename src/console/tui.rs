@@ -394,11 +394,10 @@ impl Tui {
         }
     }
 
-    pub fn confirm_config(
+    pub fn confirm_config_exit(
         &mut self,
         tabs: &[&str],
         active_tab: usize,
-        question: &str,
         choices: &[&str],
         workspace: &str,
         config_dir: &str,
@@ -450,7 +449,7 @@ impl Tui {
                     ])
                     .split(inner);
                 frame.render_widget(
-                    Paragraph::new(question)
+                    Paragraph::new("Exit configuration?")
                         .wrap(Wrap { trim: true })
                         .style(Style::default().fg(TEXT).bg(PANEL)),
                     content_rows[0],

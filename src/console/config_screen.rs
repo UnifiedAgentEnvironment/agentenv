@@ -3448,10 +3448,9 @@ pub fn run(
                 profile_catalog = profile_options(&infos);
             }
             inspector = InspectorState::View;
-            let choice = tui.confirm_config(
+            let choice = tui.confirm_config_exit(
                 &tabs,
                 active_tab,
-                "Exit configuration?",
                 &[
                     "Save & Exit",
                     "Save & Apply",
