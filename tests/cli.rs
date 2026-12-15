@@ -280,17 +280,17 @@ fn documentation_and_project_version_are_applied_from_manifest() {
 #[test]
 fn public_project_layout_applies_documentation_guidance() {
     let f = Fixture::new(false);
-    for path in ["docs/arc42", "docs/adrs"] {
+    for path in ["docs/arc42", "docs/adr"] {
         fs::create_dir_all(f.private.join(path)).unwrap();
     }
-    f.write_manifest("kind: project\napiVersion: uae@v1\nid: example\nname: Example Project\nversion: 1.0.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables:\n  - key: PROJECT_FLAG\n    value: 1\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adrs: true\n    path: docs/adrs\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  profiles: []\n  skills: []\n  paths: []\n");
+    f.write_manifest("kind: project\napiVersion: uae@v1\nid: example\nname: Example Project\nversion: 1.0.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables:\n  - key: PROJECT_FLAG\n    value: 1\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  profiles: []\n  skills: []\n  paths: []\n");
     let parsed = agentenv::config::load(&f.private).unwrap();
     assert_eq!(parsed.manifest.agents, ["codex", "claude-code"]);
     assert_eq!(parsed.manifest.project.environment_variables.len(), 1);
     f.apply();
     let rules = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
     assert!(rules.contains("ADRs first, then Arc42, then specifications"));
-    assert!(rules.contains("docs/adrs"));
+    assert!(rules.contains("docs/adr"));
     assert!(rules.contains("docs/arc42"));
 }
 

@@ -122,8 +122,8 @@ environmentVariables:
 specification:
   - arc42: true
     path: docs/arc42
-  - adrs: true
-    path: docs/adrs
+  - adr: true
+    path: docs/adr
   - spec-driven: true
     framework: openspec
 marketplaces:

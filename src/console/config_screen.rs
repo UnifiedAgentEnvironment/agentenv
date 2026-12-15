@@ -105,7 +105,7 @@ fn default_manifest(root: &Path) -> String {
             }
         })
         .collect::<String>();
-    format!("kind: project\napiVersion: uae@v1\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adrs: true\n    path: docs/adrs\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n")
+    format!("kind: project\napiVersion: uae@v1\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n")
 }
 
 fn key(name: &str) -> Value {
@@ -830,8 +830,8 @@ fn specification_fields() -> [String; 6] {
     [
         "Arc42 · enabled",
         "Arc42 · path",
-        "ADRs · enabled",
-        "ADRs · path",
+        "ADR · enabled",
+        "ADR · path",
         "Spec-driven · enabled",
         "Spec-driven · framework",
     ]
@@ -2350,8 +2350,8 @@ fn section_details(
             vec![
                 format!("Arc42 · enabled    {}", entry("arc42", "enabled")),
                 format!("Arc42 · path       {}", entry("arc42", "path")),
-                format!("ADRs · enabled     {}", entry("adr", "enabled")),
-                format!("ADRs · path        {}", entry("adr", "path")),
+                format!("ADR · enabled     {}", entry("adr", "enabled")),
+                format!("ADR · path        {}", entry("adr", "path")),
                 format!(
                     "Spec-driven       {}",
                     spec.and_then(|s| get(s, "enabled"))
@@ -2642,7 +2642,7 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                 .unwrap_or(true);
             vec![
                 format!("{}  Arc42", if enabled("arc42") { "[✓]" } else { "[ ]" }),
-                format!("{}  ADRs", if enabled("adr") { "[✓]" } else { "[ ]" }),
+                format!("{}  ADR", if enabled("adr") { "[✓]" } else { "[ ]" }),
                 format!(
                     "{}  Spec-Driven · {}",
                     if spec_enabled { "[✓]" } else { "[ ]" },
@@ -2707,7 +2707,7 @@ fn setting_value_preview(
                     .and_then(|value| get(value, "documentation"))
                     .and_then(|value| get(value, group));
                 (
-                    if row == 0 { "Arc42" } else { "ADRs" }.into(),
+                    if row == 0 { "Arc42" } else { "ADR" }.into(),
                     vec![
                         format!(
                             "Enabled  {}",
@@ -3001,7 +3001,7 @@ pub fn run(
         }
         project.entry(key("documentation")).or_insert_with(|| {
             serde_yaml::from_str(
-                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adrs}\n",
+                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adr}\n",
             )
             .expect("default documentation")
         });
@@ -3618,7 +3618,16 @@ pub fn run(
                                 .and_then(|p| get_mut(p, "specification"))
                             {
                                 if let Some(map) = spec.as_mapping_mut() {
-                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                    let framework = &choice.options[choice.selected];
+                                    map.insert(key("type"), key(framework));
+                                    map.insert(
+                                        key("path"),
+                                        key(if framework == "speckit" {
+                                            ".specify"
+                                        } else {
+                                            "openspec"
+                                        }),
+                                    );
                                 }
                             }
                         }
@@ -4887,7 +4896,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                 project.entry(key(field)).or_insert(Value::Sequence(vec![]));
             }
             project.entry(key("documentation")).or_insert_with(|| serde_yaml::from_str(
-                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adrs}\n").expect("default documentation"));
+                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adr}\n").expect("default documentation"));
             if let Some(spec) = project.get_mut(key("specification")) {
                 fill_optional(spec, "specification");
             }

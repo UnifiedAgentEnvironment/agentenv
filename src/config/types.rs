@@ -117,7 +117,7 @@ fn default_arc42() -> DocumentSource {
 fn default_adr() -> DocumentSource {
     DocumentSource {
         enabled: true,
-        path: "docs/adrs".into(),
+        path: "docs/adr".into(),
     }
 }
 #[derive(Debug, Clone, Deserialize)]

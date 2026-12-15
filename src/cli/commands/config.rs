@@ -108,7 +108,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .map_err(|e| err(11, format!("Cannot create {}: {e}", instructions.display())))?;
     }
     if !root.join("project.yaml").exists() {
-        for relative in ["docs/arc42", "docs/adrs"] {
+        for relative in ["docs/arc42", "docs/adr"] {
             fs::create_dir_all(root.join(relative))
                 .map_err(|e| err(11, format!("Cannot create default {relative}: {e}")))?;
             let marker = root.join(relative).join(".gitkeep");

@@ -92,7 +92,8 @@ pub fn normalize_manifest(mut value: Value) -> Value {
                 };
                 for (field, name, default_path) in [
                     ("arc42", "arc42", "docs/arc42"),
-                    ("adrs", "adr", "docs/adrs"),
+                    ("adr", "adr", "docs/adr"),
+                    ("adrs", "adr", "docs/adr"),
                 ] {
                     if let Some(enabled) = fields.get(yaml_key(field)).and_then(Value::as_bool) {
                         let mut document = Mapping::new();
@@ -197,10 +198,9 @@ pub fn public_manifest(value: Value) -> Value {
     let documentation = project.remove(yaml_key("documentation"));
     let specification = project.remove(yaml_key("specification"));
     let mut sections = Vec::new();
-    for (name, field, default_path) in [
-        ("arc42", "arc42", "docs/arc42"),
-        ("adrs", "adr", "docs/adrs"),
-    ] {
+    for (name, field, default_path) in
+        [("arc42", "arc42", "docs/arc42"), ("adr", "adr", "docs/adr")]
+    {
         let document = documentation.as_ref().and_then(|d| d.get(field));
         let mut item = Mapping::new();
         item.insert(
