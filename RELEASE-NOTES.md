@@ -1,5 +1,29 @@
 # AgentEnv – Release Notes
 
+## 1.2 – AgentEnv release
+
+Version 1.2 improves interactive configuration, Marketplace discovery, and local repository handling.
+
+### Configuration and navigation
+
+- Navigate configuration pages and columns with the arrow keys. Child menus reset their selection when the parent changes.
+- Save without leaving the editor with F2, create and delete entries with F7/F8 or a/x, and open the exit menu with F10 or Ctrl+C.
+- Show configuration changes in the footer and display validation errors with field details and corrective guidance.
+- Rename Project Paths to Path Configuration. Show global plugin selection only at the root and separate global and path skills.
+- Improve skill table alignment and layout, and show Marketplace profiles and artefacts directly after loading.
+
+### Marketplaces and repositories
+
+- Discover Marketplace skills and plugins in the configuration editor, and resolve Marketplace skills during Apply.
+- Canonicalize Marketplace paths before catalog discovery to fix missing profiles with macOS temporary directory aliases.
+- Use the configured local repository directory directly as the target and validate it by path. Git-backed sources still support cloning.
+
+### Specifications
+
+- Use `adr` and `docs/adr` as the default specification entry and directory. Existing `adrs` entries remain readable.
+- Keep the specification path in sync when switching frameworks.
+- Create Arc42 and ADR directories only when their respective entries are enabled.
+
 ## 1.1 – AgentEnv release
 
 Version 1.1 refines Marketplace profile support, workspace loading, build identification, and the interactive terminal experience. It also streamlines releases by reusing the successful build for the same commit.
