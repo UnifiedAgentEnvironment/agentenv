@@ -14,6 +14,7 @@ pub struct ConfigResult {
     pub yaml: String,
     pub target: Option<PathBuf>,
     pub apply: bool,
+    pub resume_tab: Option<usize>,
     pub checkout: bool,
     pub configure_profiles: bool,
     pub profile_hooks: Vec<ProfileHookUpdate>,
@@ -2970,7 +2971,11 @@ fn set_repository_source(yaml: &mut Value, source: String) {
     }
 }
 
-pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<ConfigResult>> {
+pub fn run(
+    root: &Path,
+    initial_target: Option<PathBuf>,
+    initial_tab: usize,
+) -> Result<Option<ConfigResult>> {
     let path = root.join("project.yaml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -3024,7 +3029,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         });
     let config_dir = root.display().to_string();
     let tabs = ["Project Settings", "Marketplaces", "Path Configuration"];
-    let mut active_tab = 0usize;
+    let mut active_tab = initial_tab.min(tabs.len() - 1);
     let mut selected_section = 0usize;
     let mut field_cursor = 0usize;
     let mut column_focus = 0usize;
@@ -3082,97 +3087,50 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 InspectorState::Browser(_) => "Browsing directories".into(),
             }
         };
-        let key_hint = match &inspector {
-            InspectorState::Input(form) if matches!(form.target, FormTarget::Environment(_)) => {
-                if form.typing {
-                    "Type value  ·  Enter Save field  ·  Esc Cancel"
-                } else {
-                    "↑↓ Fields  ·  Enter Edit  ·  Esc Cancel"
-                }
+        let (can_new, can_delete) = match &inspector {
+            InspectorState::View if active_tab == 0 => (
+                column_focus == 1 && selected_section == 2,
+                column_focus == 1
+                    && selected_section == 2
+                    && field_cursor
+                        < get(&yaml, "project")
+                            .and_then(|p| get(p, "environmentVariables"))
+                            .and_then(Value::as_sequence)
+                            .map_or(0, Vec::len),
+            ),
+            InspectorState::View if active_tab == 1 => {
+                (market_focus < 2, market_focus < 2 && !infos.is_empty())
             }
-            InspectorState::Input(form) if matches!(form.target, FormTarget::Marketplace(_, _)) => {
-                if form.typing {
-                    "Type value  ·  Enter Save  ·  Esc Cancel"
-                } else {
-                    "Enter Edit  ·  Esc Cancel"
-                }
-            }
-            InspectorState::Input(form)
-                if matches!(form.target, FormTarget::PathSkill(_, _, _)) =>
-            {
-                if form.typing {
-                    "Type value  ·  Enter Save  ·  Esc Cancel"
-                } else {
-                    "Enter Edit  ·  Esc Cancel"
-                }
-            }
-            InspectorState::Input(_) => "Type value  ·  Enter Save  ·  Esc Cancel",
-            InspectorState::Choice(ChoiceState {
-                target: ChoiceTarget::MarketplaceType(_),
-                ..
-            }) => "↑↓ Type  ·  Enter Select  ·  Esc Back",
-            InspectorState::Choice(ChoiceState {
-                target: ChoiceTarget::SkillType(_, _),
-                ..
-            }) => "↑↓ Type  ·  Enter Select  ·  Esc Back",
-            InspectorState::Choice(_) => "↑↓ Option  ·  Enter Select  ·  Esc Back",
-            InspectorState::MultiChoice(_) => {
-                "↑↓ Artefact  ·  Space Toggle  ·  Enter Save  ·  Esc Cancel"
-            }
-            InspectorState::MarketplaceToggle(_) => "Space Toggle  ·  Enter Save  ·  Esc Cancel",
-            InspectorState::Browser(browser) if browser.creating_directory => {
-                "Type directory name  ·  Enter Create  ·  Esc Cancel"
-            }
+            InspectorState::View if active_tab == 2 => (
+                (path_focus == 0 && target.as_deref().is_some_and(Path::is_dir))
+                    || (path_field_cursor == 2 && path_focus >= 2),
+                (path_focus == 0 && path_selected > 0)
+                    || (path_field_cursor == 2
+                        && path_focus >= 2
+                        && path_skill_entries(&yaml, path_selected.checked_sub(1))
+                            .get(path_skill_cursor)
+                            .is_some_and(|s| !s.inherited)),
+            ),
             InspectorState::Browser(browser)
-                if !matches!(
-                    &browser.target,
-                    BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
-                ) =>
+                if !browser.creating_directory
+                    && !matches!(
+                        browser.target,
+                        BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
+                    ) =>
             {
-                "↑↓ Directory  ·  Enter Open / Select  ·  n New directory  ·  Esc Back"
+                (true, false)
             }
-            InspectorState::Browser(_) => "↑↓ Directory  ·  Enter Open / Select  ·  Esc Back",
-            InspectorState::View if active_tab == 0 && column_focus == 0 => {
-                "↑↓ Sections  ·  Enter Select"
-            }
-            InspectorState::View if active_tab == 1 => match market_focus {
-                0 => "↑↓ Marketplace  ·  Enter Details  ·  a Add  ·  x Remove",
-                1 => "↑↓ Property  ·  Enter Edit / Browse  ·  Esc Back  ·  a Add  ·  x Remove",
-                2 => "↑↓ Profiles  ·  Esc Back to Properties",
-                _ => "↑↓ Artefacts  ·  Esc Back to Properties",
-            },
-            InspectorState::View if active_tab == 2 => match path_focus {
-                0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove",
-                1 => "↑↓ Setting  ·  Enter Open  ·  Esc Back  ·  a/x Manage entries",
-                2 if path_field_cursor == 3 => "↑↓ Plugin  ·  Space Toggle global  ·  Esc Back",
-                2 if path_field_cursor == 1 => {
-                    "↑↓ Profile  ·  Space Toggle  ·  Enter Hooks  ·  Esc Back"
-                }
-                3 if path_field_cursor == 1 => "↑↓ Hook  ·  Space Toggle if editable  ·  Esc Back",
-                2 => "↑↓ Skill  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Back",
-                _ => "↑↓ Skill field  ·  Enter Edit  ·  Esc Back",
-            },
-            InspectorState::View
-                if active_tab == 0 && column_focus == 1 && selected_section == 1 =>
-            {
-                "↑↓ Agents  ·  Space Toggle  ·  Esc Back"
-            }
-            InspectorState::View
-                if active_tab == 0 && column_focus == 1 && selected_section == 2 =>
-            {
-                "↑↓ Variables  ·  Enter Edit  ·  a Add  ·  x Remove  ·  Esc Back"
-            }
-            InspectorState::View
-                if active_tab == 0 && column_focus == 1 && selected_section == 3 =>
-            {
-                "↑↓ Options  ·  Space Toggle  ·  Enter Browse / Select  ·  Esc Back"
-            }
-            InspectorState::View if active_tab == 0 && column_focus == 1 => {
-                "↑↓ Fields  ·  Enter Edit / Open  ·  Esc Back"
-            }
-            _ => "↑↓ Select  ·  Enter Open / Confirm  ·  Esc Back",
+            _ => (false, false),
         };
-        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F2 Save  ·  F10 Menu");
+        let mut legend = vec!["Tab Pages", "Enter Select", "F2 Save"];
+        if can_new {
+            legend.push("F7 New (a)");
+        }
+        if can_delete {
+            legend.push("F8 Delete (x)");
+        }
+        legend.push("F10 Exit (Ctrl+C)");
+        let keys = legend.join("  ·  ");
         tui.draw(|frame| {
             let body = tui::config_shell(frame, "config", &keys, &workspace, &config_dir, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
@@ -3376,7 +3334,23 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             }
         })?;
 
-        let key_event = tui.key()?;
+        let mut key_event = tui.key()?;
+        if key_event.code == KeyCode::Char('c')
+            && key_event.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            key_event.code = KeyCode::F(10);
+            key_event.modifiers = KeyModifiers::NONE;
+        }
+        if matches!(inspector, InspectorState::View) {
+            if key_event.code == KeyCode::F(7) && can_new {
+                key_event.code = KeyCode::Char('a');
+            }
+            if key_event.code == KeyCode::F(8) && can_delete {
+                key_event.code = KeyCode::Char('x');
+            }
+        } else if can_new && key_event.code == KeyCode::F(7) {
+            key_event.code = KeyCode::Char('n');
+        }
         if key_event.code == KeyCode::F(2) {
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
@@ -3394,6 +3368,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 yaml: serialized,
                 target,
                 apply: false,
+                resume_tab: Some(active_tab),
                 checkout: false,
                 configure_profiles,
                 profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
@@ -3457,7 +3432,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             let choice = tui.confirm_config(
                 &tabs,
                 active_tab,
-                "Save project.yaml and apply it to the target?",
+                "Exit configuration?",
                 &[
                     "Save & Exit",
                     "Save & Apply",
@@ -3497,6 +3472,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     yaml: serialized,
                     target,
                     apply: choice == 1,
+                    resume_tab: None,
                     checkout: false,
                     configure_profiles,
                     profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
@@ -3905,7 +3881,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 KeyCode::Down => {
                     browser.selected = (browser.selected + 1).min(rows.len().saturating_sub(1))
                 }
-                KeyCode::Char('n')
+                KeyCode::Char('n' | 'a')
                     if !matches!(
                         &browser.target,
                         BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
@@ -5266,6 +5242,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         yaml: serialized,
                         target,
                         apply: choice == 0,
+                        resume_tab: None,
                         checkout,
                         configure_profiles,
                         profile_hooks: Vec::new(),

@@ -118,129 +118,141 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             }
         }
     }
-    let target = target.or_else(|| {
+    let mut target = target.or_else(|| {
         workspace::get(&root)
             .ok()
             .flatten()
             .and_then(|w| w.target_root)
     });
-    let Some(result) = console::config_screen::run(&root, target)? else {
-        return Ok(0);
-    };
-    prepare_specification_root(&root, &result.yaml)?;
-    let proposed = config::validate_text(&root, &result.yaml)?;
-    if let Some(documentation) = &proposed.manifest.project.documentation {
-        for document in [&documentation.arc42, &documentation.adr] {
-            if !document.enabled {
-                continue;
-            }
-            let directory = root.join(config::safe_relative(&document.path, "documentation path")?);
-            fs::create_dir_all(&directory)
-                .map_err(|e| err(11, format!("Cannot create {}: {e}", directory.display())))?;
-            let marker = directory.join(".gitkeep");
-            if !marker.exists() {
-                fs::write(&marker, "")
-                    .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
-            }
-            if !config::inside(&config::canonical(&directory)?, &root) {
-                return Err(err(
-                    11,
-                    format!(
-                        "Documentation path {} escapes the private project",
-                        directory.display()
-                    ),
-                ));
-            }
-        }
-    }
-    let manifest = root.join("project.yaml");
-    let original = fs::read(&manifest).ok();
-    let tmp = manifest.with_extension("yaml.agentenv-new");
-    fs::write(&tmp, &result.yaml)
-        .map_err(|e| err(11, format!("Cannot write {}: {e}", tmp.display())))?;
-    if let Err(error) = fs::rename(&tmp, &manifest) {
-        // Windows cannot replace an existing file with rename.
-        fs::write(&manifest, &result.yaml).map_err(|e| {
-            err(
-                11,
-                format!("Cannot save {}: {e} ({error})", manifest.display()),
-            )
-        })?;
-        let _ = fs::remove_file(&tmp);
-    }
-    if let Err(error) = config::load(&root) {
-        if let Some(original) = original {
-            let _ = fs::write(&manifest, original);
-        } else {
-            let _ = fs::remove_file(&manifest);
-        }
-        return Err(error);
-    }
-    if result.configure_profiles || !result.profile_hooks.is_empty() {
-        let current = config::load(&root)?;
-        if result.configure_profiles {
-            agentenv::profiles::sync_manifest_selections(&current)?;
-        }
-        if !result.profile_hooks.is_empty() {
-            let mut selections = agentenv::profiles::selections(&current)?;
-            for update in &result.profile_hooks {
-                let Some((profile_id, marketplace_id)) = update.profile.split_once('@') else {
+    let mut active_tab = 0;
+    loop {
+        let Some(result) = console::config_screen::run(&root, target.clone(), active_tab)? else {
+            return Ok(0);
+        };
+        prepare_specification_root(&root, &result.yaml)?;
+        let proposed = config::validate_text(&root, &result.yaml)?;
+        if let Some(documentation) = &proposed.manifest.project.documentation {
+            for document in [&documentation.arc42, &documentation.adr] {
+                if !document.enabled {
                     continue;
-                };
-                let Some(marketplace) = current.manifest.marketplaces.iter().find(|market| {
-                    market
-                        .source
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&market.source)
-                        .trim_end_matches(".git")
-                        == marketplace_id
-                }) else {
-                    continue;
-                };
-                if let Some(selection) = selections.iter_mut().find(|selection| {
-                    selection.scope == update.scope
-                        && selection.profile == profile_id
-                        && selection.marketplace == marketplace.source
-                }) {
-                    selection.hooks = update.hooks.clone();
+                }
+                let directory =
+                    root.join(config::safe_relative(&document.path, "documentation path")?);
+                fs::create_dir_all(&directory)
+                    .map_err(|e| err(11, format!("Cannot create {}: {e}", directory.display())))?;
+                let marker = directory.join(".gitkeep");
+                if !marker.exists() {
+                    fs::write(&marker, "")
+                        .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
+                }
+                if !config::inside(&config::canonical(&directory)?, &root) {
+                    return Err(err(
+                        11,
+                        format!(
+                            "Documentation path {} escapes the private project",
+                            directory.display()
+                        ),
+                    ));
                 }
             }
-            agentenv::profiles::save_selections(&current, &selections)?;
         }
-    }
-    if result.apply {
-        let target = result
-            .target
-            .as_ref()
-            .ok_or_else(|| err(2, "Select a target directory before applying"))?;
-        let apply_args = Args {
-            json: false,
-            quiet: args.quiet,
-            command: vec![
-                "apply".into(),
-                root.display().to_string(),
-                "--target".into(),
-                target.display().to_string(),
-            ],
-        };
-        apply::run(&apply_args)?;
-        if !args.quiet {
-            console::format::success(format!("Saved {}", manifest.display()));
+        let manifest = root.join("project.yaml");
+        let original = fs::read(&manifest).ok();
+        let tmp = manifest.with_extension("yaml.agentenv-new");
+        fs::write(&tmp, &result.yaml)
+            .map_err(|e| err(11, format!("Cannot write {}: {e}", tmp.display())))?;
+        if let Err(error) = fs::rename(&tmp, &manifest) {
+            // Windows cannot replace an existing file with rename.
+            fs::write(&manifest, &result.yaml).map_err(|e| {
+                err(
+                    11,
+                    format!("Cannot save {}: {e} ({error})", manifest.display()),
+                )
+            })?;
+            let _ = fs::remove_file(&tmp);
         }
+        if let Err(error) = config::load(&root) {
+            if let Some(original) = original {
+                let _ = fs::write(&manifest, original);
+            } else {
+                let _ = fs::remove_file(&manifest);
+            }
+            return Err(error);
+        }
+        if result.configure_profiles || !result.profile_hooks.is_empty() {
+            let current = config::load(&root)?;
+            if result.configure_profiles {
+                agentenv::profiles::sync_manifest_selections(&current)?;
+            }
+            if !result.profile_hooks.is_empty() {
+                let mut selections = agentenv::profiles::selections(&current)?;
+                for update in &result.profile_hooks {
+                    let Some((profile_id, marketplace_id)) = update.profile.split_once('@') else {
+                        continue;
+                    };
+                    let Some(marketplace) = current.manifest.marketplaces.iter().find(|market| {
+                        market
+                            .source
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&market.source)
+                            .trim_end_matches(".git")
+                            == marketplace_id
+                    }) else {
+                        continue;
+                    };
+                    if let Some(selection) = selections.iter_mut().find(|selection| {
+                        selection.scope == update.scope
+                            && selection.profile == profile_id
+                            && selection.marketplace == marketplace.source
+                    }) {
+                        selection.hooks = update.hooks.clone();
+                    }
+                }
+                agentenv::profiles::save_selections(&current, &selections)?;
+            }
+        }
+        if let Some(tab) = result.resume_tab {
+            active_tab = tab;
+            target = result.target.clone();
+            if !args.quiet {
+                console::format::success(format!("Saved {}", manifest.display()));
+            }
+            continue;
+        }
+        if result.apply {
+            let target = result
+                .target
+                .as_ref()
+                .ok_or_else(|| err(2, "Select a target directory before applying"))?;
+            let apply_args = Args {
+                json: false,
+                quiet: args.quiet,
+                command: vec![
+                    "apply".into(),
+                    root.display().to_string(),
+                    "--target".into(),
+                    target.display().to_string(),
+                ],
+            };
+            apply::run(&apply_args)?;
+            if !args.quiet {
+                console::format::success(format!("Saved {}", manifest.display()));
+            }
+            return Ok(0);
+        }
+        emit(
+            args,
+            "config",
+            json!({
+                "directory": root,
+                "target": result.target,
+                "applied": result.apply,
+                "checkoutPrepared": result.checkout,
+                "changes": [format!("Saved {}", manifest.display())]
+            }),
+            0,
+        );
         return Ok(0);
     }
-    emit(
-        args,
-        "config",
-        json!({
-            "directory": root,
-            "target": result.target,
-            "applied": result.apply,
-            "checkoutPrepared": result.checkout,
-            "changes": [format!("Saved {}", manifest.display())]
-        }),
-        0,
-    );
-    Ok(0)
 }

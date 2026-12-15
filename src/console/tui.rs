@@ -303,7 +303,7 @@ impl Tui {
                 let body = config_shell(
                     frame,
                     "config",
-                    "↑↓ Select  ·  Enter Confirm  ·  Esc Back",
+                    "Enter Select  ·  Esc Back",
                     workspace,
                     config_dir,
                     status,
