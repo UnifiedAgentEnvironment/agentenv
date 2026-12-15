@@ -123,6 +123,48 @@ fn verify_git_cache(path: &Path, commit: &str) -> Result<()> {
 }
 
 fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> Result<Source> {
+    if entry.source_type == MarketplaceType::Marketplace {
+        for market in config.manifest.marketplaces.iter().filter(|m| m.agentenv) {
+            let staging = if market.source_type == MarketplaceType::Local {
+                None
+            } else {
+                Some(crate::profiles::git_root(market)?)
+            };
+            let root = if let Some(stage) = &staging {
+                canonical(stage.path())?
+            } else {
+                canonical(Path::new(&crate::config::marketplace_source(
+                    config, market,
+                )?))?
+            };
+            let index = fs::read_to_string(root.join(".agentenv/config.yaml"))
+                .ok()
+                .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok());
+            if index
+                .as_ref()
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                != Some(&entry.source)
+            {
+                continue;
+            }
+            let declaration = SkillDeclaration {
+                source_type: market.source_type.clone(),
+                source: if market.source_type == MarketplaceType::Local {
+                    root.display().to_string()
+                } else {
+                    market.source.clone()
+                },
+                name: entry.name.clone(),
+                reference: market.reference.clone(),
+            };
+            return source(config, &declaration, mode);
+        }
+        return Err(err(
+            11,
+            format!("Unknown AgentEnv Marketplace {:?}", entry.source),
+        ));
+    }
     if entry.source_type == MarketplaceType::Local {
         let root = canonical(&config.root.join(&entry.source))?;
         if !root.is_dir() {
@@ -372,7 +414,9 @@ fn display_source(entry: &SkillDeclaration) -> String {
         MarketplaceType::Local if Path::new(&entry.source).is_absolute() => {
             directory_name(&entry.source)
         }
-        MarketplaceType::Local | MarketplaceType::Github => entry.source.clone(),
+        MarketplaceType::Local | MarketplaceType::Github | MarketplaceType::Marketplace => {
+            entry.source.clone()
+        }
         MarketplaceType::Remote => {
             if let Some(path) = entry.source.strip_prefix("file://") {
                 return format!("file://…/{}", directory_name(path));
@@ -476,6 +520,7 @@ fn read_skill(
                 MarketplaceType::Github => "GitHub",
                 MarketplaceType::Remote => "Remote Git",
                 MarketplaceType::Local => "Local",
+                MarketplaceType::Marketplace => "Marketplace",
             }
             .into(),
             source_reference: display_source(declaration),

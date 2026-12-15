@@ -7,7 +7,8 @@ mod version;
 pub(crate) use diagnostics::ConfigSource;
 pub use parser::{load, normalize_manifest, public_manifest, valid_identifier, validate_text};
 pub use source::{
-    canonical, git_source, inside, marketplace_source, repository_source, safe_relative,
+    canonical, git_source, inside, local_repository, marketplace_source, repository_source,
+    safe_relative,
 };
 pub use types::{
     Artefact, Config, DocumentSource, Documentation, EnvVar, GitSource, Manifest, Marketplace,

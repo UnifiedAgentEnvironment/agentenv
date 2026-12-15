@@ -74,6 +74,7 @@ pub enum MarketplaceType {
     Local,
     Github,
     Remote,
+    Marketplace,
 }
 
 #[derive(Debug, Clone, Deserialize)]

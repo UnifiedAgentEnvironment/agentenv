@@ -424,7 +424,11 @@ fn validate_skills(
 ) -> Result<()> {
     for (index, skill) in skills.iter().enumerate() {
         let field = format!("{prefix}.skills[{index}]");
-        if skill.source_type == MarketplaceType::Local && skill.reference.is_some() {
+        if matches!(
+            skill.source_type,
+            MarketplaceType::Local | MarketplaceType::Marketplace
+        ) && skill.reference.is_some()
+        {
             return Err(source.issue(
                 &format!("{field}.ref"),
                 skill.reference.as_deref().unwrap_or(""),
@@ -458,7 +462,7 @@ fn validate_skills(
             ));
         }
         let valid = match skill.source_type {
-            MarketplaceType::Local => {
+            MarketplaceType::Local | MarketplaceType::Marketplace => {
                 !skill.source.trim().is_empty() && !skill.source.chars().any(char::is_control)
             }
             MarketplaceType::Github | MarketplaceType::Remote => git_source(&skill.source)
@@ -613,6 +617,9 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
     }
     let repository = &manifest.project.repository;
     match repository.source_type {
+        MarketplaceType::Marketplace => {
+            return Err(crate::err(11, "Marketplace is only supported for skills"))
+        }
         MarketplaceType::Local => {
             if repository.source.trim().is_empty() {
                 return Err(diagnostic.issue("project.repository.source", "(empty)", "a local directory path", "Local repository source is empty", "Set source to a path relative to the private project, an absolute path, or a home-relative path."));
@@ -739,6 +746,9 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
             &diagnostic,
         )?;
         match entry.source_type {
+            MarketplaceType::Marketplace => {
+                return Err(crate::err(11, "Nested Marketplace sources are unsupported"))
+            }
             MarketplaceType::Local => {
                 if entry.reference.is_some() || entry.sparse.is_some() {
                     let field = if entry.reference.is_some() {

@@ -36,7 +36,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         .or_else(|| registered.as_ref().map(|w| w.config_root.clone()))
         .unwrap_or(cwd()?);
     let config = config::load(&private)?;
-    let target_arg = target_arg.or_else(|| registered.as_ref().and_then(|w| w.target_root.clone()));
+    let local = config::local_repository(&config)?;
+    let target_arg = local
+        .clone()
+        .or(target_arg)
+        .or_else(|| registered.as_ref().and_then(|w| w.target_root.clone()));
     if args.json && target_arg.is_none() {
         return Err(err(
             2,
@@ -71,7 +75,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     } else {
         None
     };
-    let (target, mut changes) = if dry_run {
+    let (target, mut changes) = if let Some(local) = local {
+        (local, Vec::new())
+    } else if dry_run {
         if !target.exists() {
             return Err(err(11, "Apply dry run requires an existing checkout."));
         }

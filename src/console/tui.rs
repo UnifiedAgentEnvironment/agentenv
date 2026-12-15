@@ -1253,7 +1253,15 @@ pub fn config_list(
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let active = focused && index == selected;
+            let selected_row = index == selected;
+            let active = focused && selected_row;
+            let color = if active {
+                LIME
+            } else if selected_row {
+                theme::STATUS_YELLOW
+            } else {
+                theme::CONFIG_MUTED
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if active { "▸ " } else { "  " },
@@ -1261,18 +1269,16 @@ pub fn config_list(
                 ),
                 Span::styled(
                     item.as_str(),
-                    Style::default()
-                        .fg(if active { LIME } else { theme::CONFIG_MUTED })
-                        .add_modifier(if active {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
+                    Style::default().fg(color).add_modifier(if selected_row {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
                 ),
             ]))
-            .style(if active {
+            .style(if selected_row {
                 Style::default()
-                    .fg(LIME)
+                    .fg(color)
                     .bg(FOCUS)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -1280,7 +1286,8 @@ pub fn config_list(
             })
         })
         .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(focused.then_some(selected));
+    let mut state =
+        ListState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
@@ -1340,15 +1347,16 @@ pub fn config_table(
     )
     .header(header)
     .column_spacing(2)
-    .highlight_symbol("▸ ")
+    .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
-            .fg(LIME)
+            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    let mut state =
+        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
 }
 
@@ -1412,15 +1420,16 @@ pub fn config_activation_table(
     )
     .header(header)
     .column_spacing(2)
-    .highlight_symbol("▸ ")
+    .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
-            .fg(LIME)
+            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    let mut state =
+        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
 }
 
@@ -1468,15 +1477,16 @@ pub fn config_grid_table(
     )
     .header(header)
     .column_spacing(2)
-    .highlight_symbol("▸ ")
+    .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
-            .fg(LIME)
+            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    let mut state =
+        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
 }
 
@@ -1539,15 +1549,16 @@ pub fn config_profile_table(
     )
     .header(header)
     .column_spacing(1)
-    .highlight_symbol("▸ ")
+    .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
-            .fg(LIME)
+            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    let mut state =
+        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
 }
 
@@ -1607,7 +1618,9 @@ pub fn config_text(
         .expect("two regions");
     config_heading(frame, heading, title);
     frame.render_widget(
-        Paragraph::new(lines.join("\n")).style(Style::default().fg(TEXT).bg(PANEL)),
+        Paragraph::new(lines.join("\n"))
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .style(Style::default().fg(TEXT).bg(PANEL)),
         content,
     );
 }

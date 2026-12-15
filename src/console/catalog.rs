@@ -10,11 +10,13 @@ use std::process::Command;
 pub struct MarketplaceInfo {
     pub signature: String,
     pub name: Option<String>,
+    pub id: Option<String>,
     pub plugins: Vec<(String, String)>,
     pub profiles: Vec<(String, String, String, bool)>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
     pub skills: Vec<String>,
     pub status: String,
+    pub output: Vec<String>,
 }
 
 fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
@@ -54,6 +56,7 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
     let index = root.join(".agentenv/config.yaml");
     if let Ok(bytes) = fs::read(index) {
         if let Ok(data) = serde_yaml::from_slice::<Yaml>(&bytes) {
+            info.id = data.get("id").and_then(Yaml::as_str).map(str::to_owned);
             if info.name.is_none() {
                 let id = data.get("id").and_then(Yaml::as_str);
                 let name = data
@@ -165,9 +168,11 @@ pub fn fetch(
         return MarketplaceInfo {
             signature,
             status: "Source required".into(),
+            output: vec!["Source required".into()],
             ..Default::default()
         };
     }
+    let mut output = vec!["Inspecting Marketplace source".to_owned()];
     let result: Result<MarketplaceInfo> = (|| {
         let mut staging = None;
         let root: PathBuf = if kind == "local" {
@@ -211,7 +216,7 @@ pub fn fetch(
                 .arg(&root)
                 .args([
                     "fetch",
-                    "--quiet",
+                    "--progress",
                     "--depth",
                     "1",
                     "--no-tags",
@@ -221,6 +226,18 @@ pub fn fetch(
                 ])
                 .output()
                 .map_err(|e| err(11, e.to_string()))?;
+            output.push("Git fetch".into());
+            output.extend(
+                String::from_utf8_lossy(&fetch.stdout)
+                    .lines()
+                    .map(str::to_owned),
+            );
+            output.extend(
+                String::from_utf8_lossy(&fetch.stderr)
+                    .split(['\n', '\r'])
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
             if !fetch.status.success() {
                 return Err(err(
                     11,
@@ -236,6 +253,17 @@ pub fn fetch(
                 .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"])
                 .output()
                 .map_err(|e| err(11, e.to_string()))?;
+            output.push("Git checkout".into());
+            output.extend(
+                String::from_utf8_lossy(&checkout.stdout)
+                    .lines()
+                    .map(str::to_owned),
+            );
+            output.extend(
+                String::from_utf8_lossy(&checkout.stderr)
+                    .lines()
+                    .map(str::to_owned),
+            );
             if !checkout.status.success() {
                 return Err(err(11, "Cannot inspect Marketplace revision"));
             }
@@ -246,9 +274,16 @@ pub fn fetch(
         drop(staging);
         Ok(value)
     })();
-    result.unwrap_or_else(|error| MarketplaceInfo {
+    let mut info = result.unwrap_or_else(|error| MarketplaceInfo {
         signature,
         status: error.message,
         ..Default::default()
-    })
+    });
+    output.push(if info.status == "Ready" {
+        "Catalog ready".into()
+    } else {
+        info.status.clone()
+    });
+    info.output = output;
+    info
 }

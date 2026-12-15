@@ -143,6 +143,7 @@ pub fn git_source(value: &str) -> Result<GitSource> {
 
 pub fn marketplace_source(config: &Config, entry: &Marketplace) -> Result<String> {
     match entry.source_type {
+        MarketplaceType::Marketplace => Err(err(11, "Invalid Marketplace source type")),
         MarketplaceType::Local => {
             let path = if entry.source == "~" {
                 home()?
@@ -168,6 +169,7 @@ pub fn marketplace_source(config: &Config, entry: &Marketplace) -> Result<String
 pub fn repository_source(config: &Config) -> Result<String> {
     let repository = &config.manifest.project.repository;
     let base = match repository.source_type {
+        MarketplaceType::Marketplace => return Err(err(11, "Invalid repository source type")),
         MarketplaceType::Local => {
             let path = if repository.source == "~" {
                 home()?
@@ -205,4 +207,25 @@ pub fn repository_source(config: &Config) -> Result<String> {
         Some(reference) => format!("{base}#{reference}"),
         None => base,
     })
+}
+
+/// Resolve a local repository directly to its working directory.
+pub fn local_repository(config: &Config) -> Result<Option<PathBuf>> {
+    let repository = &config.manifest.project.repository;
+    if repository.source_type != MarketplaceType::Local {
+        return Ok(None);
+    }
+    let source = &repository.source;
+    let path = if source == "~" {
+        home()?
+    } else if let Some(rest) = source.strip_prefix("~/") {
+        home()?.join(rest)
+    } else {
+        config.root.join(source)
+    };
+    let path = canonical(&path)?;
+    if !path.is_dir() {
+        return Err(err(11, "Local repository must be a directory"));
+    }
+    Ok(Some(path))
 }

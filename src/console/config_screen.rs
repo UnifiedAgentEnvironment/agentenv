@@ -32,7 +32,7 @@ const SECTIONS: [&str; 10] = [
     "Specification",
     "Marketplaces",
     "Plugins",
-    "Repository",
+    "Project Repository",
     "Project paths",
     "Profiles",
     "Skills",
@@ -634,13 +634,56 @@ fn refresh_marketplaces(
                 &["Fetching source, plugins, profiles, and skills".into()],
             );
         })?;
-        result.push(catalog::fetch(
-            root,
-            &kind,
-            &source,
-            reference.as_deref(),
-            sparse,
-        ));
+        let info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
+        let mut offset = 0usize;
+        loop {
+            tui.draw(|frame| {
+                let body = tui::config_shell(
+                    frame,
+                    "CONFIG",
+                    if info.status == "Ready" {
+                        "Marketplace fetched"
+                    } else {
+                        "Marketplace fetch failed · ↑↓ Scroll · Enter Continue"
+                    },
+                    root.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .as_ref(),
+                    "Marketplace output",
+                    &source,
+                );
+                let [left, right] = tui::config_columns(body);
+                let labels = entries
+                    .iter()
+                    .map(|value| marketplace_parts(value).1)
+                    .collect::<Vec<_>>();
+                tui::list_focus(frame, left, "MARKETPLACES", &labels, i, tui::TEAL, false);
+                tui::config_text(
+                    frame,
+                    right,
+                    "FETCH OUTPUT",
+                    &info
+                        .output
+                        .iter()
+                        .skip(offset)
+                        .take(100)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    tui::TEAL,
+                );
+            })?;
+            if info.status == "Ready" {
+                break;
+            }
+            match tui.key()?.code {
+                KeyCode::Enter => break,
+                KeyCode::Up => offset = offset.saturating_sub(1),
+                KeyCode::Down => offset = (offset + 1).min(info.output.len().saturating_sub(1)),
+                _ => {}
+            }
+        }
+        result.push(info);
     }
     Ok(result)
 }
@@ -651,6 +694,22 @@ fn prepare_checkout(
     yaml: &Value,
     target: &mut Option<PathBuf>,
 ) -> Result<bool> {
+    let local = get(yaml, "project")
+        .and_then(|p| get(p, "repository"))
+        .filter(|r| get(r, "type").and_then(Value::as_str) == Some("local"))
+        .and_then(|r| get(r, "source"))
+        .map(string);
+    if let Some(source) = local {
+        let path = if source == "~" {
+            crate::home()?
+        } else if let Some(rest) = source.strip_prefix("~/") {
+            crate::home()?.join(rest)
+        } else {
+            root.join(source)
+        };
+        *target = Some(config::canonical(&path)?);
+        return Ok(false);
+    }
     let Some(chosen) = target.as_ref() else {
         return Ok(false);
     };
@@ -845,6 +904,63 @@ fn path_choices(yaml: &Value) -> Vec<String> {
     }
     choices
 }
+#[derive(Clone)]
+struct PluginOption {
+    id: String,
+    market: String,
+    name: String,
+}
+
+fn plugin_options(infos: &[MarketplaceInfo]) -> Vec<PluginOption> {
+    let mut options = BTreeMap::new();
+    for info in infos {
+        let Some(market) = info.name.as_deref() else {
+            continue;
+        };
+        for (plugin, name) in &info.plugins {
+            let id = format!("{plugin}@{market}");
+            options.entry(id.clone()).or_insert_with(|| PluginOption {
+                id,
+                market: market.into(),
+                name: name.clone(),
+            });
+        }
+    }
+    options.into_values().collect()
+}
+
+fn plugin_active(yaml: &Value, id: &str) -> bool {
+    get(yaml, "project")
+        .and_then(|p| get(p, "plugins"))
+        .and_then(Value::as_sequence)
+        .is_some_and(|plugins| {
+            plugins
+                .iter()
+                .any(|p| get(p, "id").and_then(Value::as_str) == Some(id))
+        })
+}
+
+fn toggle_global_plugin(yaml: &mut Value, id: &str) {
+    let Some(project) = get_mut(yaml, "project").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let Some(plugins) = project
+        .entry(key("plugins"))
+        .or_insert(Value::Sequence(Vec::new()))
+        .as_sequence_mut()
+    else {
+        return;
+    };
+    let active = plugins
+        .iter()
+        .any(|p| get(p, "id").and_then(Value::as_str) == Some(id));
+    if active {
+        plugins.retain(|p| get(p, "id").and_then(Value::as_str) != Some(id));
+    } else {
+        plugins.push(profile_entry(id));
+    }
+}
+
 fn profile_scopes(yaml: &Value, id: &str) -> Vec<usize> {
     let Some(project) = get(yaml, "project") else {
         return Vec::new();
@@ -1062,26 +1178,44 @@ fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry>
     entries
 }
 
+fn shorten_source(source: &str) -> String {
+    if source.chars().count() <= 25 {
+        return source.into();
+    }
+    source
+        .chars()
+        .take(24)
+        .chain(std::iter::once('…'))
+        .collect()
+}
+
 fn skill_grid_rows(yaml: &Value, skills: &[PathSkillEntry]) -> Vec<[String; 3]> {
     skills
         .iter()
         .map(|entry| {
             let skill =
                 skill_list_mut_ref(yaml, entry.scope).and_then(|list| list.get(entry.index));
-            let field = |key_name: &str| {
+            let field = |name: &str| {
                 skill
-                    .and_then(|value| get(value, key_name))
+                    .and_then(|v| get(v, name))
                     .map(string)
                     .unwrap_or_else(|| "—".into())
             };
-            let source = if entry.inherited {
-                format!("{} (global)", field("source"))
-            } else {
-                field("source")
-            };
-            [entry.name.clone(), field("type"), source]
+            [
+                entry.name.clone(),
+                field("type"),
+                shorten_source(&field("source")),
+            ]
         })
         .collect()
+}
+
+fn is_marketplace_skill(yaml: &Value, skill: &PathSkillEntry) -> bool {
+    skill_list_mut_ref(yaml, skill.scope)
+        .and_then(|v| v.get(skill.index))
+        .and_then(|v| get(v, "type"))
+        .and_then(Value::as_str)
+        == Some("marketplace")
 }
 
 fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
@@ -1179,6 +1313,8 @@ fn render_project_paths(
     yaml: &Value,
     target: Option<&Path>,
     profiles: &[ProfileOption],
+    plugins: &[PluginOption],
+    plugin_cursor: usize,
     selected_path: usize,
     focus: usize,
     field_cursor: usize,
@@ -1207,13 +1343,18 @@ fn render_project_paths(
 
     let path_scope = selected_path.checked_sub(1);
     let selected_path_name = current_scope_name(yaml, path_scope);
-    let middle_rows = vec!["Relative Path".into(), "Profiles".into(), "Skills".into()];
+    let middle_rows = vec![
+        "Relative Path".into(),
+        "Profiles".into(),
+        "Skills".into(),
+        "Plugins".into(),
+    ];
     tui::config_list(
         frame,
         middle,
         "SCOPE SETTINGS",
         &middle_rows,
-        field_cursor.min(2),
+        field_cursor.min(3),
         focus == 1 && matches!(inspector, InspectorState::View),
         if focus == 1 {
             tui::TEAL
@@ -1276,6 +1417,38 @@ fn render_project_paths(
             Constraint::Min(1),
         ])
         .split(right);
+    if field_cursor == 3 {
+        let plugin_rows: Vec<_> = plugins
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin_active(yaml, &plugin.id),
+                    path_scope.is_some(),
+                    plugin.market.clone(),
+                    if path_scope.is_some() && plugin_active(yaml, &plugin.id) {
+                        "Global".into()
+                    } else {
+                        String::new()
+                    },
+                    plugin.name.clone(),
+                )
+            })
+            .collect();
+        tui::config_profile_table(
+            frame,
+            right,
+            "PLUGINS",
+            &plugin_rows,
+            plugin_cursor.min(plugin_rows.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+        return;
+    }
     if field_cursor == 1 {
         let profile_rows = scoped_profiles(yaml, profiles, path_scope);
         tui::config_profile_table(
@@ -1312,24 +1485,45 @@ fn render_project_paths(
         );
     } else {
         let skills = path_skill_entries(yaml, path_scope);
-        let skill_rows = skill_grid_rows(yaml, &skills);
+        let global_count = skills
+            .iter()
+            .take_while(|skill| skill.scope.is_none())
+            .count();
+        let global_rows = skill_grid_rows(yaml, &skills[..global_count]);
+        let path_rows = skill_grid_rows(yaml, &skills[global_count..]);
+        let [global_area, path_area] = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Min(1)])
+            .areas(rows[0]);
+        let global_selected = if skill_cursor < global_count {
+            skill_cursor
+        } else {
+            usize::MAX
+        };
+        let path_selected = skill_cursor.checked_sub(global_count).unwrap_or(usize::MAX);
         tui::config_grid_table(
             frame,
-            rows[0],
-            &format!("SKILLS  ·  {}", skill_rows.len()),
-            ["NAME", "TYPE", "SOURCE"],
-            &skill_rows,
-            skill_cursor.min(skill_rows.len().saturating_sub(1)),
-            focus == 2
-                && matches!(inspector, InspectorState::View)
-                && !skills
-                    .get(skill_cursor)
-                    .is_some_and(|skill| skill.inherited),
-            if focus == 2 {
-                tui::TEAL
+            global_area,
+            if path_scope.is_some() {
+                "GLOBAL SKILLS · READ ONLY"
             } else {
-                crate::ui::theme::INSPECTOR_ACCENT
+                "GLOBAL SKILLS"
             },
+            ["NAME", "TYPE", "SOURCE"],
+            &global_rows,
+            global_selected,
+            focus == 2 && matches!(inspector, InspectorState::View),
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+        tui::config_grid_table(
+            frame,
+            path_area,
+            "PATH SKILLS",
+            ["NAME", "TYPE", "SOURCE"],
+            &path_rows,
+            path_selected,
+            focus == 2 && matches!(inspector, InspectorState::View),
+            crate::ui::theme::INSPECTOR_ACCENT,
         );
         if let InspectorState::Input(form) = inspector {
             if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
@@ -1358,11 +1552,21 @@ fn render_project_paths(
             }
         }
         if let InspectorState::Choice(choice) = inspector {
-            if matches!(choice.target, ChoiceTarget::SkillType(_, _)) {
+            if matches!(
+                choice.target,
+                ChoiceTarget::SkillType(_, _)
+                    | ChoiceTarget::SkillMarketplace(_, _)
+                    | ChoiceTarget::MarketplaceSkill(_, _)
+            ) {
+                let title = match choice.target {
+                    ChoiceTarget::SkillMarketplace(_, _) => "MARKETPLACE",
+                    ChoiceTarget::MarketplaceSkill(_, _) => "MARKETPLACE SKILL",
+                    _ => "SKILL TYPE",
+                };
                 tui::config_list(
                     frame,
                     rows[2],
-                    "SKILL TYPE",
+                    title,
                     &choice.options,
                     choice.selected,
                     true,
@@ -1386,16 +1590,7 @@ fn render_project_paths(
                     .and_then(|row| row.split_once("  "))
                     .map(|(_, value)| value.trim())
                     .unwrap_or("—");
-                format!(
-                    "{}{}  {}",
-                    if focus == 3 && skill_detail_cursor == index {
-                        "▸ "
-                    } else {
-                        "  "
-                    },
-                    label,
-                    value
-                )
+                format!("{}  {}", label, value)
             })
             .collect::<Vec<_>>();
         tui::config_list(
@@ -1404,6 +1599,8 @@ fn render_project_paths(
             selected_skill.map_or("SKILL DETAILS", |skill| {
                 if skill.inherited {
                     "GLOBAL SKILL · READ ONLY"
+                } else if is_marketplace_skill(yaml, skill) {
+                    "MARKETPLACE SKILL · READ ONLY"
                 } else {
                     "SKILL DETAILS"
                 }
@@ -1956,6 +2153,18 @@ fn render_marketplace_config(
     }
 
     let selected_info = infos.get(selected);
+    if focus == 0 {
+        if let Some(info) = selected_info {
+            tui::config_text(
+                frame,
+                right_rows[2],
+                "FETCH OUTPUT",
+                &info.output,
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
+            return;
+        }
+    }
     let profiles = selected_info
         .into_iter()
         .flat_map(|info| info.profiles.iter())
@@ -2202,6 +2411,8 @@ enum ChoiceTarget {
     SpecificationFramework,
     MarketplaceType(usize),
     SkillType(Option<usize>, usize),
+    SkillMarketplace(Option<usize>, usize),
+    MarketplaceSkill(Option<usize>, usize),
 }
 
 struct MultiChoiceState {
@@ -2785,6 +2996,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
     let mut path_focus = 0usize;
     let mut path_field_cursor = 0usize;
     let mut path_profile_cursor = 0usize;
+    let mut path_plugin_cursor = 0usize;
     let mut path_hook_cursor = 0usize;
     let mut path_skill_cursor = 0usize;
     let mut path_skill_detail_cursor = 0usize;
@@ -2792,7 +3004,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
         field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
         path_selected = path_selected.min(project_path_rows(&yaml).len().saturating_sub(1));
-        path_field_cursor = path_field_cursor.min(2);
+        path_field_cursor = path_field_cursor.min(3);
         let status = if !notice.is_empty() {
             notice.clone()
         } else if active_tab == 1 {
@@ -2877,6 +3089,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             InspectorState::View if active_tab == 2 => match path_focus {
                 0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
                 1 => "↑↓ Setting  ·  Enter Open  ·  Esc Back  ·  a/x Manage entries",
+                2 if path_field_cursor == 3 => "↑↓ Plugin  ·  Space Toggle global  ·  Esc Back",
                 2 if path_field_cursor == 1 => {
                     "↑↓ Profile  ·  Space Toggle  ·  Enter Hooks  ·  Esc Back"
                 }
@@ -2930,6 +3143,8 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     &yaml,
                     target.as_deref(),
                     &profile_catalog,
+                    &plugin_options(&infos),
+                    path_plugin_cursor,
                     path_selected,
                     path_focus,
                     path_field_cursor,
@@ -3038,6 +3253,8 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         ChoiceTarget::SpecificationFramework => "SPECIFICATION FRAMEWORK",
                         ChoiceTarget::MarketplaceType(_) => "MARKETPLACE TYPE",
                         ChoiceTarget::SkillType(_, _) => "SKILL TYPE",
+                        ChoiceTarget::SkillMarketplace(_, _) => "MARKETPLACE",
+                        ChoiceTarget::MarketplaceSkill(_, _) => "MARKETPLACE SKILL",
                     };
                     tui::config_list(
                         frame,
@@ -3105,6 +3322,28 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         })?;
 
         let key_event = tui.key()?;
+        if key_event.code == KeyCode::F(2) {
+            if let InspectorState::Input(form) = &mut inspector {
+                if form.typing {
+                    form.accept_buffer();
+                }
+                apply_form(&mut yaml, form);
+            }
+            let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
+                .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
+            if let Err(error) = config::validate_text(root, &serialized) {
+                notice = error.message;
+                continue;
+            }
+            return Ok(Some(ConfigResult {
+                yaml: serialized,
+                target,
+                apply: false,
+                checkout: false,
+                configure_profiles,
+                profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
+            }));
+        }
         if matches!(key_event.code, KeyCode::Tab | KeyCode::BackTab) {
             active_tab = if key_event.code == KeyCode::Tab {
                 (active_tab + 1) % tabs.len()
@@ -3165,10 +3404,10 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 active_tab,
                 "Save project.yaml and apply it to the target?",
                 &[
-                    "Save and apply",
-                    "Save only",
-                    "Exit without saving",
-                    "Continue editing",
+                    "Save & Exit",
+                    "Save & Apply",
+                    "Exit without Saving",
+                    "Continue Editing",
                 ],
                 &workspace,
                 &config_dir,
@@ -3184,7 +3423,14 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     notice = error.message;
                     continue;
                 }
-                if choice == 0 && target.is_none() {
+                if choice == 1 {
+                    if let Ok(proposed) = config::validate_text(root, &serialized) {
+                        if let Some(local) = config::local_repository(&proposed)? {
+                            target = Some(local);
+                        }
+                    }
+                }
+                if choice == 1 && target.is_none() {
                     active_tab = 0;
                     selected_section = 4;
                     field_cursor = 3;
@@ -3195,7 +3441,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 return Ok(Some(ConfigResult {
                     yaml: serialized,
                     target,
-                    apply: choice == 0,
+                    apply: choice == 1,
                     checkout: false,
                     configure_profiles,
                     profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
@@ -3298,7 +3544,11 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         _ => None,
                     };
                     let next_skill_source = match &choice.target {
-                        ChoiceTarget::SkillType(scope, index) => Some((*scope, *index)),
+                        ChoiceTarget::SkillType(scope, index)
+                            if choice.options[choice.selected] != "marketplace" =>
+                        {
+                            Some((*scope, *index))
+                        }
                         _ => None,
                     };
                     match choice.target {
@@ -3332,6 +3582,39 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                             infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
                             profile_catalog = profile_options(&infos);
                         }
+                        ChoiceTarget::SkillMarketplace(scope, index) => {
+                            let available: Vec<_> = infos
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, i)| i.id.is_some() && !i.skills.is_empty())
+                                .collect();
+                            if let Some((_market_index, info)) = available.get(choice.selected) {
+                                if let Some(map) = skill_list_mut(&mut yaml, scope)
+                                    .and_then(|v| v.get_mut(index))
+                                    .and_then(Value::as_mapping_mut)
+                                {
+                                    map.insert(
+                                        key("source"),
+                                        key(info.id.as_deref().unwrap_or_default()),
+                                    );
+                                    map.remove(key("ref"));
+                                }
+                                inspector = InspectorState::Choice(ChoiceState {
+                                    target: ChoiceTarget::MarketplaceSkill(scope, index),
+                                    options: info.skills.clone(),
+                                    selected: 0,
+                                });
+                                continue;
+                            }
+                        }
+                        ChoiceTarget::MarketplaceSkill(scope, index) => {
+                            if let Some(map) = skill_list_mut(&mut yaml, scope)
+                                .and_then(|v| v.get_mut(index))
+                                .and_then(Value::as_mapping_mut)
+                            {
+                                map.insert(key("name"), key(&choice.options[choice.selected]));
+                            }
+                        }
                         ChoiceTarget::SkillType(scope, index) => {
                             if let Some(entry) = skill_list_mut(&mut yaml, scope)
                                 .and_then(|entries| entries.get_mut(index))
@@ -3340,6 +3623,25 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                                     map.insert(key("type"), key(&choice.options[choice.selected]));
                                 }
                             }
+                        }
+                    }
+                    if let ChoiceTarget::SkillType(scope, index) = choice.target {
+                        if choice.options[choice.selected] == "marketplace" {
+                            let options: Vec<_> = infos
+                                .iter()
+                                .filter_map(|i| i.id.clone().filter(|_| !i.skills.is_empty()))
+                                .collect();
+                            if options.is_empty() {
+                                notice = "No registered Marketplace skills available".into();
+                                inspector = InspectorState::View;
+                            } else {
+                                inspector = InspectorState::Choice(ChoiceState {
+                                    target: ChoiceTarget::SkillMarketplace(scope, index),
+                                    options,
+                                    selected: 0,
+                                });
+                            }
+                            continue;
                         }
                     }
                     if let Some((index, kind)) = next_market_source {
@@ -3922,6 +4224,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             path_selected = path_selected.min(paths.len().saturating_sub(1));
             let scope = path_selected.checked_sub(1);
             let skills = path_skill_entries(&yaml, scope);
+            let plugins = plugin_options(&infos);
             let selected_profile = profile_catalog.get(path_profile_cursor);
             let (available_hooks, hooks_locked, hook_scope) =
                 scoped_hook_rows(&yaml, selected_profile, scope, &hook_states);
@@ -3939,7 +4242,23 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     path_field_cursor = path_field_cursor.saturating_sub(1)
                 }
                 KeyCode::Down if path_focus == 1 => {
-                    path_field_cursor = (path_field_cursor + 1).min(2)
+                    path_field_cursor = (path_field_cursor + 1).min(3)
+                }
+                KeyCode::Up if path_focus == 2 && path_field_cursor == 3 => {
+                    path_plugin_cursor = path_plugin_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 2 && path_field_cursor == 3 => {
+                    path_plugin_cursor =
+                        (path_plugin_cursor + 1).min(plugins.len().saturating_sub(1))
+                }
+                KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 3 => {
+                    if scope.is_some() {
+                        notice =
+                            "Plugins are configured globally and inherited by project paths".into();
+                    } else if let Some(plugin) = plugins.get(path_plugin_cursor) {
+                        toggle_global_plugin(&mut yaml, &plugin.id);
+                        notice.clear();
+                    }
                 }
                 KeyCode::Up if path_focus == 2 && path_field_cursor == 1 => {
                     path_profile_cursor = path_profile_cursor.saturating_sub(1)
@@ -4007,11 +4326,22 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 KeyCode::Enter
                     if path_focus == 2
                         && path_field_cursor == 2
-                        && !skills
-                            .get(path_skill_cursor)
-                            .is_some_and(|skill| skill.inherited) =>
+                        && !skills.get(path_skill_cursor).is_some_and(|skill| {
+                            skill.inherited || is_marketplace_skill(&yaml, skill)
+                        }) =>
                 {
                     path_focus = 3
+                }
+                KeyCode::Enter
+                    if path_focus == 2
+                        && path_field_cursor == 2
+                        && skills
+                            .get(path_skill_cursor)
+                            .is_some_and(|skill| is_marketplace_skill(&yaml, skill)) =>
+                {
+                    notice =
+                        "Marketplace skills are read-only. Remove with x and add again with a."
+                            .into();
                 }
                 KeyCode::Enter if path_focus == 3 && path_field_cursor == 2 => {
                     if let Some(skill) = skills
@@ -4026,7 +4356,12 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                                 .and_then(|entry| get(entry, "type"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("local");
-                            let options = vec!["github".into(), "remote".into(), "local".into()];
+                            let options = vec![
+                                "github".into(),
+                                "remote".into(),
+                                "local".into(),
+                                "marketplace".into(),
+                            ];
                             inspector = InspectorState::Choice(ChoiceState {
                                 target: ChoiceTarget::SkillType(skill.scope, skill.index),
                                 selected: options
@@ -4101,7 +4436,12 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     path_focus = 3;
                     inspector = InspectorState::Choice(ChoiceState {
                         target: ChoiceTarget::SkillType(scope, index),
-                        options: vec!["github".into(), "remote".into(), "local".into()],
+                        options: vec![
+                            "github".into(),
+                            "remote".into(),
+                            "local".into(),
+                            "marketplace".into(),
+                        ],
                         selected: 2,
                     });
                 }
@@ -4214,6 +4554,11 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         .saturating_sub(1),
                 )
             }
+            KeyCode::Right if column_focus == 0 && active_tab == 0 => {
+                column_focus = 1;
+                field_cursor = 0;
+            }
+            KeyCode::Left if column_focus == 1 && active_tab == 0 => column_focus = 0,
             KeyCode::Enter if column_focus == 0 && active_tab == 0 => {
                 column_focus = 1;
                 field_cursor = 0;
@@ -5042,5 +5387,79 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod global_plugin_tests {
+    use super::*;
+
+    #[test]
+    fn lists_plugins_from_all_marketplaces_with_native_selectors() {
+        let infos = vec![
+            MarketplaceInfo {
+                name: Some("first".into()),
+                plugins: vec![("lint".into(), "Lint".into())],
+                ..Default::default()
+            },
+            MarketplaceInfo {
+                name: Some("second".into()),
+                plugins: vec![("lint".into(), "Lint".into())],
+                ..Default::default()
+            },
+        ];
+        let options = plugin_options(&infos);
+        assert_eq!(
+            options.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["lint@first", "lint@second"]
+        );
+    }
+
+    #[test]
+    fn toggles_global_plugins_without_changing_other_entries() {
+        let mut yaml: Value = serde_yaml::from_str(
+            "project:\n  plugins:\n    - id: existing@market\n      version: '1.0'\n      agents: [codex]\n"
+        ).unwrap();
+        toggle_global_plugin(&mut yaml, "new@market");
+        assert!(plugin_active(&yaml, "new@market"));
+        assert!(plugin_active(&yaml, "existing@market"));
+        toggle_global_plugin(&mut yaml, "new@market");
+        assert!(!plugin_active(&yaml, "new@market"));
+        let existing = get(&yaml, "project")
+            .and_then(|p| get(p, "plugins"))
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .first()
+            .unwrap();
+        assert_eq!(
+            get(existing, "version").and_then(Value::as_str),
+            Some("1.0")
+        );
+    }
+}
+
+#[cfg(test)]
+mod skill_display_tests {
+    use super::*;
+
+    #[test]
+    fn shortens_source_by_characters() {
+        assert_eq!(shorten_source("short"), "short");
+        let source = "ä".repeat(26);
+        let shortened = shorten_source(&source);
+        assert_eq!(shortened.chars().count(), 25);
+        assert!(shortened.ends_with('…'));
+    }
+
+    #[test]
+    fn global_skills_are_read_only_in_path_scope() {
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  skills: [{name: global}]\n  paths: [{path: src, skills: [{name: local}]}]\n"
+        ).unwrap();
+        let skills = path_skill_entries(&yaml, Some(0));
+        assert_eq!(skills.len(), 2);
+        assert!(skills[0].inherited);
+        assert!(!skills[1].inherited);
+        assert_eq!(skills[1].scope, Some(0));
     }
 }
