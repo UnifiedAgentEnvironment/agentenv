@@ -9,7 +9,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         console::tui::Progress::start_with_config(
             "DOCTOR",
             &workspace.project_id,
-            &workspace.config_root.display().to_string(),
+            &console::tui::config_id(&workspace.config_root, Some(&workspace.project_id)),
             &[
                 "Validate project configuration",
                 "Check repository and workspace state",

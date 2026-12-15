@@ -60,7 +60,7 @@ fn load(args: &Args) -> Result<i32> {
     let mut progress = console::tui::Progress::start_with_config(
         "LOAD",
         &selected.project_id,
-        &selected.config_root.display().to_string(),
+        &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
         &[
             "Refresh target from project configuration",
             "Prepare shell environment",

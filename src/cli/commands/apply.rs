@@ -55,7 +55,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         console::tui::Progress::start_with_config(
             "APPLY",
             &config.manifest.id,
-            &config.root.display().to_string(),
+            &console::tui::config_id(&config.root, Some(&config.manifest.id)),
             if dry_run {
                 &[
                     "Validate target directory",

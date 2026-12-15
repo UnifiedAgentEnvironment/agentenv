@@ -13,10 +13,171 @@ pub struct MarketplaceInfo {
     pub id: Option<String>,
     pub plugins: Vec<(String, String)>,
     pub profiles: Vec<(String, String, String, bool)>,
+    pub profile_descriptions: BTreeMap<String, String>,
+    pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
     pub skills: Vec<String>,
     pub status: String,
     pub output: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct PluginDetails {
+    pub description: String,
+    pub version: String,
+    pub owner: String,
+    pub license: String,
+    pub hooks: Vec<(String, String)>,
+}
+
+fn plugin_hooks(
+    directory: Option<&Path>,
+    manifests: &[serde_json::Value],
+    entry: &serde_json::Value,
+) -> Vec<(String, String)> {
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    fn collect(value: &Value, rows: &mut Vec<(String, String)>, seen_hooks: &mut BTreeSet<String>) {
+        let Some(events) = value.get("hooks").unwrap_or(value).as_object() else {
+            return;
+        };
+        for (event, groups) in events {
+            let Some(groups) = groups.as_array() else {
+                continue;
+            };
+            for group in groups {
+                let hooks = group.get("hooks").and_then(Value::as_array);
+                for hook in hooks
+                    .into_iter()
+                    .flatten()
+                    .chain(hooks.is_none().then_some(group))
+                {
+                    let matcher = group
+                        .get("matcher")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if !seen_hooks.insert(format!("{event}|{matcher}|{hook}")) {
+                        continue;
+                    }
+                    let label = ["id", "name", "statusMessage", "command", "type"]
+                        .iter()
+                        .find_map(|key| hook.get(key).and_then(Value::as_str))
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Hook");
+                    rows.push((event.clone(), label.to_owned()));
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut seen_hooks = BTreeSet::new();
+    let mut files = vec!["hooks/hooks.json".to_owned()];
+    for manifest in manifests.iter().chain(std::iter::once(entry)) {
+        if let Some(hooks) = manifest.get("hooks") {
+            let declarations = hooks
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![hooks.clone()]);
+            for declaration in declarations {
+                if let Some(path) = declaration.as_str() {
+                    files.push(
+                        path.trim_start_matches("${CLAUDE_PLUGIN_ROOT}/")
+                            .trim_start_matches("${PLUGIN_ROOT}/")
+                            .to_owned(),
+                    );
+                } else {
+                    collect(&declaration, &mut rows, &mut seen_hooks);
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let Some(directory) = directory else {
+        return rows;
+    };
+    for file in files {
+        let Ok(path) = directory.join(file).canonicalize() else {
+            continue;
+        };
+        if !path.starts_with(directory) || !seen.insert(path.clone()) {
+            continue;
+        }
+        if let Ok(data) = fs::read(path) {
+            if let Ok(value) = serde_json::from_slice::<Value>(&data) {
+                collect(&value, &mut rows, &mut seen_hooks);
+            }
+        }
+    }
+    rows
+}
+
+fn plugin_details(root: &Path, entry: &serde_json::Value) -> PluginDetails {
+    fn text(value: &serde_json::Value, key: &str) -> Option<String> {
+        value
+            .get(key)
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("name").and_then(|n| n.as_str()))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    }
+    let source = entry.get("source").and_then(|v| {
+        v.as_str()
+            .or_else(|| v.get("path").and_then(|p| p.as_str()))
+    });
+    let directory = source
+        .and_then(|source| root.join(source).canonicalize().ok())
+        .filter(|directory| directory.starts_with(root));
+    let manifests = directory
+        .as_ref()
+        .map(|directory| {
+            [
+                "plugin.json",
+                ".claude-plugin/plugin.json",
+                ".agents/plugins/plugin.json",
+            ]
+            .iter()
+            .filter_map(|path| {
+                let file = directory.join(path).canonicalize().ok()?;
+                if !file.starts_with(root) {
+                    return None;
+                }
+                serde_json::from_slice::<serde_json::Value>(&fs::read(file).ok()?).ok()
+            })
+            .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let field = |key| {
+        manifests
+            .iter()
+            .find_map(|manifest| text(manifest, key))
+            .or_else(|| text(entry, key))
+            .unwrap_or_default()
+    };
+    let owner = manifests
+        .iter()
+        .find_map(|manifest| text(manifest, "author").or_else(|| text(manifest, "owner")))
+        .or_else(|| text(entry, "author"))
+        .or_else(|| text(entry, "owner"))
+        .or_else(|| {
+            manifests.iter().find_map(|manifest| {
+                manifest
+                    .pointer("/extensions/com.openai/interface/developerName")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+            })
+        })
+        .unwrap_or_default();
+    PluginDetails {
+        description: field("description"),
+        version: field("version"),
+        owner,
+        license: field("license"),
+        hooks: plugin_hooks(directory.as_deref(), &manifests, entry),
+    }
 }
 
 fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
@@ -63,6 +224,8 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                         let name = plugin.get("name").and_then(|v| v.as_str()).unwrap_or(id);
                         if !info.plugins.iter().any(|(known, _)| known == id) {
                             info.plugins.push((id.to_owned(), name.to_owned()));
+                            info.plugin_details
+                                .insert(id.into(), plugin_details(root, plugin));
                         }
                     }
                 }
@@ -103,15 +266,28 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                     if let Ok(bytes) = fs::read(path) {
                         if let Ok(profile) = serde_yaml::from_slice::<Yaml>(&bytes) {
                             let name = profile.get("name").and_then(Yaml::as_str).unwrap_or(id);
-                            let category = profile
-                                .get("category")
+                            let tags = match profile.get("tags") {
+                                Some(Yaml::Sequence(tags)) => tags
+                                    .iter()
+                                    .filter_map(Yaml::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                Some(tag) => tag.as_str().unwrap_or_default().to_owned(),
+                                None => profile
+                                    .get("category")
+                                    .and_then(Yaml::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            };
+                            let description = profile
+                                .get("description")
                                 .and_then(Yaml::as_str)
-                                .or_else(|| profile.get("tags").and_then(Yaml::as_str))
-                                .unwrap_or("General");
+                                .unwrap_or_default();
+                            info.profile_descriptions
+                                .insert(id.into(), description.into());
                             let forced =
                                 profile.get("activation").and_then(Yaml::as_str) == Some("forced");
-                            info.profiles
-                                .push((id.into(), name.into(), category.into(), forced));
+                            info.profiles.push((id.into(), name.into(), tags, forced));
                             let mut hooks = Vec::new();
                             for (field, prefix) in [("aiHooks", "ai"), ("gitHooks", "git")] {
                                 if let Some(entries) =

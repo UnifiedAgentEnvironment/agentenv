@@ -1,4 +1,4 @@
-use super::catalog::{self, MarketplaceInfo};
+use super::catalog::{self, MarketplaceInfo, PluginDetails};
 use super::tui::{self, Tui};
 use crate::config;
 use crate::project;
@@ -593,6 +593,11 @@ fn refresh_marketplaces(
     yaml: &Value,
     previous: &[MarketplaceInfo],
 ) -> Result<Vec<MarketplaceInfo>> {
+    let config_id = tui::config_id(root, get(yaml, "id").and_then(Value::as_str));
+    let workspace = get(yaml, "name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&config_id);
     let entries = get(yaml, "marketplaces")
         .and_then(Value::as_sequence)
         .cloned()
@@ -615,12 +620,9 @@ fn refresh_marketplaces(
                 frame,
                 "CONFIG",
                 "Fetching catalog metadata",
-                root.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .as_ref(),
+                workspace,
+                &config_id,
                 "Loading marketplace index",
-                &source,
             );
             let [left, right] = tui::config_columns(body);
             let labels = entries
@@ -647,12 +649,9 @@ fn refresh_marketplaces(
                     } else {
                         "Marketplace fetch failed · ↑↓ Scroll · Enter Continue"
                     },
-                    root.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .as_ref(),
+                    workspace,
+                    &config_id,
                     "Marketplace output",
-                    &source,
                 );
                 let [left, right] = tui::config_columns(body);
                 let labels = entries
@@ -910,6 +909,7 @@ struct PluginOption {
     id: String,
     market: String,
     name: String,
+    details: PluginDetails,
 }
 
 fn plugin_options(infos: &[MarketplaceInfo]) -> Vec<PluginOption> {
@@ -924,6 +924,7 @@ fn plugin_options(infos: &[MarketplaceInfo]) -> Vec<PluginOption> {
                 id,
                 market: market.into(),
                 name: name.clone(),
+                details: info.plugin_details.get(plugin).cloned().unwrap_or_default(),
             });
         }
     }
@@ -1035,6 +1036,11 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                     id: format!("{id}@{market}"),
                     name: name.clone(),
                     category: category.clone(),
+                    description: info
+                        .profile_descriptions
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default(),
                     market: market.clone(),
                     source: info.signature.split('|').nth(1).unwrap_or("").to_owned(),
                     forced: *forced,
@@ -1288,7 +1294,7 @@ fn scoped_profiles(
     yaml: &Value,
     profiles: &[ProfileOption],
     scope: Option<usize>,
-) -> Vec<(bool, bool, String, String, String)> {
+) -> Vec<(bool, bool, String, String)> {
     profiles
         .iter()
         .map(|profile| {
@@ -1300,7 +1306,6 @@ fn scoped_profiles(
                 active_here,
                 locked,
                 profile.market.clone(),
-                profile.category.clone(),
                 profile.name.clone(),
             )
         })
@@ -1460,6 +1465,8 @@ fn render_project_paths(
         ])
         .split(right);
     if field_cursor == 3 {
+        let selected = plugins.get(plugin_cursor);
+        let hooks = selected.map_or(&[][..], |plugin| plugin.details.hooks.as_slice());
         let plugin_rows: Vec<_> = plugins
             .iter()
             .map(|plugin| {
@@ -1467,18 +1474,20 @@ fn render_project_paths(
                     plugin_active(yaml, &plugin.id),
                     path_scope.is_some(),
                     plugin.market.clone(),
-                    if path_scope.is_some() && plugin_active(yaml, &plugin.id) {
-                        "Global".into()
-                    } else {
-                        String::new()
-                    },
                     plugin.name.clone(),
                 )
             })
             .collect();
+        let sections = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Percentage(if hooks.is_empty() { 70 } else { 50 }),
+                Constraint::Min(1),
+            ])
+            .split(right);
         tui::config_profile_table(
             frame,
-            right,
+            sections[0],
             "PLUGINS",
             &plugin_rows,
             plugin_cursor.min(plugin_rows.len().saturating_sub(1)),
@@ -1489,13 +1498,47 @@ fn render_project_paths(
                 crate::ui::theme::INSPECTOR_ACCENT
             },
         );
+        let mut details = Vec::new();
+        if let Some(plugin) = selected {
+            details.push(("Name".into(), plugin.name.clone()));
+            details.push(("Description".into(), plugin.details.description.clone()));
+            details.push(("Version".into(), plugin.details.version.clone()));
+            if !plugin.details.owner.is_empty() {
+                details.push(("Owner".into(), plugin.details.owner.clone()));
+            }
+            if !plugin.details.license.is_empty() {
+                details.push(("License".into(), plugin.details.license.clone()));
+            }
+        }
+        if hooks.is_empty() {
+            tui::config_detail_table(frame, sections[1], "PLUGIN DETAILS", &details);
+        } else {
+            let detail_height = tui::config_detail_height(sections[1].width, &details)
+                .min(sections[1].height.saturating_sub(5));
+            let lower = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(detail_height), Constraint::Min(1)])
+                .split(sections[1]);
+            tui::config_detail_table(frame, lower[0], "PLUGIN DETAILS", &details);
+            tui::config_readonly_hooks(
+                frame,
+                lower[1],
+                hooks,
+                hook_cursor.min(hooks.len().saturating_sub(1)),
+                focus == 3 && matches!(inspector, InspectorState::View),
+            );
+        }
         return;
     }
     if field_cursor == 1 {
         let profile_rows = scoped_profiles(yaml, profiles, path_scope);
+        let sections = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Min(1)])
+            .split(right);
         tui::config_profile_table(
             frame,
-            rows[0],
+            sections[0],
             &format!("PROFILES  ·  {}", profile_rows.len()),
             &profile_rows,
             profile_cursor.min(profile_rows.len().saturating_sub(1)),
@@ -1507,15 +1550,43 @@ fn render_project_paths(
             },
         );
         let selected = profiles.get(profile_cursor);
+        let mut details = Vec::new();
+        if let Some(profile) = selected {
+            details.extend([
+                (
+                    "ID".into(),
+                    profile.id.split('@').next().unwrap_or_default().into(),
+                ),
+                ("Name".into(), profile.name.clone()),
+                ("Description".into(), profile.description.clone()),
+                ("Tags".into(), profile.category.clone()),
+                (
+                    "Activation".into(),
+                    if profile.forced {
+                        "Required"
+                    } else {
+                        "Optional"
+                    }
+                    .into(),
+                ),
+            ]);
+        }
+        let detail_height = tui::config_detail_height(sections[1].width, &details)
+            .min(sections[1].height.saturating_sub(5));
+        let lower = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(detail_height), Constraint::Min(1)])
+            .split(sections[1]);
+        tui::config_detail_table(frame, lower[0], "PROFILE DETAILS", &details);
         let (hook_rows, _locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
         let hook_title = selected
             .map(|profile| format!("HOOKS  ·  {}", profile.name))
             .unwrap_or_else(|| "PROFILE HOOKS".into());
         tui::config_activation_table(
             frame,
-            rows[2],
+            lower[1],
             &hook_title,
-            ["ACTIVATION", "EVENT / HOOK", "HOOK ID / NAME"],
+            ["ACTIVATION", "EVENT", "HOOK"],
             &hook_rows,
             hook_cursor.min(hook_rows.len().saturating_sub(1)),
             focus == 3 && matches!(inspector, InspectorState::View),
@@ -2222,13 +2293,13 @@ fn render_marketplace_config(
         .flat_map(|info| info.profiles.iter())
         .map(|(_, name, category, forced)| {
             (
+                if *forced {
+                    "Req".to_owned()
+                } else {
+                    "Opt".to_owned()
+                },
                 name.clone(),
                 category.clone(),
-                if *forced {
-                    "Required".to_owned()
-                } else {
-                    "Optional".to_owned()
-                },
             )
         })
         .collect::<Vec<_>>();
@@ -2240,7 +2311,7 @@ fn render_marketplace_config(
         frame,
         lower[0],
         &format!("PROFILES  ·  {}", profiles.len()),
-        ["PROFILE", "CATEGORY", "ACTIVATION"],
+        ["ACT", "PROFILE", "TAGS"],
         &profiles,
         profile_cursor.min(profiles.len().saturating_sub(1)),
         focus == 2,
@@ -2487,6 +2558,7 @@ struct ProfileOption {
     id: String,
     name: String,
     category: String,
+    description: String,
     market: String,
     source: String,
     forced: bool,
@@ -3028,7 +3100,6 @@ pub fn run(
                 .to_string_lossy()
                 .into_owned()
         });
-    let config_dir = root.display().to_string();
     let tabs = ["Project Settings", "Marketplaces", "Path Configuration"];
     let mut active_tab = initial_tab.min(tabs.len() - 1);
     let mut selected_section = 0usize;
@@ -3093,6 +3164,7 @@ pub fn run(
         };
         let pending_input = matches!(&inspector, InspectorState::Input(form)
             if form.typing && form.buffer.iter().collect::<String>() != form.values[form.selected]);
+        let config_id = tui::config_id(root, get(&yaml, "id").and_then(Value::as_str));
         let modified = yaml != initial_yaml
             || hook_states != initial_hooks
             || target != initial_target_snapshot
@@ -3150,7 +3222,7 @@ pub fn run(
         legend.push("F10 Exit (Ctrl+C)");
         let keys = legend.join("  ·  ");
         tui.draw(|frame| {
-            let body = tui::config_shell(frame, "config", &keys, &workspace, &config_dir, &status);
+            let body = tui::config_shell(frame, "config", &keys, &workspace, &config_id, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
             if active_tab == 1 {
                 render_marketplace_config(
@@ -3379,7 +3451,7 @@ pub fn run(
             let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
                 .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
             if let Err(error) = config::validate_text(root, &serialized) {
-                tui.validation_error(&error, &tabs, active_tab, &workspace, &config_dir)?;
+                tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
                 notice.clear();
                 continue;
             }
@@ -3458,7 +3530,7 @@ pub fn run(
                     "Continue Editing",
                 ],
                 &workspace,
-                &config_dir,
+                &config_id,
                 &status,
             )?;
             if choice == Some(2) {
@@ -3470,7 +3542,7 @@ pub fn run(
                 let proposed = match config::validate_text(root, &serialized) {
                     Ok(proposed) => proposed,
                     Err(error) => {
-                        tui.validation_error(&error, &tabs, active_tab, &workspace, &config_dir)?;
+                        tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
                         notice.clear();
                         continue;
                     }
@@ -4359,12 +4431,14 @@ pub fn run(
                         path_skill_detail_cursor = 0;
                     }
                 }
-                KeyCode::Up if path_focus == 2 && path_field_cursor == 3 => {
-                    path_plugin_cursor = path_plugin_cursor.saturating_sub(1)
-                }
-                KeyCode::Down if path_focus == 2 && path_field_cursor == 3 => {
-                    path_plugin_cursor =
-                        (path_plugin_cursor + 1).min(plugins.len().saturating_sub(1))
+                KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 3 => {
+                    if move_selection(
+                        &mut path_plugin_cursor,
+                        key_event.code == KeyCode::Down,
+                        plugins.len(),
+                    ) {
+                        path_hook_cursor = 0;
+                    }
                 }
                 KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 3 => {
                     if scope.is_some() {
@@ -4390,6 +4464,15 @@ pub fn run(
                 KeyCode::Down if path_focus == 3 && path_field_cursor == 1 => {
                     path_hook_cursor =
                         (path_hook_cursor + 1).min(available_hooks.len().saturating_sub(1))
+                }
+                KeyCode::Up if path_focus == 3 && path_field_cursor == 3 => {
+                    path_hook_cursor = path_hook_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 3 && path_field_cursor == 3 => {
+                    let count = plugins
+                        .get(path_plugin_cursor)
+                        .map_or(0, |plugin| plugin.details.hooks.len());
+                    path_hook_cursor = (path_hook_cursor + 1).min(count.saturating_sub(1));
                 }
                 KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 2 => {
                     if move_selection(
@@ -4445,6 +4528,15 @@ pub fn run(
                     path_focus = 2
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 1 => {
+                    path_focus = 3
+                }
+                KeyCode::Enter | KeyCode::Right
+                    if path_focus == 2
+                        && path_field_cursor == 3
+                        && plugins
+                            .get(path_plugin_cursor)
+                            .is_some_and(|plugin| !plugin.details.hooks.is_empty()) =>
+                {
                     path_focus = 3
                 }
                 KeyCode::Enter | KeyCode::Right

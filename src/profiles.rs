@@ -102,8 +102,10 @@ struct ProfileFile {
     api_version: String,
     id: String,
     name: String,
-    #[serde(default = "default_category", alias = "tags")]
-    category: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<ProfileTags>,
     #[serde(default)]
     description: String,
     activation: Activation,
@@ -113,6 +115,21 @@ struct ProfileFile {
     git_hooks: Vec<GitHook>,
     #[serde(default)]
     assets: Vec<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ProfileTags {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ProfileTags {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(tag) => vec![tag],
+            Self::Many(tags) => tags,
+        }
+    }
 }
 fn default_category() -> String {
     "General".into()
@@ -366,7 +383,10 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 agents: entry.agents.clone(),
                 id,
                 name: profile.name,
-                category: profile.category,
+                category: profile.tags.map_or_else(
+                    || profile.category.unwrap_or_else(default_category),
+                    |tags| tags.into_vec().join(", "),
+                ),
                 description: profile.description,
                 activation: profile.activation,
                 snippet,

@@ -1100,12 +1100,22 @@ pub fn shell(
     vertical[2]
 }
 
+pub fn config_id(root: &Path, id: Option<&str>) -> String {
+    id.filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            root.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "new-project".into())
+        })
+}
+
 pub fn config_shell(
     frame: &mut Frame<'_>,
     tool: &str,
     keys: &str,
     workspace: &str,
-    config_dir: &str,
+    config_id: &str,
     status: &str,
 ) -> Rect {
     let area = frame.area();
@@ -1225,7 +1235,7 @@ pub fn config_shell(
             Span::styled("Workspace  ", Style::default().fg(DIM)),
             Span::styled(workspace.to_owned(), Style::default().fg(TEXT)),
             Span::styled("  ·  Config  ", Style::default().fg(DIM)),
-            Span::styled(config_dir.to_owned(), Style::default().fg(TEXT)),
+            Span::styled(config_id.to_owned(), Style::default().fg(TEXT)),
         ]))
         .style(Style::default().bg(CHROME)),
         footer[0],
@@ -1454,24 +1464,30 @@ pub fn config_table(
                 .add_modifier(Modifier::BOLD),
         )
         .bottom_margin(1);
-    let table = Table::new(
-        rows,
+    let widths = if headers[0] == "ACT" {
+        [
+            Constraint::Length(5),
+            Constraint::Percentage(35),
+            Constraint::Min(12),
+        ]
+    } else {
         [
             Constraint::Percentage(20),
             Constraint::Percentage(36),
             Constraint::Min(12),
-        ],
-    )
-    .header(header)
-    .column_spacing(2)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(
-        Style::default()
-            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
-            .bg(FOCUS)
-            .add_modifier(Modifier::BOLD),
-    )
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+        ]
+    };
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(2)
+        .highlight_symbol(if focused { "▸ " } else { "  " })
+        .row_highlight_style(
+            Style::default()
+                .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+                .bg(FOCUS)
+                .add_modifier(Modifier::BOLD),
+        )
+        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
@@ -1642,7 +1658,7 @@ pub fn config_profile_table(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    rows: &[(bool, bool, String, String, String)],
+    rows: &[ActivationTableRow],
     selected: usize,
     focused: bool,
     accent: Color,
@@ -1658,7 +1674,7 @@ pub fn config_profile_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
-    let header = Row::new(["STATUS", "MARKETPLACE", "CATEGORY", "NAME"])
+    let header = Row::new(["STATUS", "MARKETPLACE", "NAME"])
         .style(
             Style::default()
                 .fg(theme::TEXT)
@@ -1668,7 +1684,7 @@ pub fn config_profile_table(
         .bottom_margin(1);
     let rows = rows
         .iter()
-        .map(|(active, locked, market, category, name)| {
+        .map(|(active, locked, market, name)| {
             let status = if *active { "[✓]" } else { "[ ]" };
             let color = if *active && *locked {
                 theme::ERROR
@@ -1680,7 +1696,6 @@ pub fn config_profile_table(
             Row::new([
                 Cell::from(status).style(Style::default().fg(color).bg(PANEL)),
                 Cell::from(market.as_str()),
-                Cell::from(category.as_str()),
                 Cell::from(name.as_str()),
             ])
             .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
@@ -1689,9 +1704,8 @@ pub fn config_profile_table(
     let table = Table::new(
         rows,
         [
-            Constraint::Percentage(12),
-            Constraint::Percentage(26),
-            Constraint::Percentage(24),
+            Constraint::Length(7),
+            Constraint::Percentage(35),
             Constraint::Min(12),
         ],
     )
@@ -1708,6 +1722,110 @@ pub fn config_profile_table(
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
+}
+
+pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
+    let inner_width = width.saturating_sub(2) as usize;
+    let label_width = 12usize.min(inner_width / 3);
+    let value_width = inner_width.saturating_sub(label_width + 1).max(1);
+    let lines: usize = rows
+        .iter()
+        .map(|(_, value)| {
+            wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width).len()
+        })
+        .sum();
+    (lines + 3).min(u16::MAX as usize) as u16
+}
+
+pub fn config_readonly_hooks(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    rows: &[(String, String)],
+    selected: usize,
+    focused: bool,
+) {
+    let accent = if focused {
+        TEAL
+    } else {
+        theme::INSPECTOR_ACCENT
+    };
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner)
+        .as_ref()
+        .try_into()
+        .expect("two regions");
+    config_heading(frame, heading, "AI HOOKS");
+    let header = Row::new(["EVENT", "HOOK"])
+        .style(
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
+    let table = Table::new(
+        rows.iter()
+            .map(|(event, hook)| Row::new([event.as_str(), hook.as_str()])),
+        [Constraint::Percentage(35), Constraint::Min(12)],
+    )
+    .header(header)
+    .column_spacing(2)
+    .highlight_symbol(if focused { "▸ " } else { "  " })
+    .row_highlight_style(
+        Style::default()
+            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+            .bg(FOCUS)
+            .add_modifier(Modifier::BOLD),
+    )
+    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let mut state =
+        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
+    frame.render_stateful_widget(table, content, &mut state);
+}
+
+pub fn config_detail_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    rows: &[(String, String)],
+) {
+    let block = theme::config_panel(theme::INSPECTOR_ACCENT);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(inner)
+        .as_ref()
+        .try_into()
+        .expect("two regions");
+    config_heading(frame, heading, title);
+    let label_width = 12usize.min(content.width as usize / 3);
+    let value_width = (content.width as usize)
+        .saturating_sub(label_width + 1)
+        .max(1);
+    let mut lines = Vec::new();
+    for (key, value) in rows {
+        let wrapped = wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width);
+        for (index, line) in wrapped.into_iter().enumerate() {
+            let label = if index == 0 { key.as_str() } else { "" };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{label:<label_width$} "),
+                    Style::default().fg(theme::TEXT),
+                ),
+                Span::raw(line),
+            ]));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)),
+        content,
+    );
 }
 
 pub fn config_key_value_table(
