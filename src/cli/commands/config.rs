@@ -4,6 +4,32 @@ use serde_yaml::Value;
 use std::fs;
 use std::path::Path;
 
+fn prepare_documentation(root: &Path, documentation: &config::Documentation) -> Result<()> {
+    for document in [&documentation.arc42, &documentation.adr] {
+        if !document.enabled {
+            continue;
+        }
+        let directory = root.join(config::safe_relative(&document.path, "documentation path")?);
+        fs::create_dir_all(&directory)
+            .map_err(|e| err(11, format!("Cannot create {}: {e}", directory.display())))?;
+        let marker = directory.join(".gitkeep");
+        if !marker.exists() {
+            fs::write(&marker, "")
+                .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
+        }
+        if !config::inside(&config::canonical(&directory)?, root) {
+            return Err(err(
+                11,
+                format!(
+                    "Documentation path {} escapes the private project",
+                    directory.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn prepare_specification_root(root: &Path, text: &str) -> Result<()> {
     let parsed = serde_yaml::from_str::<Value>(text)
         .map_err(|error| err(11, format!("Cannot parse project.yaml: {error}")))?;
@@ -107,17 +133,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         fs::write(&instructions, "# Project instructions\n")
             .map_err(|e| err(11, format!("Cannot create {}: {e}", instructions.display())))?;
     }
-    if !root.join("project.yaml").exists() {
-        for relative in ["docs/arc42", "docs/adr"] {
-            fs::create_dir_all(root.join(relative))
-                .map_err(|e| err(11, format!("Cannot create default {relative}: {e}")))?;
-            let marker = root.join(relative).join(".gitkeep");
-            if !marker.exists() {
-                fs::write(&marker, "")
-                    .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
-            }
-        }
-    }
     let mut target = target.or_else(|| {
         workspace::get(&root)
             .ok()
@@ -132,29 +147,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         prepare_specification_root(&root, &result.yaml)?;
         let proposed = config::validate_text(&root, &result.yaml)?;
         if let Some(documentation) = &proposed.manifest.project.documentation {
-            for document in [&documentation.arc42, &documentation.adr] {
-                if !document.enabled {
-                    continue;
-                }
-                let directory =
-                    root.join(config::safe_relative(&document.path, "documentation path")?);
-                fs::create_dir_all(&directory)
-                    .map_err(|e| err(11, format!("Cannot create {}: {e}", directory.display())))?;
-                let marker = directory.join(".gitkeep");
-                if !marker.exists() {
-                    fs::write(&marker, "")
-                        .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
-                }
-                if !config::inside(&config::canonical(&directory)?, &root) {
-                    return Err(err(
-                        11,
-                        format!(
-                            "Documentation path {} escapes the private project",
-                            directory.display()
-                        ),
-                    ));
-                }
-            }
+            prepare_documentation(&root, documentation)?;
         }
         let manifest = root.join("project.yaml");
         let original = fs::read(&manifest).ok();
@@ -254,5 +247,31 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             0,
         );
         return Ok(0);
+    }
+}
+
+#[cfg(test)]
+mod documentation_tests {
+    use super::*;
+
+    #[test]
+    fn creates_only_enabled_documentation() {
+        for (arc42, adr) in [(false, false), (true, false), (false, true), (true, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let documentation = config::Documentation {
+                arc42: config::DocumentSource {
+                    enabled: arc42,
+                    path: "docs/arc42".into(),
+                },
+                adr: config::DocumentSource {
+                    enabled: adr,
+                    path: "docs/adr".into(),
+                },
+            };
+            prepare_documentation(&config::canonical(root.path()).unwrap(), &documentation)
+                .unwrap();
+            assert_eq!(root.path().join("docs/arc42").is_dir(), arc42);
+            assert_eq!(root.path().join("docs/adr").is_dir(), adr);
+        }
     }
 }
