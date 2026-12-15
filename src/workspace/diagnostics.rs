@@ -1,7 +1,7 @@
 use super::guidance;
 use super::mapping::{
     exclude_path, excluded, exclusion, exclusion_for_copy, link_valid, project_roots, read_copy,
-    remote_matches, specification_links, validate_checkout_path,
+    repository_matches, specification_links, validate_checkout_path,
 };
 use super::skills;
 use super::state::{CopyRecord, Workspace};
@@ -70,7 +70,7 @@ fn check_workspace(
     ));
     checks.push(Check::new(
         "repository.origin",
-        remote_matches(target, &repository_source(&config)?).is_ok(),
+        repository_matches(target, &config).is_ok(),
         "Target Git origin matches project.repository. Correct the origin or project.yaml if this fails.",
     ));
     let roots = match project_roots(&config, target) {

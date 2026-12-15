@@ -123,6 +123,20 @@ fn git_hooks_apply(target: &Path, previous: Option<&Path>, desired: Option<&Path
     Ok(())
 }
 
+pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
+    if let Some(local) = crate::config::local_repository(config)? {
+        if canonical(target)? != local {
+            return Err(err(
+                11,
+                "Target does not match the configured local repository",
+            ));
+        }
+        Ok(())
+    } else {
+        remote_matches(target, &repository_source(config)?)
+    }
+}
+
 pub(super) fn remote_matches(target: &Path, expected: &str) -> Result<()> {
     let output = Command::new("git")
         .arg("-C")
@@ -633,7 +647,7 @@ pub fn apply_with_progress(
     {
         return Err(err(11, format!("Setup target {} is not the Git worktree root. Pass the repository root directory to --target.", target.display())));
     }
-    remote_matches(&target, &repository_source(&config)?)?;
+    repository_matches(&target, &config)?;
     let _guard = if dry_run {
         None
     } else {

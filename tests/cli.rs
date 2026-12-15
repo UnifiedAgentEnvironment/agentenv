@@ -1563,7 +1563,10 @@ fn update_can_clone_a_local_git_url_into_new_target() {
         .unwrap()
         .replace(
             "type: github\n    source: acme/demo\n    ref: main",
-            &format!("type: local\n    source: {:?}", bare.display().to_string()),
+            &format!(
+                "type: remote\n    source: {:?}",
+                format!("file://{}", bare.display().to_string().replace(' ', "%20"))
+            ),
         );
     f.write_manifest(&updated);
     let target = f._tmp.path().join("cloned-code");
@@ -1575,6 +1578,33 @@ fn update_can_clone_a_local_git_url_into_new_target() {
     );
     assert!(target.join("README.md").exists());
     assert!(target.join("AGENTS.md").exists());
+}
+
+#[test]
+fn local_repository_uses_source_without_cloning() {
+    let f = Fixture::new(false);
+    let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    let source = fs::canonicalize(&f.repo).unwrap();
+    f.write_manifest(&original.replace(
+        "type: github\n    source: acme/demo\n    ref: main",
+        &format!(
+            "type: local\n    source: {:?}",
+            source.display().to_string()
+        ),
+    ));
+    let unused_target = f._tmp.path().join("unused-target");
+    let result = f.run(
+        &f.private,
+        &["apply", "--target", unused_target.to_str().unwrap()],
+    );
+    assert!(
+        result.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(source.join("AGENTS.md").exists());
+    assert!(!unused_target.exists());
 }
 
 fn create_skill(path: &Path, name: &str, body: &str) {
