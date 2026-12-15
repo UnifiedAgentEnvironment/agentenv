@@ -240,7 +240,9 @@ impl Tui {
                         active.push(cursor);
                     }
                 }
-                KeyCode::Enter => return Ok(Some(if multi { active } else { vec![cursor] })),
+                KeyCode::Enter | KeyCode::Right => {
+                    return Ok(Some(if multi { active } else { vec![cursor] }))
+                }
                 KeyCode::Left | KeyCode::Esc => return Ok(None),
                 _ => {}
             }
@@ -273,7 +275,7 @@ impl Tui {
             match self.key()?.code {
                 KeyCode::Up => cursor = cursor.saturating_sub(1),
                 KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter => return Ok(Some(cursor)),
+                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
                 KeyCode::Left | KeyCode::Esc => return Ok(None),
                 _ => {}
             }
@@ -366,8 +368,8 @@ impl Tui {
             match self.key()?.code {
                 KeyCode::Up => cursor = cursor.saturating_sub(1),
                 KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter => return Ok(Some(cursor)),
-                KeyCode::Esc => return Ok(None),
+                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
+                KeyCode::Left | KeyCode::Esc => return Ok(None),
                 _ => {}
             }
         }
@@ -509,7 +511,7 @@ impl Tui {
                         notice = None;
                     }
                 }
-                KeyCode::Enter => match cursor {
+                KeyCode::Enter | KeyCode::Right => match cursor {
                     0 => return Ok(Some(current)),
                     1 => {
                         current.pop();
@@ -573,7 +575,7 @@ impl Tui {
                 KeyCode::Up => cursor = cursor.saturating_sub(1),
                 KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
                 KeyCode::Char(' ') if multi => selected[cursor] = !selected[cursor],
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Right => {
                     return Ok(Some(if multi {
                         selected
                             .iter()

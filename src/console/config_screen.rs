@@ -3558,7 +3558,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
 
         if matches!(inspector, InspectorState::Input(_)) {
             match key_event.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Left => {
                     inspector = InspectorState::View;
                     notice.clear();
                 }
@@ -3573,7 +3573,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         form.selected = (form.selected + 1).min(last);
                     }
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Right => {
                     if let InspectorState::Input(form) = &mut inspector {
                         form.begin_typing();
                     }
@@ -3585,13 +3585,13 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
 
         if let InspectorState::Choice(choice) = &mut inspector {
             match key_event.code {
-                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
                 KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
                 KeyCode::Down => {
                     choice.selected =
                         (choice.selected + 1).min(choice.options.len().saturating_sub(1))
                 }
-                KeyCode::Enter | KeyCode::Char(' ') => {
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => {
                     let next_market_source = match &choice.target {
                         ChoiceTarget::MarketplaceType(index) => {
                             Some((*index, choice.options[choice.selected].clone()))
@@ -3758,7 +3758,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
 
         if let InspectorState::MultiChoice(choice) = &mut inspector {
             match key_event.code {
-                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
                 KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
                 KeyCode::Down => {
                     choice.selected =
@@ -3769,7 +3769,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         *enabled = !*enabled;
                     }
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Right => {
                     if let Some(entry) = get_mut(&mut yaml, "marketplaces")
                         .and_then(Value::as_sequence_mut)
                         .and_then(|entries| entries.get_mut(choice.marketplace))
@@ -3794,9 +3794,9 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
 
         if let InspectorState::MarketplaceToggle(toggle) = &mut inspector {
             match key_event.code {
-                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
                 KeyCode::Char(' ') => toggle.enabled = !toggle.enabled,
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Right => {
                     if let Some(entry) = get_mut(&mut yaml, "marketplaces")
                         .and_then(Value::as_sequence_mut)
                         .and_then(|entries| entries.get_mut(toggle.marketplace))
@@ -3872,7 +3872,13 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             let (rows, dirs, parent_allowed) = directory_rows(browser);
             browser.selected = browser.selected.min(rows.len().saturating_sub(1));
             match key_event.code {
-                KeyCode::Esc => {
+                KeyCode::Left if parent_allowed => {
+                    if let Some(parent) = browser.current.parent() {
+                        browser.current = parent.to_path_buf();
+                        browser.selected = 0;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Left => {
                     if let BrowserTarget::ProjectPath(index) = &browser.target {
                         let is_placeholder = get(&yaml, "project")
                             .and_then(|project| get(project, "paths"))
@@ -4054,6 +4060,24 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 .map_or(0, Vec::len);
             market_selected = market_selected.min(market_count.saturating_sub(1));
             match key_event.code {
+                KeyCode::Left => {
+                    market_focus = match market_focus {
+                        3 => 2,
+                        2 => 1,
+                        1 => 0,
+                        _ => 0,
+                    };
+                    if market_focus == 1 {
+                        market_property_cursor = 8;
+                    }
+                    if market_focus == 2 {
+                        market_property_cursor = 8;
+                    }
+                }
+                KeyCode::Right if market_focus == 2 => {
+                    market_focus = 3;
+                    market_property_cursor = 9;
+                }
                 KeyCode::Esc => {
                     market_focus = match market_focus {
                         2 | 3 => 1,
@@ -4147,21 +4171,21 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
                     profile_catalog = profile_options(&infos);
                 }
-                KeyCode::Enter if market_focus == 0 && market_count > 0 => {
+                KeyCode::Enter | KeyCode::Right if market_focus == 0 && market_count > 0 => {
                     market_focus = 1;
                     market_property_cursor = 0;
                 }
-                KeyCode::Enter
+                KeyCode::Enter | KeyCode::Right
                     if market_focus == 1 && market_count > 0 && market_property_cursor == 8 =>
                 {
                     market_focus = 2;
                 }
-                KeyCode::Enter
+                KeyCode::Enter | KeyCode::Right
                     if market_focus == 1 && market_count > 0 && market_property_cursor == 9 =>
                 {
                     market_focus = 3;
                 }
-                KeyCode::Enter if market_focus == 1 && market_count > 0 => {
+                KeyCode::Enter | KeyCode::Right if market_focus == 1 && market_count > 0 => {
                     let entry = get(&yaml, "marketplaces")
                         .and_then(Value::as_sequence)
                         .and_then(|entries| entries.get(market_selected));
@@ -4295,6 +4319,9 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             let (available_hooks, hooks_locked, hook_scope) =
                 scoped_hook_rows(&yaml, selected_profile, scope, &hook_states);
             match key_event.code {
+                KeyCode::Left => {
+                    path_focus = path_focus.saturating_sub(1);
+                }
                 KeyCode::Esc => {
                     if path_focus > 0 {
                         path_focus = path_focus.saturating_sub(1);
@@ -4374,8 +4401,8 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 KeyCode::Down if path_focus == 3 && path_field_cursor == 2 => {
                     path_skill_detail_cursor = (path_skill_detail_cursor + 1).min(3)
                 }
-                KeyCode::Enter if path_focus == 0 => path_focus = 1,
-                KeyCode::Enter if path_focus == 1 && path_field_cursor == 0 => {
+                KeyCode::Enter | KeyCode::Right if path_focus == 0 => path_focus = 1,
+                KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor == 0 => {
                     if let Some(path_index) = scope {
                         let Some(target_root) = target.as_deref().filter(|path| path.is_dir())
                         else {
@@ -4409,9 +4436,13 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         notice = "Global represents the target root and cannot be changed".into();
                     }
                 }
-                KeyCode::Enter if path_focus == 1 && path_field_cursor > 0 => path_focus = 2,
-                KeyCode::Enter if path_focus == 2 && path_field_cursor == 1 => path_focus = 3,
-                KeyCode::Enter
+                KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor > 0 => {
+                    path_focus = 2
+                }
+                KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 1 => {
+                    path_focus = 3
+                }
+                KeyCode::Enter | KeyCode::Right
                     if path_focus == 2
                         && path_field_cursor == 2
                         && !skills.get(path_skill_cursor).is_some_and(|skill| {
@@ -4420,7 +4451,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 {
                     path_focus = 3
                 }
-                KeyCode::Enter
+                KeyCode::Enter | KeyCode::Right
                     if path_focus == 2
                         && path_field_cursor == 2
                         && skills
@@ -4431,7 +4462,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         "Marketplace skills are read-only. Remove with x and add again with a."
                             .into();
                 }
-                KeyCode::Enter if path_focus == 3 && path_field_cursor == 2 => {
+                KeyCode::Enter | KeyCode::Right if path_focus == 3 && path_field_cursor == 2 => {
                     if let Some(skill) = skills
                         .get(path_skill_cursor)
                         .filter(|skill| !skill.inherited)
@@ -4654,7 +4685,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 column_focus = 1;
                 field_cursor = 0;
             }
-            KeyCode::Enter if column_focus == 1 && active_tab == 0 => {
+            KeyCode::Enter | KeyCode::Right if column_focus == 1 && active_tab == 0 => {
                 notice.clear();
                 match selected_section {
                     0 => {
