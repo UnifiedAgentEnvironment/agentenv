@@ -1178,6 +1178,18 @@ fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry>
     entries
 }
 
+/// Move within a menu, reporting whether the selection actually changed.
+fn move_selection(selected: &mut usize, down: bool, count: usize) -> bool {
+    let next = if down {
+        selected.saturating_add(1).min(count.saturating_sub(1))
+    } else {
+        selected.saturating_sub(1)
+    };
+    let changed = next != *selected;
+    *selected = next;
+    changed
+}
+
 fn shorten_source(source: &str) -> String {
     if source.chars().count() <= 25 {
         return source.into();
@@ -4006,29 +4018,40 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         _ => 0,
                     };
                 }
-                KeyCode::Up if market_focus == 0 => {
-                    market_selected = market_selected.saturating_sub(1);
-                    market_profile_cursor = 0;
-                    market_artifact_cursor = 0;
-                }
-                KeyCode::Down if market_focus == 0 && market_count > 0 => {
-                    market_selected = (market_selected + 1).min(market_count - 1);
-                    market_profile_cursor = 0;
-                    market_artifact_cursor = 0;
+                KeyCode::Up | KeyCode::Down if market_focus == 0 => {
+                    if move_selection(
+                        &mut market_selected,
+                        key_event.code == KeyCode::Down,
+                        market_count,
+                    ) {
+                        market_property_cursor = 0;
+                        market_profile_cursor = 0;
+                        market_artifact_cursor = 0;
+                    }
                 }
                 KeyCode::Up if market_focus == 1 => {
+                    let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
                         9 => 8,
                         8 => 6,
                         cursor => cursor.saturating_sub(1),
+                    };
+                    if previous != market_property_cursor {
+                        market_profile_cursor = 0;
+                        market_artifact_cursor = 0;
                     }
                 }
                 KeyCode::Down if market_focus == 1 => {
+                    let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
                         6 => 8,
                         8 => 9,
                         9 => 9,
                         cursor => (cursor + 1).min(6),
+                    };
+                    if previous != market_property_cursor {
+                        market_profile_cursor = 0;
+                        market_artifact_cursor = 0;
                     }
                 }
                 KeyCode::Up if market_focus == 2 => {
@@ -4234,15 +4257,28 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         path_focus = path_focus.saturating_sub(1);
                     }
                 }
-                KeyCode::Up if path_focus == 0 => path_selected = path_selected.saturating_sub(1),
-                KeyCode::Down if path_focus == 0 => {
-                    path_selected = (path_selected + 1).min(paths.len().saturating_sub(1))
+                KeyCode::Up | KeyCode::Down if path_focus == 0 => {
+                    if move_selection(
+                        &mut path_selected,
+                        key_event.code == KeyCode::Down,
+                        paths.len(),
+                    ) {
+                        path_field_cursor = 0;
+                        path_profile_cursor = 0;
+                        path_plugin_cursor = 0;
+                        path_hook_cursor = 0;
+                        path_skill_cursor = 0;
+                        path_skill_detail_cursor = 0;
+                    }
                 }
-                KeyCode::Up if path_focus == 1 => {
-                    path_field_cursor = path_field_cursor.saturating_sub(1)
-                }
-                KeyCode::Down if path_focus == 1 => {
-                    path_field_cursor = (path_field_cursor + 1).min(3)
+                KeyCode::Up | KeyCode::Down if path_focus == 1 => {
+                    if move_selection(&mut path_field_cursor, key_event.code == KeyCode::Down, 4) {
+                        path_profile_cursor = 0;
+                        path_plugin_cursor = 0;
+                        path_hook_cursor = 0;
+                        path_skill_cursor = 0;
+                        path_skill_detail_cursor = 0;
+                    }
                 }
                 KeyCode::Up if path_focus == 2 && path_field_cursor == 3 => {
                     path_plugin_cursor = path_plugin_cursor.saturating_sub(1)
@@ -4260,12 +4296,14 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         notice.clear();
                     }
                 }
-                KeyCode::Up if path_focus == 2 && path_field_cursor == 1 => {
-                    path_profile_cursor = path_profile_cursor.saturating_sub(1)
-                }
-                KeyCode::Down if path_focus == 2 && path_field_cursor == 1 => {
-                    path_profile_cursor =
-                        (path_profile_cursor + 1).min(profile_catalog.len().saturating_sub(1))
+                KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 1 => {
+                    if move_selection(
+                        &mut path_profile_cursor,
+                        key_event.code == KeyCode::Down,
+                        profile_catalog.len(),
+                    ) {
+                        path_hook_cursor = 0;
+                    }
                 }
                 KeyCode::Up if path_focus == 3 && path_field_cursor == 1 => {
                     path_hook_cursor = path_hook_cursor.saturating_sub(1)
@@ -4274,11 +4312,14 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     path_hook_cursor =
                         (path_hook_cursor + 1).min(available_hooks.len().saturating_sub(1))
                 }
-                KeyCode::Up if path_focus == 2 && path_field_cursor == 2 => {
-                    path_skill_cursor = path_skill_cursor.saturating_sub(1)
-                }
-                KeyCode::Down if path_focus == 2 && path_field_cursor == 2 => {
-                    path_skill_cursor = (path_skill_cursor + 1).min(skills.len().saturating_sub(1))
+                KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 2 => {
+                    if move_selection(
+                        &mut path_skill_cursor,
+                        key_event.code == KeyCode::Down,
+                        skills.len(),
+                    ) {
+                        path_skill_detail_cursor = 0;
+                    }
                 }
                 KeyCode::Up if path_focus == 3 && path_field_cursor == 2 => {
                     path_skill_detail_cursor = path_skill_detail_cursor.saturating_sub(1)
@@ -4538,11 +4579,14 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         match key_event.code {
             KeyCode::Esc if column_focus == 0 => {}
             KeyCode::Esc if column_focus == 1 => column_focus = 0,
-            KeyCode::Up if column_focus == 0 && active_tab == 0 => {
-                selected_section = selected_section.saturating_sub(1)
-            }
-            KeyCode::Down if column_focus == 0 && active_tab == 0 => {
-                selected_section = (selected_section + 1).min(PROJECT_SETTING_SECTIONS.len() - 1)
+            KeyCode::Up | KeyCode::Down if column_focus == 0 && active_tab == 0 => {
+                if move_selection(
+                    &mut selected_section,
+                    key_event.code == KeyCode::Down,
+                    PROJECT_SETTING_SECTIONS.len(),
+                ) {
+                    field_cursor = 0;
+                }
             }
             KeyCode::Up if column_focus == 1 && active_tab == 0 => {
                 field_cursor = field_cursor.saturating_sub(1)
@@ -5461,5 +5505,29 @@ mod skill_display_tests {
         assert!(skills[0].inherited);
         assert!(!skills[1].inherited);
         assert_eq!(skills[1].scope, Some(0));
+    }
+}
+
+#[cfg(test)]
+mod menu_navigation_tests {
+    use super::move_selection;
+
+    #[test]
+    fn reports_only_actual_menu_changes() {
+        let mut selected = 0;
+        assert!(!move_selection(&mut selected, false, 3));
+        assert!(move_selection(&mut selected, true, 3));
+        assert_eq!(selected, 1);
+        assert!(move_selection(&mut selected, true, 3));
+        assert!(!move_selection(&mut selected, true, 3));
+        assert!(move_selection(&mut selected, false, 3));
+        assert_eq!(selected, 1);
+    }
+
+    #[test]
+    fn empty_menu_stays_at_first_position() {
+        let mut selected = 0;
+        assert!(!move_selection(&mut selected, true, 0));
+        assert_eq!(selected, 0);
     }
 }
