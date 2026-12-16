@@ -1331,18 +1331,16 @@ pub fn config_settings_columns(area: Rect) -> [Rect; 3] {
     [columns[0], columns[2], columns[4]]
 }
 
-pub fn config_path_columns(area: Rect) -> [Rect; 3] {
+pub fn config_path_columns(area: Rect) -> [Rect; 2] {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(27),
-            Constraint::Length(2),
-            Constraint::Percentage(23),
+            Constraint::Length(50),
             Constraint::Length(2),
             Constraint::Min(1),
         ])
         .split(area);
-    [columns[0], columns[2], columns[4]]
+    [columns[0], columns[2]]
 }
 
 fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
@@ -1737,6 +1735,43 @@ pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
     (lines + 3).min(u16::MAX as usize) as u16
 }
 
+pub fn config_skill_details(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    fields: &[String],
+    selected: usize,
+    focused: bool,
+    description: Option<&str>,
+) {
+    let mut lines = fields.to_vec();
+    if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+        lines.push("Description".into());
+        lines.extend(
+            wrap_diagnostic(description, area.width.saturating_sub(7) as usize)
+                .into_iter()
+                .take(3),
+        );
+    }
+    config_list(
+        frame,
+        area,
+        title,
+        &lines,
+        if focused {
+            selected.min(fields.len().saturating_sub(1))
+        } else {
+            usize::MAX
+        },
+        focused,
+        if focused {
+            TEAL
+        } else {
+            theme::INSPECTOR_ACCENT
+        },
+    );
+}
+
 pub fn config_readonly_hooks(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -2109,6 +2144,15 @@ pub fn overlay(frame: &mut Frame<'_>, title: &str, content: &str) {
 mod grid_alignment_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn path_columns_have_fixed_widths() {
+        for width in [100, 140, 200] {
+            let [paths, details] = config_path_columns(Rect::new(0, 0, width, 20));
+            assert_eq!(paths.width, 50);
+            assert_eq!(details.width, width - 52);
+        }
+    }
 
     fn render_grid(focused: bool, selected: usize) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(90, 12)).unwrap();

@@ -61,7 +61,23 @@ pub(super) fn empty(roots: &[PathBuf]) -> Resolved {
 #[derive(Deserialize)]
 struct Frontmatter {
     name: String,
+    #[serde(default)]
     description: String,
+}
+
+pub(crate) fn skill_metadata(bytes: &[u8]) -> Option<(String, String)> {
+    let metadata = frontmatter(bytes)?;
+    Some((metadata.name, metadata.description))
+}
+
+pub(crate) fn description_in_source(root: &Path, name: &str) -> Option<String> {
+    let mut candidates = Vec::new();
+    find_candidates(root, name, &mut candidates).ok()?;
+    if candidates.len() != 1 {
+        return None;
+    }
+    let (_, metadata) = candidates.pop()?;
+    (!metadata.description.trim().is_empty()).then_some(metadata.description)
 }
 
 struct Source {

@@ -8,6 +8,12 @@
 
 ## Requirements
 
+### Requirement: Path settings and skill details
+
+Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its Path Settings inline. Only one path SHALL be expanded at a time. Left or Esc from Path Settings SHALL collapse it and return focus to the path list.
+
+Path Settings SHALL show the relative path and display the resolved target directory below a blank line, wrapping long paths. Profile details and hooks SHALL be separated by a blank row. Skill details SHALL use a content-sized lower panel with aligned fields and an optional description below them. Three rows SHALL be reserved for the wrapped description even when it is absent.
+
 ### Requirement: Edit project settings
 
 Project Settings SHALL expose Information (ID, name, version), Agents, Environment variables, Specification, and Repository. Information values SHALL be edited through the detail pane. Agents and Boolean settings SHALL toggle with Space. Environment variables SHALL be addable and removable; selecting an entry SHALL allow its key and value to be edited. Specification SHALL expose Arc42 and ADR enablement and paths, plus Spec-Driven enablement and framework. Path-valued settings SHALL use the directory browser, which SHALL allow directory creation. Repository type SHALL offer GitHub, remote Git, and local sources. Repository Source SHALL use text input for GitHub/remote and a directory browser for local; Target Directory SHALL use the directory browser and allow directory creation. Optional empty values such as `ref` SHALL be omitted from saved YAML, not emitted as null.

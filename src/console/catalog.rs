@@ -17,6 +17,7 @@ pub struct MarketplaceInfo {
     pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
     pub skills: Vec<String>,
+    pub skill_descriptions: BTreeMap<String, String>,
     pub status: String,
     pub output: Vec<String>,
 }
@@ -308,7 +309,7 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
             }
         }
     }
-    fn scan_skills(path: &Path, names: &mut Vec<String>, depth: usize) {
+    fn scan_skills(path: &Path, info: &mut MarketplaceInfo, depth: usize) {
         if depth > 6 {
             return;
         }
@@ -321,23 +322,22 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                 continue;
             }
             if path.is_dir() {
-                scan_skills(&path, names, depth + 1);
+                scan_skills(&path, info, depth + 1);
             } else if path.file_name().is_some_and(|s| s == "SKILL.md") {
-                if let Ok(text) = fs::read_to_string(path) {
-                    if let Some(name) = text
-                        .lines()
-                        .find_map(|line| line.trim().strip_prefix("name:"))
-                    {
-                        let name = name.trim().trim_matches('"').trim_matches('\'');
-                        if !name.is_empty() && !names.iter().any(|known| known == name) {
-                            names.push(name.into());
+                if let Ok(bytes) = fs::read(path) {
+                    if let Some((name, description)) = crate::workspace::skill_metadata(&bytes) {
+                        if !name.is_empty() && !info.skills.contains(&name) {
+                            info.skills.push(name.clone());
+                            if !description.trim().is_empty() {
+                                info.skill_descriptions.insert(name, description);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    scan_skills(root, &mut info.skills, 0);
+    scan_skills(root, &mut info, 0);
     info.plugins.sort();
     info.profiles.sort();
     info.skills.sort();

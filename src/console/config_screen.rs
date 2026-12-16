@@ -592,6 +592,7 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
     }
     if !agentenv {
         info.skills.clear();
+        info.skill_descriptions.clear();
     }
 }
 
@@ -1143,6 +1144,41 @@ fn project_path_rows(yaml: &Value) -> Vec<String> {
     rows
 }
 
+fn path_navigation_rows(
+    yaml: &Value,
+    selected_path: usize,
+    field: usize,
+    expanded: bool,
+) -> (Vec<String>, usize) {
+    let paths = project_path_rows(yaml);
+    let mut rows = Vec::new();
+    let mut selected_row = 0;
+    for (index, path) in paths.iter().enumerate() {
+        if index == selected_path {
+            if expanded {
+                rows.push(format!("▾ {path}"));
+                rows.push("  Path Settings".into());
+                for (id, label) in scope_fields(index == 0) {
+                    if *id == field {
+                        selected_row = rows.len();
+                    }
+                    rows.push(format!("    {label}"));
+                }
+            } else {
+                selected_row = rows.len();
+                rows.push(path.clone());
+            }
+        } else {
+            rows.push(if expanded {
+                format!("  {path}")
+            } else {
+                path.clone()
+            });
+        }
+    }
+    (rows, selected_row)
+}
+
 fn current_scope_name(yaml: &Value, scope: Option<usize>) -> String {
     scope
         .and_then(|index| {
@@ -1296,10 +1332,63 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
             let value = get(skill, field)
                 .filter(|value| !value.is_null())
                 .map(string)
-                .unwrap_or_else(|| "—".into());
-            format!("{field:<10} {value}")
+                .unwrap_or_else(|| "-".into());
+            let label = match *field {
+                "type" => "Type",
+                "source" => "Source",
+                "ref" => "Ref",
+                _ => "Name",
+            };
+            format!("{label:<7} {value}")
         })
         .collect()
+}
+
+type SkillDescriptionCache =
+    BTreeMap<(String, String, Option<String>, String), BTreeMap<String, String>>;
+
+fn selected_skill_description(
+    yaml: &Value,
+    skill: &PathSkillEntry,
+    root: &Path,
+    infos: &[MarketplaceInfo],
+    cache: &mut SkillDescriptionCache,
+) -> Option<String> {
+    let entry = skill_list_mut_ref(yaml, skill.scope)?.get(skill.index)?;
+    let kind = get(entry, "type")?.as_str()?;
+    let source = get(entry, "source")?.as_str()?;
+    if kind == "marketplace" {
+        return infos
+            .iter()
+            .find(|info| info.id.as_deref() == Some(source))?
+            .skill_descriptions
+            .get(&skill.name)
+            .cloned();
+    }
+    let reference = get(entry, "ref").and_then(Value::as_str).map(str::to_owned);
+    let key = (
+        kind.to_owned(),
+        source.to_owned(),
+        reference.clone(),
+        if kind == "local" {
+            skill.name.clone()
+        } else {
+            String::new()
+        },
+    );
+    cache
+        .entry(key)
+        .or_insert_with(|| {
+            if kind == "local" {
+                crate::workspace::description_in_source(&root.join(source), &skill.name)
+                    .map(|description| BTreeMap::from([(skill.name.clone(), description)]))
+                    .unwrap_or_default()
+            } else {
+                catalog::fetch(root, kind, source, reference.as_deref(), None).skill_descriptions
+            }
+        })
+        .get(&skill.name)
+        .cloned()
 }
 
 fn skill_list_mut_ref(yaml: &Value, path_index: Option<usize>) -> Option<&Vec<Value>> {
@@ -1388,19 +1477,21 @@ fn render_project_paths(
     hook_cursor: usize,
     skill_cursor: usize,
     skill_detail_cursor: usize,
+    skill_description: Option<&str>,
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
     inspector: &InspectorState,
 ) {
-    let [left, middle, right] = tui::config_path_columns(area);
-    let path_rows = project_path_rows(yaml);
+    let [left, right] = tui::config_path_columns(area);
+    let (path_rows, selected_row) =
+        path_navigation_rows(yaml, selected_path, field_cursor, focus > 0);
     tui::config_list(
         frame,
         left,
         "PROJECT PATHS",
         &path_rows,
-        selected_path.min(path_rows.len().saturating_sub(1)),
-        focus == 0 && matches!(inspector, InspectorState::View),
-        if focus == 0 {
+        selected_row.min(path_rows.len().saturating_sub(1)),
+        focus <= 1 && matches!(inspector, InspectorState::View),
+        if focus <= 1 {
             tui::TEAL
         } else {
             crate::ui::theme::INSPECTOR_ACCENT
@@ -1409,28 +1500,6 @@ fn render_project_paths(
 
     let path_scope = selected_path.checked_sub(1);
     let selected_path_name = current_scope_name(yaml, path_scope);
-    let fields = scope_fields(path_scope.is_none());
-    let middle_rows: Vec<_> = fields
-        .iter()
-        .map(|(_, label)| (*label).to_owned())
-        .collect();
-    let field_position = fields
-        .iter()
-        .position(|(id, _)| *id == field_cursor)
-        .unwrap_or(0);
-    tui::config_list(
-        frame,
-        middle,
-        "SCOPE SETTINGS",
-        &middle_rows,
-        field_position,
-        focus == 1 && matches!(inspector, InspectorState::View),
-        if focus == 1 {
-            tui::TEAL
-        } else {
-            crate::ui::theme::INSPECTOR_ACCENT
-        },
-    );
 
     if let InspectorState::Browser(browser) = inspector {
         if matches!(browser.target, BrowserTarget::ProjectPath(_)) {
@@ -1465,26 +1534,37 @@ fn render_project_paths(
             || "Not selected".to_owned(),
             |path| path.display().to_string(),
         );
-        tui::config_key_value_table(
+        tui::config_text(
             frame,
             right,
-            "RELATIVE PATH",
+            "PATH SETTINGS",
             &[
-                ("Relative path".into(), relative),
-                ("Target directory".into(), target),
+                format!("Relative Path  {relative}"),
+                String::new(),
+                "Target Directory".into(),
+                target,
             ],
             crate::ui::theme::INSPECTOR_ACCENT,
         );
         return;
     }
 
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(if field_cursor == 2 { 70 } else { 54 }),
+    let vertical_constraints = if field_cursor == 2 {
+        [
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(12),
+        ]
+    } else {
+        [
+            Constraint::Percentage(54),
             Constraint::Length(1),
             Constraint::Min(1),
-        ])
+        ]
+    };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(vertical_constraints)
         .split(right);
     if field_cursor == 3 {
         let selected = plugins.get(plugin_cursor);
@@ -1597,7 +1677,11 @@ fn render_project_paths(
             .min(sections[1].height.saturating_sub(5));
         let lower = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(detail_height), Constraint::Min(1)])
+            .constraints([
+                Constraint::Length(detail_height),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
             .split(sections[1]);
         tui::config_detail_table(frame, lower[0], "PROFILE DETAILS", &details);
         let (hook_rows, _locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
@@ -1606,7 +1690,7 @@ fn render_project_paths(
             .unwrap_or_else(|| "PROFILE HOOKS".into());
         tui::config_activation_table(
             frame,
-            lower[1],
+            lower[2],
             &hook_title,
             ["ACTIVATION", "EVENT", "HOOK"],
             &hook_rows,
@@ -1746,11 +1830,11 @@ fn render_project_paths(
                     .get(index)
                     .and_then(|row| row.split_once("  "))
                     .map(|(_, value)| value.trim())
-                    .unwrap_or("—");
-                format!("{}  {}", label, value)
+                    .unwrap_or("-");
+                format!("{label:<7} {value}")
             })
             .collect::<Vec<_>>();
-        tui::config_list(
+        tui::config_skill_details(
             frame,
             rows[2],
             selected_skill.map_or("SKILL DETAILS", |skill| {
@@ -1765,11 +1849,7 @@ fn render_project_paths(
             &detail_lines,
             skill_detail_cursor.min(3),
             focus == 3 && selected_skill.is_some_and(|skill| !skill.inherited),
-            if focus == 3 && selected_skill.is_some_and(|skill| !skill.inherited) {
-                tui::TEAL
-            } else {
-                crate::ui::theme::INSPECTOR_ACCENT
-            },
+            skill_description,
         );
     }
 }
@@ -3126,10 +3206,14 @@ pub fn run(
     let mut path_hook_cursor = 0usize;
     let mut path_skill_cursor = 0usize;
     let mut path_skill_detail_cursor = 0usize;
+    let mut skill_description_cache = BTreeMap::new();
     loop {
         let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
         field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
         path_selected = path_selected.min(project_path_rows(&yaml).len().saturating_sub(1));
+        if path_focus == 0 {
+            path_field_cursor = 0;
+        }
         if !scope_fields(path_selected == 0)
             .iter()
             .any(|(id, _)| *id == path_field_cursor)
@@ -3216,6 +3300,21 @@ pub fn run(
         }
         legend.push("F10 Exit (Ctrl+C)");
         let keys = legend.join("  ·  ");
+        let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
+            path_skill_entries(&yaml, path_selected.checked_sub(1))
+                .get(path_skill_cursor)
+                .and_then(|skill| {
+                    selected_skill_description(
+                        &yaml,
+                        skill,
+                        root,
+                        &infos,
+                        &mut skill_description_cache,
+                    )
+                })
+        } else {
+            None
+        };
         tui.draw(|frame| {
             let body = tui::config_shell(frame, "config", &keys, &workspace, &config_id, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
@@ -3250,6 +3349,7 @@ pub fn run(
                     path_hook_cursor,
                     path_skill_cursor,
                     path_skill_detail_cursor,
+                    skill_description.as_deref(),
                     &hook_states,
                     &inspector,
                 );
@@ -5569,6 +5669,28 @@ mod skill_display_tests {
     use super::*;
 
     #[test]
+    fn local_skill_details_use_frontmatter_description() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("skills/review");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("SKILL.md"),
+            "---\nname: review\ndescription: >\n  Review changes\n  carefully.\n---\n",
+        )
+        .unwrap();
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  skills:\n    - type: local\n      source: skills\n      name: review\n",
+        )
+        .unwrap();
+        let skill = &path_skill_entries(&yaml, None)[0];
+        let description =
+            selected_skill_description(&yaml, skill, root.path(), &[], &mut BTreeMap::new());
+        assert_eq!(description.as_deref(), Some("Review changes carefully.\n"));
+        let rows = skill_detail_rows(&yaml, skill);
+        assert!(rows[2].ends_with('-'));
+    }
+
+    #[test]
     fn shortens_source_by_characters() {
         assert_eq!(shorten_source("short"), "short");
         let source = "ä".repeat(26);
@@ -5617,6 +5739,31 @@ mod menu_navigation_tests {
 #[cfg(test)]
 mod scope_menu_tests {
     use super::{move_scope_selection, scope_fields};
+
+    #[test]
+    fn only_selected_path_expands_and_collapses_on_return() {
+        let yaml =
+            serde_yaml::from_str("project:\n  paths:\n    - path: frontend\n    - path: backend\n")
+                .unwrap();
+        let (rows, selected) = super::path_navigation_rows(&yaml, 1, 1, true);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("Path Settings"))
+                .count(),
+            1
+        );
+        assert!(rows[selected].contains("Profiles"));
+        assert!(rows.iter().any(|row| row.contains("▾ frontend/")));
+
+        let (rows, selected) = super::path_navigation_rows(&yaml, 1, 0, false);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[selected], "frontend/");
+
+        let (rows, selected) = super::path_navigation_rows(&yaml, 2, 0, true);
+        assert!(rows[selected].contains("Relative Path"));
+        assert!(rows.iter().any(|row| row.contains("▾ backend/")));
+        assert!(!rows.iter().any(|row| row.contains("▾ frontend/")));
+    }
 
     #[test]
     fn plugins_are_global_and_follow_relative_path() {
