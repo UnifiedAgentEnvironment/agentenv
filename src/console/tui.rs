@@ -1317,20 +1317,6 @@ pub fn config_columns(area: Rect) -> [Rect; 2] {
     [panes[0], panes[2]]
 }
 
-pub fn config_settings_columns(area: Rect) -> [Rect; 3] {
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(23),
-            Constraint::Length(2),
-            Constraint::Percentage(23),
-            Constraint::Length(2),
-            Constraint::Min(1),
-        ])
-        .split(area);
-    [columns[0], columns[2], columns[4]]
-}
-
 pub fn config_navigation_columns(area: Rect) -> [Rect; 2] {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
@@ -2144,6 +2130,14 @@ pub fn overlay(frame: &mut Frame<'_>, title: &str, content: &str) {
 mod grid_alignment_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn project_settings_navigation_has_fixed_width() {
+        for width in [100, 140, 200] {
+            let [navigation, _] = config_navigation_columns(Rect::new(0, 0, width, 20));
+            assert_eq!(navigation.width, 50);
+        }
+    }
 
     #[test]
     fn path_columns_have_fixed_widths() {

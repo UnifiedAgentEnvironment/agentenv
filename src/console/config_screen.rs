@@ -2908,13 +2908,69 @@ fn setting_value_preview(
             };
             (
                 title.into(),
-                vec![if value.is_empty() {
-                    "Not set".into()
-                } else {
-                    value
-                }],
+                vec![if value.is_empty() { "-".into() } else { value }],
             )
         }
+    }
+}
+
+fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path>) -> Vec<String> {
+    let rows = setting_section_rows(yaml, section, target);
+    match section {
+        0 | 4 => rows
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let (_, values) = setting_value_preview(yaml, section, index, target);
+                let label = if section == 4 && label.starts_with("Target Directory") {
+                    "Target Directory"
+                } else {
+                    label.as_str()
+                };
+                format!("{label:<20} {}", values.first().map_or("-", String::as_str))
+            })
+            .collect(),
+        1 => rows,
+        2 => {
+            let entries = get(yaml, "project")
+                .and_then(|project| get(project, "environmentVariables"))
+                .and_then(Value::as_sequence);
+            rows.iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    if let Some(entry) = entries.and_then(|entries| entries.get(index)) {
+                        let value = get(entry, "value").map(string).unwrap_or_default();
+                        format!("{label:<20} {value}")
+                    } else {
+                        label.clone()
+                    }
+                })
+                .collect()
+        }
+        3 => {
+            let project = get(yaml, "project");
+            rows.iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let value = match index {
+                        0 | 1 => project
+                            .and_then(|project| get(project, "documentation"))
+                            .and_then(|docs| get(docs, if index == 0 { "arc42" } else { "adr" }))
+                            .and_then(|doc| get(doc, "path"))
+                            .map(string)
+                            .unwrap_or_default(),
+                        _ => project
+                            .and_then(|project| get(project, "specification"))
+                            .and_then(|spec| get(spec, "type"))
+                            .map(string)
+                            .unwrap_or_default(),
+                    };
+                    let label = label.split(" · ").next().unwrap_or(label);
+                    format!("{label:<26} {value}")
+                })
+                .collect()
+        }
+        _ => rows,
     }
 }
 
@@ -3352,8 +3408,7 @@ pub fn run(
                 return;
             }
 
-            let [sections_area, fields_area, inspector_area] =
-                tui::config_settings_columns(content);
+            let [sections_area, inspector_area] = tui::config_navigation_columns(content);
             tui::config_list(
                 frame,
                 sections_area,
@@ -3367,34 +3422,26 @@ pub fn run(
                     crate::ui::theme::INSPECTOR_ACCENT
                 },
             );
-            tui::config_list(
-                frame,
-                fields_area,
-                PROJECT_SETTING_SECTIONS[selected_section],
-                &field_rows,
-                field_cursor,
-                column_focus == 1 && matches!(inspector, InspectorState::View),
-                if column_focus == 1 && matches!(inspector, InspectorState::View) {
-                    tui::TEAL
-                } else {
-                    crate::ui::theme::INSPECTOR_ACCENT
-                },
-            );
-
             match &inspector {
                 InspectorState::View => {
-                    let (title, lines) = setting_value_preview(
-                        &yaml,
-                        selected_section,
-                        field_cursor,
-                        target.as_deref(),
-                    );
-                    tui::config_text(
+                    let lines =
+                        project_settings_form_rows(&yaml, selected_section, target.as_deref());
+                    tui::config_list(
                         frame,
                         inspector_area,
-                        &title,
+                        PROJECT_SETTING_SECTIONS[selected_section],
                         &lines,
-                        crate::ui::theme::INSPECTOR_ACCENT,
+                        if column_focus == 1 {
+                            field_cursor
+                        } else {
+                            usize::MAX
+                        },
+                        column_focus == 1,
+                        if column_focus == 1 {
+                            tui::TEAL
+                        } else {
+                            crate::ui::theme::INSPECTOR_ACCENT
+                        },
                     );
                 }
                 InspectorState::Input(form) => {
@@ -3422,10 +3469,8 @@ pub fn run(
                                 form.values[index].clone()
                             };
                             format!(
-                                "{}{}  {}",
+                                "{}{label:<12} {value}",
                                 if form.selected == index { "▸ " } else { "  " },
-                                label,
-                                value
                             )
                         })
                         .collect::<Vec<_>>();
@@ -5762,6 +5807,30 @@ mod scope_menu_tests {
         selected = 0;
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
+    }
+}
+
+#[cfg(test)]
+mod project_settings_form_tests {
+    use super::*;
+
+    #[test]
+    fn forms_show_values_next_to_settings() {
+        let yaml: Value = serde_yaml::from_str(
+            "id: demo\nproject:\n  repository: {type: github, source: org/repo}\n  environmentVariables: [{key: MODE, value: dev}]\n  documentation:\n    arc42: {enabled: true, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n  specification: {enabled: true, type: openspec}\n",
+        )
+        .unwrap();
+        let repository = project_settings_form_rows(&yaml, 4, Some(Path::new("/repo")));
+        assert!(repository[1].contains("org/repo"));
+        assert!(repository[2].ends_with('-'));
+        assert!(repository[3].contains("/repo"));
+        let environment = project_settings_form_rows(&yaml, 2, None);
+        assert!(environment[0].contains("MODE"));
+        assert!(environment[0].contains("dev"));
+        let specification = project_settings_form_rows(&yaml, 3, None);
+        assert!(specification[0].contains("docs/arc42"));
+        assert!(specification[1].contains("docs/adr"));
+        assert!(specification[2].contains("openspec"));
     }
 }
 
