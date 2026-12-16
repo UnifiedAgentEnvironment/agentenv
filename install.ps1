@@ -14,11 +14,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $operation = if ($env:AGENTENV_INSTALL_OPERATION -eq 'UPGRADE') { 'UPGRADE' } else { 'INSTALL' }
 $reportQuiet = $env:AGENTENV_INSTALL_QUIET -eq '1'
-$green = ''; $violet = ''; $bold = ''; $reset = ''
+$green = ''; $cyan = ''; $muted = ''; $bold = ''; $reset = ''
 if ($null -eq $env:NO_COLOR -and ((-not [Console]::IsOutputRedirected) -or ($env:CLICOLOR_FORCE -and $env:CLICOLOR_FORCE -ne '0')) -and $env:TERM -ne 'dumb') {
     $escape = [char]27
     $green = "${escape}[1;38;2;163;230;53m"
-    $violet = "${escape}[1;38;2;139;92;246m"
+    $cyan = "${escape}[1;38;2;45;168;179m"
+    $muted = "${escape}[2m"
     $bold = "${escape}[1m"
     $reset = "${escape}[0m"
 }
@@ -28,13 +29,22 @@ function Write-ReportLine([string] $Line) {
 function Write-ReportStep([string] $Step) {
     Write-ReportLine "  ${green}✓${reset}  $Step"
 }
+function Get-ReportWidth {
+    try { if (-not [Console]::IsOutputRedirected -and [Console]::WindowWidth -gt 0) { return [Console]::WindowWidth } } catch {}
+    $columns = 0
+    if ([int]::TryParse($env:COLUMNS, [ref]$columns) -and $columns -gt 0) { return $columns }
+    return 80
+}
+function Get-ReportRule { return ('─' * (Get-ReportWidth)) }
 trap {
     [Console]::Error.WriteLine("  ✗  $operation failed`n`n  Reason      $($_.Exception.Message)")
     exit 1
 }
-Write-ReportLine "  ${green}>_${reset} │  ${bold}agentenv${reset}                                        ${violet}╭───────────╮${reset}"
-Write-ReportLine ("  " + (' ' * 54) + "${violet}│  {0,-7}  │${reset}" -f $operation)
-Write-ReportLine "  ${green}──────────────────────────────────────────────────────${reset}${violet}╰───────────╯${reset}"
+$versionLabel = if ($env:AGENTENV_PREVIOUS_VERSION) { $env:AGENTENV_PREVIOUS_VERSION } else { $Tag }
+$left = ">_ │  agentenv  ·  version: $versionLabel"
+$gap = [Math]::Max(0, (Get-ReportWidth) - $left.Length - $operation.Length)
+Write-ReportLine "${green}>_${reset} │  ${bold}agentenv${reset}${muted}  ·  version: $versionLabel${reset}$(' ' * $gap)${cyan}$operation${reset}"
+Write-ReportLine "${green}$(Get-ReportRule)${reset}"
 Write-ReportLine ''
 if ($Tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
     throw "Invalid release tag: $Tag"
@@ -243,7 +253,7 @@ Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
         $commit = $Matches[2]
     }
     Write-ReportLine ''
-    Write-ReportLine "  ${green}───────────────────────────────────────────────────────────────────${reset}"
+    Write-ReportLine "${green}$(Get-ReportRule)${reset}"
     Write-ReportLine ''
     if ($operation -eq 'UPGRADE') {
         Write-ReportLine '  Upgrade complete'

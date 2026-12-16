@@ -37,13 +37,13 @@ pub fn paint(value: &str, tone: Tone, stderr: bool) -> String {
     }
     let code = match tone {
         Tone::Heading => "1;36",
-        Tone::Info => "36",
+        Tone::Info => "38;2;45;168;179",
         Tone::Success => "1;32",
         Tone::Warning => "1;33",
         Tone::Error => "1;31",
         Tone::Muted => "2",
         Tone::Brand => "1;38;2;163;230;53",
-        Tone::Badge => "1;38;2;139;92;246",
+        Tone::Badge => "1;38;2;45;168;179",
         Tone::Strong => "1;37",
     };
     format!("\x1b[{code}m{value}\x1b[0m")

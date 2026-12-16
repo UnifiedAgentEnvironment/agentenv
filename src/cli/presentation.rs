@@ -2,30 +2,42 @@ use super::Args;
 use agentenv::console::format::{self, Tone};
 use agentenv::AppError;
 use serde_json::{json, Value};
+use std::io::{self, IsTerminal};
+
+fn report_width(stderr: bool) -> usize {
+    let terminal = if stderr {
+        io::stderr().is_terminal()
+    } else {
+        io::stdout().is_terminal()
+    };
+    terminal
+        .then(crossterm::terminal::size)
+        .and_then(Result::ok)
+        .map(|(width, _)| width as usize)
+        .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
+        .filter(|width| *width > 0)
+        .unwrap_or(80)
+}
+
+fn report_rule(stderr: bool) -> String {
+    format::paint(&"─".repeat(report_width(stderr)), Tone::Brand, stderr)
+}
 
 fn banner_text(operation: &str, stderr: bool) -> String {
     let paint = |text: &str, tone| format::paint(text, tone, stderr);
-    let badge = format!("{operation:^11}");
-    let mut output = String::new();
-    output.push_str(&format!(
-        "  {} {}  {}{:>40}{}\n",
+    let version = concat!("  ·  version: ", env!("CARGO_PKG_VERSION"));
+    let left_width = ">_ │  agentenv".chars().count() + version.chars().count();
+    let gap = report_width(stderr).saturating_sub(left_width + operation.chars().count());
+    format!(
+        "{} {}  {}{}{}{}\n{}\n\n",
         paint(">_", Tone::Brand),
         paint("│", Tone::Muted),
         paint("agentenv", Tone::Strong),
-        "",
-        paint("╭───────────╮", Tone::Badge),
-    ));
-    output.push_str(&format!(
-        "  {:54}{}\n",
-        "",
-        paint(&format!("│{badge}│"), Tone::Badge)
-    ));
-    output.push_str(&format!(
-        "  {}{}\n\n",
-        paint(&"─".repeat(54), Tone::Brand),
-        paint("╰───────────╯", Tone::Badge),
-    ));
-    output
+        paint(version, Tone::Muted),
+        " ".repeat(gap),
+        paint(operation, Tone::Info),
+        report_rule(stderr),
+    )
 }
 
 pub(super) fn banner(operation: &str) {
@@ -74,7 +86,7 @@ pub(super) fn render_report(
             output.push_str(&format!("     {detail}\n"));
         }
     }
-    output.push_str(&format!("\n  {}\n\n", paint(&"─".repeat(67), Tone::Brand)));
+    output.push_str(&format!("\n{}\n\n", report_rule(stderr)));
     let title_tone = if steps.iter().any(|(_, ok)| !ok) {
         Tone::Error
     } else {

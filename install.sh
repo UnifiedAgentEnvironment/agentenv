@@ -16,21 +16,36 @@ EOF
 operation=${AGENTENV_INSTALL_OPERATION:-INSTALL}
 [ "$operation" = UPGRADE ] || operation=INSTALL
 header_printed=no
-green= violet= bold= reset=
+green= cyan= muted= bold= reset=
 if [ -z "${NO_COLOR+x}" ] && { [ -t 1 ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; } && [ "${TERM:-}" != dumb ]; then
     green=$(printf '\033[1;38;2;163;230;53m')
-    violet=$(printf '\033[1;38;2;139;92;246m')
+    cyan=$(printf '\033[1;38;2;45;168;179m')
+    muted=$(printf '\033[2m')
     bold=$(printf '\033[1m')
     reset=$(printf '\033[0m')
 fi
+
+report_width() {
+    columns=$(tput cols 2>/dev/null || true)
+    case $columns in ''|*[!0-9]*|0) columns=${COLUMNS:-80} ;; esac
+    case $columns in ''|*[!0-9]*|0) columns=80 ;; esac
+    printf '%s' "$columns"
+}
+
+report_rule() {
+    awk -v width="$(report_width)" 'BEGIN { for (i = 0; i < width; i++) printf "─" }'
+}
 
 report_header() {
     [ "${AGENTENV_INSTALL_QUIET:-0}" = 1 ] && return
     [ "$header_printed" = no ] || return
     header_printed=yes
-    printf '  %s>_%s │  %sagentenv%s                                        %s╭───────────╮%s\n' "$green" "$reset" "$bold" "$reset" "$violet" "$reset"
-    printf '  %54s%s│  %-7s  │%s\n' '' "$violet" "$operation" "$reset"
-    printf '  %s%s%s%s╰───────────╯%s\n\n' "$green" '──────────────────────────────────────────────────────' "$reset" "$violet" "$reset"
+    version_label=${AGENTENV_PREVIOUS_VERSION:-${tag:-latest}}
+    left=">_ │  agentenv  ·  version: $version_label"
+    gap=$(($(report_width) - ${#left} - ${#operation}))
+    [ "$gap" -ge 0 ] || gap=0
+    printf '%s>_%s │  %sagentenv%s%s  ·  version: %s%s%*s%s%s%s\n' "$green" "$reset" "$bold" "$reset" "$muted" "$version_label" "$reset" "$gap" '' "$cyan" "$operation" "$reset"
+    printf '%s%s%s\n\n' "$green" "$(report_rule)" "$reset"
 }
 
 report_step() {
@@ -306,7 +321,7 @@ if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
         *' - hash: '*) release_version=${version%% - hash: *}; commit=${version#* - hash: } ;;
         *) release_version=$version; commit=unavailable ;;
     esac
-    printf '\n  %s%s%s\n\n' "$green" '───────────────────────────────────────────────────────────────────' "$reset"
+    printf '\n%s%s%s\n\n' "$green" "$(report_rule)" "$reset"
     if [ "$operation" = UPGRADE ]; then
         printf '  Upgrade complete\n\n  Previous    %s\n' "${AGENTENV_PREVIOUS_VERSION:-unknown}"
     else
