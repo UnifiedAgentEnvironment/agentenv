@@ -174,6 +174,13 @@ mod unix {
     }
 }
 
+#[test]
+fn powershell_installer_has_utf8_bom_for_windows_powershell() {
+    let bytes = include_bytes!("../install.ps1");
+    assert!(bytes.starts_with(&[0xef, 0xbb, 0xbf]));
+    assert!(std::str::from_utf8(bytes).is_ok());
+}
+
 #[cfg(windows)]
 #[test]
 fn powershell_installer_parses_on_windows() {
