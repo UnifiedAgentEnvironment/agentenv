@@ -11,8 +11,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Paragraph, Row,
-    Table, TableState, Wrap,
+    Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
+    Row, Table, TableState, Wrap,
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
@@ -50,7 +50,7 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
-pub const BG: Color = theme::CANVAS;
+pub const BG: Color = Color::Black;
 pub const PANEL: Color = theme::PANEL;
 pub const DETAIL_PANEL: Color = theme::PANEL;
 pub const LINE: Color = theme::BORDER;
@@ -58,7 +58,7 @@ pub const TEXT: Color = theme::TEXT;
 pub const DIM: Color = theme::MUTED;
 pub const TEAL: Color = theme::FOCUSED_BORDER;
 pub const LIME: Color = theme::LIME;
-pub const PURPLE: Color = theme::FOCUSED_BORDER;
+pub const ACCENT: Color = theme::FOCUSED_BORDER;
 pub const RED: Color = theme::ERROR;
 pub const HEADER: Color = theme::PANEL;
 pub const FOOTER: Color = theme::PANEL;
@@ -163,10 +163,10 @@ impl Tui {
                         .constraints([Constraint::Percentage(45), Constraint::Min(6)])
                         .split(right);
                     list_focus(frame, areas[0], "FIELDS", labels, selected, TEAL, false);
-                    list_focus(frame, areas[1], "VALUE", &[row], 0, PURPLE, true);
+                    list_focus(frame, areas[1], "VALUE", &[row], 0, ACCENT, true);
                 } else {
                     list_focus(frame, left, "FIELDS", labels, selected, TEAL, false);
-                    list_focus(frame, right, "VALUE", &[row], 0, PURPLE, true);
+                    list_focus(frame, right, "VALUE", &[row], 0, ACCENT, true);
                 }
             })?;
             let key = self.key()?;
@@ -258,10 +258,10 @@ impl Tui {
                         .constraints([Constraint::Percentage(40), Constraint::Min(6)])
                         .split(right);
                     list_focus(frame, areas[0], "FIELDS", labels, selected, TEAL, false);
-                    list_focus(frame, areas[1], "OPTIONS", &rows, cursor, PURPLE, true);
+                    list_focus(frame, areas[1], "OPTIONS", &rows, cursor, ACCENT, true);
                 } else {
                     list_focus(frame, left, "FIELDS", labels, selected, TEAL, false);
-                    list_focus(frame, right, "OPTIONS", &rows, cursor, PURPLE, true);
+                    list_focus(frame, right, "OPTIONS", &rows, cursor, ACCENT, true);
                 }
             })?;
             match self.key()?.code {
@@ -304,7 +304,7 @@ impl Tui {
                 );
                 let [left, right] = columns(body);
                 details(frame, left, "SUMMARY", &[question.to_owned()]);
-                list(frame, right, "CHOOSE AN ACTION", &options, cursor, PURPLE);
+                list(frame, right, "CHOOSE AN ACTION", &options, cursor, ACCENT);
             })?;
             match self.key()?.code {
                 KeyCode::Up => cursor = cursor.saturating_sub(1),
@@ -442,10 +442,11 @@ impl Tui {
                     height,
                 );
                 let block = Block::default()
-                    .title(" SAVE CONFIGURATION ")
+                    .title(" EXIT ")
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(TEAL))
+                    .padding(Padding::new(1, 1, 1, 1))
                     .style(Style::default().fg(TEXT).bg(PANEL));
                 let inner = block.inner(dialog);
                 frame.render_widget(block, dialog);
@@ -458,7 +459,7 @@ impl Tui {
                     ])
                     .split(inner);
                 frame.render_widget(
-                    Paragraph::new("Exit configuration?")
+                    Paragraph::new("Exit options")
                         .wrap(Wrap { trim: true })
                         .style(Style::default().fg(TEXT).bg(PANEL)),
                     content_rows[0],
@@ -989,13 +990,50 @@ fn render_config_progress(
             }),
         progress_area,
     );
-    let activity_area = config_progress_panel(frame, right_rows[2], "ACTIVITY", theme::VIOLET);
+    let activity_area =
+        config_progress_panel(frame, right_rows[2], "ACTIVITY", theme::FOCUSED_BORDER);
     frame.render_widget(
         Paragraph::new(activity.join("\n"))
             .style(Style::default().fg(TEXT))
             .wrap(Wrap { trim: false }),
         activity_area,
     );
+}
+
+fn rule_text(character: char, width: u16) -> String {
+    let symbol = character.to_string();
+    let symbol_width = Span::raw(symbol.as_str()).width().max(1);
+    let width = width as usize;
+    format!(
+        "{}{}",
+        symbol.repeat(width / symbol_width),
+        " ".repeat(width % symbol_width)
+    )
+}
+
+fn chrome_background(frame: &mut Frame<'_>, area: Rect, background: Color, header: bool) {
+    frame.render_widget(
+        Block::default().style(Style::default().bg(background)),
+        area,
+    );
+    if area.height > 0 {
+        let y = if header { area.bottom() - 1 } else { area.y };
+        let rule = Rect::new(area.x, y, area.width, 1);
+        frame.render_widget(
+            Paragraph::new(rule_text(if header { '▁' } else { '▔' }, area.width))
+                .style(Style::default().fg(LIME).bg(background)),
+            rule,
+        );
+    }
+}
+
+fn below_top_edge(area: Rect) -> Rect {
+    Rect::new(
+        area.x,
+        area.y.saturating_add(1),
+        area.width,
+        area.height.saturating_sub(1),
+    )
 }
 
 pub fn shell(
@@ -1018,10 +1056,18 @@ pub fn shell(
             Constraint::Length(3),
         ])
         .split(area);
+    let inner = vertical[0];
+    let header_inner = Rect::new(
+        inner.x,
+        inner.y.saturating_add(1),
+        inner.width,
+        1.min(inner.height.saturating_sub(1)),
+    );
+    chrome_background(frame, vertical[0], HEADER, true);
     let head_row = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(68), Constraint::Min(1)])
-        .split(vertical[0]);
+        .split(header_inner);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -1033,24 +1079,18 @@ pub fn shell(
                 "agentenv  ",
                 Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
             ),
+            Span::styled(
+                concat!("·  version: ", env!("CARGO_PKG_VERSION"), "  "),
+                Style::default().fg(DIM),
+            ),
             theme::badge(section.to_uppercase()),
         ]))
-        .block(
-            Block::default()
-                .borders(Borders::TOP | Borders::BOTTOM)
-                .border_style(Style::default().fg(TEAL)),
-        )
         .style(Style::default().bg(HEADER)),
         head_row[0],
     );
     frame.render_widget(
         Paragraph::new(step.to_owned())
             .alignment(ratatui::layout::Alignment::Right)
-            .block(
-                Block::default()
-                    .borders(Borders::TOP | Borders::BOTTOM)
-                    .border_style(Style::default().fg(TEAL)),
-            )
             .style(Style::default().fg(DIM).bg(HEADER)),
         head_row[1],
     );
@@ -1069,11 +1109,27 @@ pub fn shell(
             ),
         vertical[1],
     );
+    let footer_inner = below_top_edge(vertical[3]);
+    chrome_background(frame, vertical[3], FOOTER, false);
     let foot_row = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(70), Constraint::Min(1)])
-        .split(vertical[3]);
-    let mut hints = vec![Span::raw("  ")];
+        .split(footer_inner);
+    frame.render_widget(
+        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
+        foot_row[0],
+    );
+    frame.render_widget(
+        Paragraph::new(format!("● {workspace}  ·  {status}"))
+            .alignment(ratatui::layout::Alignment::Right)
+            .style(Style::default().fg(TEAL).bg(FOOTER)),
+        foot_row[1],
+    );
+    vertical[2]
+}
+
+fn footer_legend(keys: &str) -> Line<'_> {
+    let mut hints = Vec::new();
     for (i, hint) in keys
         .split('·')
         .map(str::trim)
@@ -1081,34 +1137,13 @@ pub fn shell(
         .enumerate()
     {
         if i > 0 {
-            hints.push(Span::raw("  "));
+            hints.push(Span::styled("  ·  ", Style::default().fg(DIM)));
         }
         let (key, action) = hint.split_once(' ').unwrap_or((hint, ""));
-        hints.push(theme::key_badge(key));
+        hints.push(Span::styled(key, Style::default().fg(TEXT)));
         hints.push(Span::styled(format!(" {action}"), Style::default().fg(DIM)));
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(hints))
-            .block(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(Style::default().fg(LINE)),
-            )
-            .style(Style::default().bg(FOOTER)),
-        foot_row[0],
-    );
-    frame.render_widget(
-        Paragraph::new(format!("● {workspace}  ·  {status}"))
-            .alignment(ratatui::layout::Alignment::Right)
-            .block(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(Style::default().fg(LINE)),
-            )
-            .style(Style::default().fg(LIME).bg(FOOTER)),
-        foot_row[1],
-    );
-    vertical[2]
+    Line::from(hints)
 }
 
 pub fn config_id(root: &Path, id: Option<&str>) -> String {
@@ -1134,55 +1169,60 @@ pub fn config_shell(
     let regions = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Header brand row with padding
-            Constraint::Length(1), // Header accent rule
-            Constraint::Length(1), // Spacing before tabs
-            Constraint::Min(1),    // Tabs and active view
-            Constraint::Length(1), // Spacing before footer
-            Constraint::Length(1), // Footer accent rule
-            Constraint::Length(1), // Key legend
-            Constraint::Length(1), // Spacing before status
-            Constraint::Length(1), // Workspace and view status
-            Constraint::Length(1), // Footer bottom padding
+            Constraint::Length(4),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(5),
         ])
-        .split(area);
-    let header = Rect::new(area.x, regions[0].y, area.width, 4);
-    frame.render_widget(Block::default().style(Style::default().bg(CHROME)), header);
+        .split(area.inner(ratatui::layout::Margin::new(1, 1)));
+
+    let inner = regions[0].inner(ratatui::layout::Margin::new(1, 0));
+    let header_inner = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        3.min(inner.height.saturating_sub(1)),
+    );
+    chrome_background(frame, regions[0], CHROME, true);
     let header_parts = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(2),
             Constraint::Min(1),
             Constraint::Length(2),
             Constraint::Length(14),
-            Constraint::Length(2),
         ])
-        .split(regions[0]);
+        .split(header_inner);
     frame.render_widget(
-        Paragraph::new(Text::from(vec![
-            Line::default(),
-            Line::from(vec![
-                Span::styled(
-                    ">_ ",
-                    Style::default().fg(LIME).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("│", Style::default().fg(LINE)),
-                Span::raw("  "),
-                Span::styled(
-                    "agentenv",
-                    Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            Line::default(),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                ">_ ",
+                Style::default().fg(LIME).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("│", Style::default().fg(LINE)),
+            Span::raw("  "),
+            Span::styled(
+                "agentenv",
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                concat!("  ·  version: ", env!("CARGO_PKG_VERSION")),
+                Style::default().fg(DIM),
+            ),
         ]))
         .style(Style::default().bg(CHROME)),
-        header_parts[1],
+        Rect::new(
+            header_parts[0].x,
+            header_parts[0].y.saturating_add(1),
+            header_parts[0].width,
+            1.min(header_parts[0].height),
+        ),
     );
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             tool.to_owned(),
             Style::default()
-                .fg(theme::VIOLET)
+                .fg(theme::FOCUSED_BORDER)
                 .add_modifier(Modifier::BOLD),
         )))
         .alignment(ratatui::layout::Alignment::Center)
@@ -1190,57 +1230,36 @@ pub fn config_shell(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(theme::VIOLET))
-                .padding(ratatui::widgets::Padding::horizontal(1)),
+                .border_style(Style::default().fg(theme::FOCUSED_BORDER)),
         )
         .style(Style::default().bg(CHROME)),
-        header_parts[3],
-    );
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(LIME))
-            .style(Style::default().bg(CHROME)),
-        regions[1],
+        header_parts[2],
     );
 
+    let footer_inner = below_top_edge(regions[4]).inner(ratatui::layout::Margin::new(1, 0));
+    chrome_background(frame, regions[4], CHROME, false);
+    let footer_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(footer_inner);
     frame.render_widget(
-        Block::default().style(Style::default().bg(CHROME)),
-        Rect::new(
-            area.x,
-            regions[5].y,
-            area.width,
-            area.height.saturating_sub(regions[5].y - area.y),
-        ),
+        Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
+        footer_rows[0],
     );
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(LIME))
-            .style(Style::default().bg(CHROME)),
-        regions[5],
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw("  "),
-            Span::styled("│ ", Style::default().fg(TEAL).add_modifier(Modifier::BOLD)),
-            Span::styled(keys.to_owned(), Style::default().fg(TEXT)),
-        ]))
-        .style(Style::default().bg(CHROME)),
-        regions[6],
-    );
-    let footer = Layout::default()
+    let footer_parts = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Min(1),
             Constraint::Length(
-                (status.chars().count().saturating_add(3).min(48) as u16).min(regions[8].width / 2),
+                (status.chars().count().saturating_add(3).min(48) as u16)
+                    .min(footer_inner.width / 2),
             ),
         ])
-        .split(regions[8].inner(ratatui::layout::Margin {
-            horizontal: 2,
-            vertical: 0,
-        }));
+        .split(footer_rows[2]);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("Workspace  ", Style::default().fg(DIM)),
@@ -1249,24 +1268,24 @@ pub fn config_shell(
             Span::styled(config_id.to_owned(), Style::default().fg(TEXT)),
         ]))
         .style(Style::default().bg(CHROME)),
-        footer[0],
+        footer_parts[0],
     );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("● ", Style::default().fg(theme::STATUS_YELLOW)),
-            Span::styled(status.to_owned(), Style::default().fg(theme::STATUS_YELLOW)),
+            Span::styled("● ", Style::default().fg(TEAL)),
+            Span::styled(status.to_owned(), Style::default().fg(TEAL)),
         ]))
         .alignment(ratatui::layout::Alignment::Right)
         .style(Style::default().bg(CHROME)),
-        footer[1],
+        footer_parts[1],
     );
-    regions[3]
+    regions[2]
 }
 
 pub fn config_tabs(frame: &mut Frame<'_>, area: Rect, tabs: &[&str], selected: usize) -> Rect {
     let [tab_row, content] = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(1)])
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
         .split(area)
         .as_ref()
         .try_into()
@@ -1284,20 +1303,19 @@ pub fn config_tabs(frame: &mut Frame<'_>, area: Rect, tabs: &[&str], selected: u
                 Line::from(Span::styled(
                     format!("  {tab}  "),
                     Style::default()
-                        .fg(if active { TEXT } else { DIM })
+                        .fg(if active { LIME } else { DIM })
                         .add_modifier(if active {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         }),
                 )),
-                Line::default(),
             ]))
             .style(Style::default().bg(if active { FOCUS } else { BG })),
             *tab_area,
         );
     }
-    frame.render_widget(Block::default().style(Style::default().bg(FOCUS)), content);
+    frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
     content.inner(ratatui::layout::Margin {
         horizontal: 1,
         vertical: 1,
@@ -1360,6 +1378,32 @@ pub fn config_list(
     focused: bool,
     accent: Color,
 ) {
+    config_list_with_tree(frame, area, title, items, selected, focused, accent, false);
+}
+
+pub fn config_tree_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: &[String],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    config_list_with_tree(frame, area, title, items, selected, focused, accent, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn config_list_with_tree(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: &[String],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+    tree: bool,
+) {
     let block = theme::config_panel(accent);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1377,28 +1421,54 @@ pub fn config_list(
         .map(|(index, item)| {
             let selected_row = index == selected;
             let active = focused && selected_row;
-            let color = if active {
-                LIME
-            } else if selected_row {
-                theme::STATUS_YELLOW
+            let color = if selected_row {
+                TEXT
             } else {
                 theme::CONFIG_MUTED
             };
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    if active { "▸ " } else { "  " },
-                    Style::default().fg(if active { LIME } else { PANEL }),
-                ),
-                Span::styled(
-                    item.as_str(),
-                    Style::default().fg(color).add_modifier(if selected_row {
-                        Modifier::BOLD
+            let branch = tree
+                .then(|| {
+                    ["  ├─ ", "  └─ "]
+                        .iter()
+                        .find_map(|prefix| item.strip_prefix(prefix).map(|name| (*prefix, name)))
+                })
+                .flatten();
+            let mut spans = vec![Span::styled(
+                if tree && item.starts_with("▾ ") {
+                    ""
+                } else if active {
+                    "▸ "
+                } else {
+                    "  "
+                },
+                Style::default().fg(if active { LIME } else { PANEL }),
+            )];
+            let text_style = Style::default().fg(color).add_modifier(if selected_row {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+            if let Some((prefix, name)) = branch {
+                spans.push(Span::styled(prefix.trim_start(), text_style));
+                spans.push(Span::styled(name, text_style));
+            } else if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
+                .iter()
+                .find_map(|marker| item.split_once(marker).map(|(a, b)| (a, *marker, b)))
+            {
+                spans.push(Span::styled(prefix, text_style));
+                spans.push(Span::styled(
+                    marker,
+                    Style::default().fg(if marker == "[✓]" {
+                        LIME
                     } else {
-                        Modifier::empty()
+                        theme::CONFIG_MUTED
                     }),
-                ),
-            ]))
-            .style(if selected_row {
+                ));
+                spans.push(Span::styled(suffix, text_style));
+            } else {
+                spans.push(Span::styled(item.as_str(), text_style));
+            }
+            ListItem::new(Line::from(spans)).style(if selected_row {
                 Style::default()
                     .fg(color)
                     .bg(FOCUS)
@@ -1478,7 +1548,7 @@ pub fn config_table(
         .highlight_symbol(if focused { "▸ " } else { "  " })
         .row_highlight_style(
             Style::default()
-                .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+                .fg(TEXT)
                 .bg(FOCUS)
                 .add_modifier(Modifier::BOLD),
         )
@@ -1513,7 +1583,8 @@ pub fn config_activation_table(
 
     let rows = rows
         .iter()
-        .map(|(active, locked, second, third)| {
+        .enumerate()
+        .map(|(index, (active, locked, second, third))| {
             let status = if *active { "[✓]" } else { "[ ]" };
             let status_color = if *active && *locked {
                 theme::ERROR
@@ -1527,7 +1598,15 @@ pub fn config_activation_table(
                 Cell::from(second.as_str()),
                 Cell::from(third.as_str()),
             ])
-            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
+            .style(
+                Style::default()
+                    .fg(if index == selected {
+                        TEXT
+                    } else {
+                        theme::CONFIG_MUTED
+                    })
+                    .bg(PANEL),
+            )
         })
         .collect::<Vec<_>>();
     let header = Row::new(headers)
@@ -1549,12 +1628,7 @@ pub fn config_activation_table(
     .header(header)
     .column_spacing(2)
     .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(
-        Style::default()
-            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
-            .bg(FOCUS)
-            .add_modifier(Modifier::BOLD),
-    )
+    .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -1613,7 +1687,7 @@ pub fn config_grid_table(
             if index == selected {
                 row.style(
                     Style::default()
-                        .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+                        .fg(TEXT)
                         .bg(FOCUS)
                         .add_modifier(Modifier::BOLD),
                 )
@@ -1634,7 +1708,7 @@ pub fn config_grid_table(
     .column_spacing(2)
     .row_highlight_style(
         Style::default()
-            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+            .fg(TEXT)
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
@@ -1679,7 +1753,8 @@ pub fn config_profile_table(
         .bottom_margin(1);
     let rows = rows
         .iter()
-        .map(|(active, locked, market, name)| {
+        .enumerate()
+        .map(|(index, (active, locked, market, name))| {
             let status = if *active { "[✓]" } else { "[ ]" };
             let color = if *active && *locked {
                 theme::ERROR
@@ -1693,7 +1768,15 @@ pub fn config_profile_table(
                 Cell::from(market.as_str()),
                 Cell::from(name.as_str()),
             ])
-            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
+            .style(
+                Style::default()
+                    .fg(if index == selected {
+                        TEXT
+                    } else {
+                        theme::CONFIG_MUTED
+                    })
+                    .bg(PANEL),
+            )
         })
         .collect::<Vec<_>>();
     let table = Table::new(
@@ -1707,12 +1790,7 @@ pub fn config_profile_table(
     .header(header)
     .column_spacing(1)
     .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(
-        Style::default()
-            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
-            .bg(FOCUS)
-            .add_modifier(Modifier::BOLD),
-    )
+    .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -1809,7 +1887,7 @@ pub fn config_readonly_hooks(
     .highlight_symbol(if focused { "▸ " } else { "  " })
     .row_highlight_style(
         Style::default()
-            .fg(if focused { LIME } else { theme::STATUS_YELLOW })
+            .fg(TEXT)
             .bg(FOCUS)
             .add_modifier(Modifier::BOLD),
     )
@@ -1964,7 +2042,7 @@ pub fn config_browser(
                 Span::styled(
                     item.as_str(),
                     Style::default()
-                        .fg(if active { LIME } else { theme::CONFIG_MUTED })
+                        .fg(if active { TEXT } else { theme::CONFIG_MUTED })
                         .add_modifier(if active {
                             Modifier::BOLD
                         } else {
@@ -1974,7 +2052,7 @@ pub fn config_browser(
             ]))
             .style(if active {
                 Style::default()
-                    .fg(LIME)
+                    .fg(TEXT)
                     .bg(FOCUS)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -2037,7 +2115,7 @@ pub fn config_information(
 }
 
 pub fn box_block(title: &str, color: Color) -> Block<'_> {
-    theme::panel(title, color == TEAL || color == PURPLE)
+    theme::panel(title, color == TEAL || color == ACCENT).padding(Padding::new(1, 1, 1, 1))
 }
 
 pub fn list(
@@ -2240,5 +2318,142 @@ mod terminal_event_tests {
             .map(|key| key.code),
             Some(KeyCode::Enter)
         );
+    }
+}
+
+#[cfg(test)]
+mod chrome_border_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn tree_selection_stays_in_the_first_position() {
+        let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_tree_list(
+                    frame,
+                    frame.area(),
+                    "PROJECT PATHS",
+                    &[
+                        "▾ frontend/".into(),
+                        "  ├─ Profiles".into(),
+                        "  └─ Skills".into(),
+                    ],
+                    1,
+                    true,
+                    TEAL,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 3)].symbol(), "▾");
+        assert_eq!(buffer[(2, 4)].symbol(), "▸");
+        assert_eq!(buffer[(4, 4)].symbol(), "├");
+        assert_eq!(buffer[(4, 5)].symbol(), "└");
+    }
+
+    #[test]
+    fn panel_edges_and_checkboxes_keep_their_colors() {
+        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_list(
+                    frame,
+                    frame.area(),
+                    "SKILLS",
+                    &["[✓]  Enabled".into(), "[ ]  Disabled".into()],
+                    0,
+                    true,
+                    TEAL,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let panel = theme::config_panel(TEAL);
+        let inner = panel.inner(Rect::new(0, 0, 50, 10));
+        assert_eq!(inner.x, 2);
+        assert_eq!(inner.right(), 49);
+        for y in 0..10 {
+            assert_eq!(buffer[(0, y)].symbol(), " ");
+            assert_ne!(buffer[(49, y)].symbol(), "▕");
+            assert_eq!(buffer[(0, y)].bg, LIME);
+        }
+        let check = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "✓")
+            .unwrap();
+        assert_eq!(check.fg, LIME);
+    }
+
+    #[test]
+    fn selected_profile_preserves_locked_checkbox_color() {
+        let mut terminal = Terminal::new(TestBackend::new(70, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_profile_table(
+                    frame,
+                    frame.area(),
+                    "PROFILES",
+                    &[(true, true, "market".into(), "base".into())],
+                    0,
+                    false,
+                    theme::INSPECTOR_ACCENT,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let check = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "✓")
+            .unwrap();
+        assert_eq!(check.fg, theme::ERROR);
+        assert_eq!(buffer[(0, 0)].bg, theme::INSPECTOR_ACCENT);
+    }
+
+    #[test]
+    fn tabs_keep_only_top_padding_and_use_black_gutters() {
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_tabs(frame, frame.area(), &["Active", "Inactive"], 0);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 1)].fg, LIME);
+        assert_eq!(buffer[(20, 0)].bg, Color::Black);
+        assert_eq!(buffer[(0, 2)].bg, Color::Black);
+    }
+
+    #[test]
+    fn config_header_and_footer_use_green_block_edges() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_shell(
+                    frame,
+                    "config",
+                    "Enter Select",
+                    "workspace",
+                    "config",
+                    "Ready",
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for x in 1..99 {
+            assert_eq!(buffer[(x, 4)].symbol(), "▁");
+            assert_eq!(buffer[(x, 4)].fg, LIME);
+            assert_eq!(buffer[(x, 24)].symbol(), "▔");
+            assert_eq!(buffer[(x, 24)].fg, LIME);
+        }
+        assert_eq!(buffer[(0, 4)].bg, Color::Black);
+        assert_eq!(buffer[(99, 24)].bg, Color::Black);
+        assert_eq!(rule_text('▁', 5), "▁▁▁▁▁");
+        assert_eq!(rule_text('▔', 5), "▔▔▔▔▔");
+        assert_ne!(buffer[(0, 0)].symbol(), "╭");
+        assert_ne!(buffer[(0, 29)].symbol(), "╰");
     }
 }

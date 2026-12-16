@@ -1157,23 +1157,24 @@ fn path_navigation_rows(
         if index == selected_path {
             if expanded {
                 rows.push(format!("▾ {path}"));
-                rows.push("  Path Settings".into());
-                for (id, label) in scope_fields(index == 0) {
+                let fields = scope_fields(index == 0);
+                for (position, (id, label)) in fields.iter().enumerate() {
                     if *id == field {
                         selected_row = rows.len();
                     }
-                    rows.push(format!("    {label}"));
+                    let branch = if position + 1 == fields.len() {
+                        "└─"
+                    } else {
+                        "├─"
+                    };
+                    rows.push(format!("  {branch} {label}"));
                 }
             } else {
                 selected_row = rows.len();
                 rows.push(path.clone());
             }
         } else {
-            rows.push(if expanded {
-                format!("  {path}")
-            } else {
-                path.clone()
-            });
+            rows.push(path.clone());
         }
     }
     (rows, selected_row)
@@ -1484,7 +1485,7 @@ fn render_project_paths(
     let [left, right] = tui::config_navigation_columns(area);
     let (path_rows, selected_row) =
         path_navigation_rows(yaml, selected_path, field_cursor, focus > 0);
-    tui::config_list(
+    tui::config_tree_list(
         frame,
         left,
         "PROJECT PATHS",
@@ -5803,14 +5804,14 @@ mod scope_menu_tests {
             serde_yaml::from_str("project:\n  paths:\n    - path: frontend\n    - path: backend\n")
                 .unwrap();
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 1, true);
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row.contains("Path Settings"))
-                .count(),
-            1
-        );
-        assert!(rows[selected].contains("Profiles"));
+        assert!(!rows.iter().any(|row| row.contains("Path Settings")));
+        assert_eq!(rows[selected], "  ├─ Profiles");
+        assert!(rows.iter().any(|row| row == "  └─ Skills"));
         assert!(rows.iter().any(|row| row.contains("▾ frontend/")));
+
+        let (global_rows, _) = super::path_navigation_rows(&yaml, 0, 3, true);
+        assert!(global_rows.iter().any(|row| row == "  ├─ Plugins"));
+        assert!(global_rows.iter().any(|row| row == "  └─ Skills"));
 
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 0, false);
         assert_eq!(rows.len(), 3);

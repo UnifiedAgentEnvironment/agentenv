@@ -1,6 +1,8 @@
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, ListItem, Padding};
+use ratatui::widgets::{Block, BorderType, Borders, ListItem, Padding, Widget};
 
 pub const CANVAS: Color = Color::Rgb(7, 25, 31);
 pub const PANEL: Color = Color::Rgb(12, 37, 45);
@@ -11,8 +13,7 @@ pub const TEXT: Color = Color::Rgb(226, 241, 244);
 pub const MUTED: Color = Color::Rgb(124, 158, 168);
 pub const SELECTED: Color = Color::Rgb(20, 58, 69);
 pub const ERROR: Color = Color::Rgb(238, 116, 121);
-pub const VIOLET: Color = Color::Rgb(139, 92, 246);
-pub const INSPECTOR_ACCENT: Color = VIOLET;
+pub const INSPECTOR_ACCENT: Color = Color::Rgb(38, 147, 160);
 pub const CONFIG_MUTED: Color = Color::Rgb(150, 180, 188);
 pub const STATUS_YELLOW: Color = Color::Rgb(234, 179, 8);
 
@@ -25,7 +26,7 @@ pub fn panel_with_background(title: &str, focused: bool, background: Color) -> B
         title,
         focused,
         background,
-        if focused { FOCUSED_BORDER } else { BORDER },
+        if focused { LIME } else { INSPECTOR_ACCENT },
     )
 }
 
@@ -54,20 +55,47 @@ pub fn inspector(title: &str) -> Block<'static> {
         .style(Style::default().bg(PANEL).fg(TEXT))
 }
 
-pub fn config_panel(accent: Color) -> Block<'static> {
-    Block::default()
+pub struct ConfigPanel {
+    block: Block<'static>,
+    accent: Color,
+}
+
+impl ConfigPanel {
+    pub fn inner(&self, area: Rect) -> Rect {
+        self.block.inner(area)
+    }
+}
+
+impl Widget for ConfigPanel {
+    fn render(self, area: Rect, buffer: &mut Buffer) {
+        self.block.render(area, buffer);
+        if area.width == 0 {
+            return;
+        }
+        for y in area.y..area.bottom() {
+            buffer[(area.x, y)].set_symbol(" ").set_bg(self.accent);
+        }
+    }
+}
+
+pub fn config_panel(accent: Color) -> ConfigPanel {
+    let accent = if accent == FOCUSED_BORDER {
+        LIME
+    } else {
+        accent
+    };
+    let block = Block::default()
         .borders(Borders::LEFT)
-        .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(accent))
-        .padding(Padding::new(2, 2, 1, 1))
-        .style(Style::default().bg(PANEL).fg(TEXT))
+        .padding(Padding::new(1, 1, 1, 1))
+        .style(Style::default().bg(PANEL).fg(TEXT));
+    ConfigPanel { block, accent }
 }
 
 pub fn badge(label: impl Into<String>) -> Span<'static> {
     Span::styled(
         format!(" {} ", label.into()),
         Style::default()
-            .fg(VIOLET)
+            .fg(FOCUSED_BORDER)
             .bg(SELECTED)
             .add_modifier(Modifier::BOLD),
     )
