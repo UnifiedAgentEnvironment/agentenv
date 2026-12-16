@@ -630,9 +630,11 @@ fn colors_are_optional_and_no_color_takes_precedence() {
     };
     let colored = run(false);
     assert_eq!(colored.status.code(), Some(11));
-    assert!(colored
-        .stderr
-        .starts_with(b"\x1b[1;31mProject configuration error"));
+    let colored_text = String::from_utf8_lossy(&colored.stderr);
+    assert!(colored_text.contains(">_"));
+    assert!(colored_text.contains("agentenv"));
+    assert!(colored_text.contains("APPLY"));
+    assert!(colored_text.contains("✗"));
     assert!(colored
         .stderr
         .windows(b"\x1b[1;31mProject configuration error".len())
@@ -640,6 +642,43 @@ fn colors_are_optional_and_no_color_takes_precedence() {
     let plain = run(true);
     assert_eq!(plain.status.code(), Some(11));
     assert!(!plain.stderr.contains(&0x1b));
+}
+
+#[test]
+fn console_reports_apply_preview_and_diagnostics() {
+    let f = Fixture::new(false);
+    let preview = f.run(
+        &f.private,
+        &["apply", "--dry-run", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let text = String::from_utf8_lossy(&preview.stdout);
+    for label in [
+        ">_",
+        "agentenv",
+        "PREVIEW",
+        "Apply preview",
+        "Project",
+        "Target",
+        "Planned",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    f.apply();
+    let doctor = f.run(&f.repo, &["doctor"]);
+    assert!(
+        doctor.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let text = String::from_utf8_lossy(&doctor.stdout);
+    for label in ["DOCTOR", "Workspace healthy", "passed", "failed", "skipped"] {
+        assert!(text.contains(label), "{text}");
+    }
 }
 
 #[test]

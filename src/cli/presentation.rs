@@ -3,10 +3,101 @@ use agentenv::console::format::{self, Tone};
 use agentenv::AppError;
 use serde_json::{json, Value};
 
-pub(super) fn detail(args: &Args, message: impl AsRef<str>) {
-    if !args.json && !args.quiet && !agentenv::console::tui::active() {
-        format::info(message);
+fn banner_text(operation: &str, stderr: bool) -> String {
+    let paint = |text: &str, tone| format::paint(text, tone, stderr);
+    let badge = format!("{operation:^11}");
+    let mut output = String::new();
+    output.push_str(&format!(
+        "  {} {}  {}{:>40}{}\n",
+        paint(">_", Tone::Brand),
+        paint("│", Tone::Muted),
+        paint("agentenv", Tone::Strong),
+        "",
+        paint("╭───────────╮", Tone::Badge),
+    ));
+    output.push_str(&format!(
+        "  {:54}{}\n",
+        "",
+        paint(&format!("│{badge}│"), Tone::Badge)
+    ));
+    output.push_str(&format!(
+        "  {}{}\n\n",
+        paint(&"─".repeat(54), Tone::Brand),
+        paint("╰───────────╯", Tone::Badge),
+    ));
+    output
+}
+
+pub(super) fn banner(operation: &str) {
+    print!("{}", banner_text(operation, false));
+}
+
+/// Render a complete report after leaving the alternate screen. Shell commands
+/// use stderr so stdout remains safe to evaluate.
+pub(super) fn report(
+    operation: &str,
+    steps: &[(&str, bool)],
+    details: &[String],
+    title: &str,
+    fields: &[(String, String)],
+    stderr: bool,
+) {
+    let output = render_report(operation, steps, details, title, fields, stderr);
+    if stderr {
+        eprint!("{output}");
+    } else {
+        print!("{output}");
     }
+}
+
+pub(super) fn render_report(
+    operation: &str,
+    steps: &[(&str, bool)],
+    details: &[String],
+    title: &str,
+    fields: &[(String, String)],
+    stderr: bool,
+) -> String {
+    let paint = |text: &str, tone| format::paint(text, tone, stderr);
+    let mut output = banner_text(operation, stderr);
+    for (step, ok) in steps {
+        let marker = if *ok {
+            paint("✓", Tone::Brand)
+        } else {
+            paint("✗", Tone::Error)
+        };
+        output.push_str(&format!("  {marker}  {step}\n"));
+    }
+    if !details.is_empty() {
+        output.push_str(&format!("\n  {}\n", paint("Details", Tone::Muted)));
+        for detail in details {
+            output.push_str(&format!("     {detail}\n"));
+        }
+    }
+    output.push_str(&format!("\n  {}\n\n", paint(&"─".repeat(67), Tone::Brand)));
+    let title_tone = if steps.iter().any(|(_, ok)| !ok) {
+        Tone::Error
+    } else {
+        Tone::Strong
+    };
+    output.push_str(&format!("  {}\n\n", paint(title, title_tone)));
+    for (label, value) in fields {
+        output.push_str(&format!(
+            "  {} {}\n",
+            paint(&format!("{label:<11}"), Tone::Muted),
+            value
+        ));
+    }
+    output.push('\n');
+    output
+}
+
+fn field(label: &str, value: impl ToString) -> (String, String) {
+    (label.into(), value.to_string())
+}
+
+fn string(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
 
 pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
@@ -25,8 +116,106 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
     if args.quiet {
         return;
     }
+    let changes = data["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(string)
+        .collect::<Vec<_>>();
     match command {
-        "config" | "apply" | "workspace cleanup" => changes(command, &data),
+        "config" => {
+            let mut fields = vec![];
+            if let Some(project) = string(&data["project"]) {
+                fields.push(field("Project", project));
+            }
+            if let Some(directory) = string(&data["directory"]) {
+                fields.push(field(
+                    "Manifest",
+                    std::path::Path::new(&directory)
+                        .join("project.yaml")
+                        .display(),
+                ));
+            }
+            report(
+                "CONFIG",
+                &[
+                    ("Validated configuration", true),
+                    ("Saved project manifest", true),
+                ],
+                &[],
+                "Configuration saved",
+                &fields,
+                false,
+            );
+        }
+        "apply" => {
+            let preview = data["dryRun"].as_bool() == Some(true);
+            let mut fields = vec![];
+            if let Some(project) = string(&data["workspace"]) {
+                fields.push(field("Project", project));
+            }
+            if let Some(target) = string(&data["target"]) {
+                fields.push(field("Target", target));
+            }
+            fields.push(field(
+                if preview { "Planned" } else { "Changes" },
+                changes.len(),
+            ));
+            let steps: &[(&str, bool)] = if preview {
+                &[
+                    ("Validated configuration", true),
+                    ("Calculated planned changes", true),
+                ]
+            } else {
+                &[
+                    ("Prepared repository", true),
+                    ("Reconciled project configuration", true),
+                    ("Verified workspace", true),
+                ]
+            };
+            report(
+                if preview { "PREVIEW" } else { "APPLY" },
+                steps,
+                &changes,
+                if preview {
+                    "Apply preview"
+                } else {
+                    "Apply complete"
+                },
+                &fields,
+                false,
+            );
+        }
+        "workspace cleanup" => {
+            let preview = data["dryRun"].as_bool() == Some(true);
+            let fields = vec![field(
+                if preview { "Candidates" } else { "Removed" },
+                changes.len(),
+            )];
+            report(
+                "CLEANUP",
+                &[
+                    ("Scanned workspace registrations", true),
+                    ("Identified stale registrations", true),
+                    (
+                        if preview {
+                            "Prepared cleanup preview"
+                        } else {
+                            "Removed stale registrations"
+                        },
+                        true,
+                    ),
+                ],
+                &changes,
+                if preview {
+                    "Cleanup preview"
+                } else {
+                    "Cleanup complete"
+                },
+                &fields,
+                false,
+            );
+        }
         "doctor" => doctor(&data),
         _ => println!(
             "{}",
@@ -35,103 +224,60 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
     }
 }
 
-fn changes(command: &str, data: &Value) {
-    let title = match (command, data["dryRun"].as_bool()) {
-        ("config", _) => "Project configuration saved",
-        ("apply", Some(true)) => "Workspace apply preview",
-        ("apply", _) => "Workspace apply complete",
-        ("workspace cleanup", Some(true)) => "Workspace cleanup preview",
-        ("workspace cleanup", _) => "Workspace cleanup complete",
-        _ => "Workspace apply complete",
-    };
-    format::heading(title);
-    if let Some(directory) = data["directory"].as_str().or(data["target"].as_str()) {
-        format::labeled("Location", directory, false);
-    }
-    println!();
-    let changes = data["changes"].as_array().expect("changes");
-    if changes.is_empty() {
-        format::success("Already up to date.");
-    }
-    for change in changes {
-        let value = change.as_str().unwrap_or("");
-        if value.starts_with("Would ") || value.starts_with("Skipped ") {
-            format::warning(value);
-        } else if let Some(next) = value.strip_prefix("Next: ") {
-            println!();
-            format::labeled("Next", next, false);
-        } else if let Some(link) = value.strip_prefix("link ") {
-            format::success(format!("Linked {link}"));
-        } else if let Some(path) = value.strip_prefix("exclude ") {
-            format::success(format!("Added Git exclusion {path}"));
-        } else {
-            format::success(value);
-        }
-    }
-    println!();
-}
-
 fn doctor(data: &Value) {
-    format::heading("Workspace diagnostics");
-    format::labeled(
-        "Workspace",
-        data["workspace"].as_str().unwrap_or("unknown"),
-        false,
-    );
-    println!();
     let checks = data["checks"].as_array().expect("checks");
-    let mut failures = 0;
-    for check in checks {
-        let status = check["status"].as_str().unwrap_or("?");
-        if status == "FAIL" {
-            failures += 1;
-        }
-        let tone = match status {
-            "PASS" => Tone::Success,
-            "SKIP" => Tone::Warning,
-            _ => Tone::Error,
-        };
-        println!(
-            "  {}  {}",
-            format::paint(status, tone, false),
-            check["id"].as_str().unwrap_or("?")
-        );
-        if status != "PASS" {
-            println!("        {}", check["message"].as_str().unwrap_or(""));
-        }
-    }
-    println!();
-    format::labeled(
-        "Checks",
-        &format!("{} total, {failures} failed", checks.len()),
+    let count = |status| {
+        checks
+            .iter()
+            .filter(|check| check["status"].as_str() == Some(status))
+            .count()
+    };
+    let failed = count("FAIL");
+    let details = checks
+        .iter()
+        .filter(|check| check["status"].as_str() != Some("PASS"))
+        .map(|check| {
+            format!(
+                "{} · {} · {}",
+                check["status"].as_str().unwrap_or("?"),
+                check["id"].as_str().unwrap_or("?"),
+                check["message"].as_str().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>();
+    report(
+        "DOCTOR",
+        &[
+            ("Validated project configuration", true),
+            ("Checked managed files and agent state", true),
+            ("Completed diagnostics", true),
+        ],
+        &details,
+        if failed == 0 {
+            "Workspace healthy"
+        } else {
+            "Workspace needs attention"
+        },
+        &[
+            field("Project", data["workspace"].as_str().unwrap_or("unknown")),
+            field(
+                "Checks",
+                format!(
+                    "{} passed · {failed} failed · {} skipped",
+                    count("PASS"),
+                    count("SKIP")
+                ),
+            ),
+        ],
         false,
     );
-    let valid = data["status"].as_str() == Some("valid");
-    let result = if valid {
-        "Workspace is valid"
-    } else {
-        "Workspace needs attention"
-    };
-    println!(
-        "  {}",
-        format::paint(
-            result,
-            if valid { Tone::Success } else { Tone::Error },
-            false
-        )
-    );
-    println!();
 }
 
 pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
     if json_mode {
         let mut result = json!({
-            "schemaVersion": "1.0.0",
-            "command": command,
-            "exitCode": error.code,
-            "status": "error",
-            "message": error.message,
-            "title": format::error_title(error, command),
+            "schemaVersion": "1.0.0", "command": command, "exitCode": error.code,
+            "status": "error", "message": error.message, "title": format::error_title(error, command),
         });
         if let Some(context) = &error.context {
             result.as_object_mut().expect("object").insert(
@@ -140,7 +286,45 @@ pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
             );
         }
         println!("{result}");
-    } else {
-        format::render_error(error, command);
+        return;
     }
+    let operation = match command {
+        Some("config") => "CONFIG",
+        Some("apply") => "APPLY",
+        Some("doctor") => "DOCTOR",
+        Some("workspace") => "WORKSPACE",
+        Some("start") => "START",
+        Some("upgrade") => "UPGRADE",
+        _ => "AGENTENV",
+    };
+    let mut fields = vec![field("Reason", &error.message)];
+    if let Some(context) = &error.context {
+        if let Some(file) = &context.file {
+            fields.push(field(
+                "Location",
+                match context.line {
+                    Some(line) => format!("{}:{line}", file.display()),
+                    None => file.display().to_string(),
+                },
+            ));
+        }
+        for (label, value) in [
+            ("Field", &context.field),
+            ("Expected", &context.expected),
+            ("Found", &context.found),
+            ("Next", &context.help),
+        ] {
+            if let Some(value) = value {
+                fields.push(field(label, value));
+            }
+        }
+    }
+    report(
+        operation,
+        &[("Operation failed", false)],
+        &[],
+        format::error_title(error, command),
+        &fields,
+        true,
+    );
 }

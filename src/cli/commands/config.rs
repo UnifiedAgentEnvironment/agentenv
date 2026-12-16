@@ -208,9 +208,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         if let Some(tab) = result.resume_tab {
             active_tab = tab;
             target = result.target.clone();
-            if !args.quiet {
-                console::format::success(format!("Saved {}", manifest.display()));
-            }
             continue;
         }
         if result.apply {
@@ -228,10 +225,17 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                     target.display().to_string(),
                 ],
             };
+            emit(
+                args,
+                "config",
+                json!({
+                    "project": proposed.manifest.id, "directory": root, "target": result.target,
+                    "applied": true, "checkoutPrepared": result.checkout,
+                    "changes": [format!("Saved {}", manifest.display())]
+                }),
+                0,
+            );
             apply::run(&apply_args)?;
-            if !args.quiet {
-                console::format::success(format!("Saved {}", manifest.display()));
-            }
             return Ok(0);
         }
         emit(
@@ -239,6 +243,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             "config",
             json!({
                 "directory": root,
+                "project": proposed.manifest.id,
                 "target": result.target,
                 "applied": result.apply,
                 "checkoutPrepared": result.checkout,

@@ -51,7 +51,12 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         command
             .arg(installer.path())
             .arg("--install-dir")
-            .arg(&install_dir);
+            .arg(&install_dir)
+            .env("AGENTENV_INSTALL_OPERATION", "UPGRADE")
+            .env("AGENTENV_PREVIOUS_VERSION", env!("CARGO_PKG_VERSION"));
+        if args.quiet {
+            command.env("AGENTENV_INSTALL_QUIET", "1");
+        }
         if let Some(tag) = tag {
             command.arg("--tag").arg(tag);
         }
@@ -89,7 +94,12 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .arg(&install_dir)
             .arg("-ParentPid")
             .arg(std::process::id().to_string())
-            .arg("-CleanupSelf");
+            .arg("-CleanupSelf")
+            .env("AGENTENV_INSTALL_OPERATION", "UPGRADE")
+            .env("AGENTENV_PREVIOUS_VERSION", env!("CARGO_PKG_VERSION"));
+        if args.quiet {
+            command.env("AGENTENV_INSTALL_QUIET", "1");
+        }
         if let Some(tag) = tag {
             command.arg("-Tag").arg(tag);
         }

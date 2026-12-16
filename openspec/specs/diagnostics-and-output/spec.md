@@ -12,6 +12,49 @@ Running `agentenv` without arguments SHALL display help and exit successfully. H
 
 ## Requirements
 
+### Requirement: Use a consistent console operation report
+
+Human-readable results for install, upgrade, config, apply, doctor, workspace load,
+unload and cleanup, and agent start SHALL use the AgentEnv TUI brand header,
+an operation badge, a short sequence of completed steps, and a summary with
+fields relevant to the operation. The header SHALL precede the steps in the
+report. The summary SHALL distinguish success, preview, cancellation and failure.
+Reports SHALL preserve useful change details and actionable error context.
+
+The header SHALL show the green `>_` symbol, bold `agentenv`, a violet badge
+and a green rule. Success, warning and failure markers SHALL be distinguishable
+without color. Color SHALL respect terminal detection and `NO_COLOR`.
+Interactive operations SHALL retain their TUI progress and show the report
+after leaving the alternate screen. Quiet mode SHALL suppress human reports.
+
+Install and upgrade summaries SHALL show the installed version, source commit
+when available, and binary location. Apply and preview SHALL show the project,
+target and change count. Doctor SHALL show the workspace and counts of passed,
+failed and skipped checks. Config SHALL show the project and manifest location.
+Workspace load and unload SHALL identify the workspace when known. Cleanup
+SHALL distinguish removed registrations from preview candidates. Start SHALL
+identify the agent and workspace before handing control to the native agent.
+
+JSON and shell integration output SHALL remain machine-readable. Shell
+initializers and workspace shell commands SHALL keep stdout suitable for
+evaluation, with human reports on stderr when appropriate. Native agent output
+SHALL remain untouched.
+
+#### Scenario: Apply completes in the terminal
+
+- **WHEN** an interactive apply finishes and the user leaves the progress view
+- **THEN** the console shows the APPLY header, completed steps and project summary
+
+#### Scenario: A workspace operation fails
+
+- **WHEN** an operation fails
+- **THEN** the report shows the operation header, failure and available corrective details
+
+#### Scenario: Shell integration evaluates output
+
+- **WHEN** a shell evaluates workspace command output
+- **THEN** stdout contains only shell code and any human report goes to stderr
+
 ### Requirement: Report actions and remedies
 
 All AgentEnv commands and messages SHALL be in English. Human-readable apply and start output SHALL identify selected private and code paths and significant actions. Errors SHALL name the affected path, value, or native operation and give a concrete correction where possible.
@@ -36,7 +79,7 @@ Interactive `agentenv apply`, `agentenv doctor`, and `agentenv workspace cleanup
 
 ### Requirement: Explain project configuration errors first
 
-A human-readable configuration error SHALL begin with `Project configuration error`, followed by its details and, where available, the `project.yaml` path and line, field, expected value or form, actual value, and a corrective action. YAML parser errors SHALL use the parser's source location. Semantic validation errors SHALL use the corresponding manifest field and list item.
+A human-readable configuration error SHALL show `Project configuration error` in the summary after the operation header. It SHALL include its details and, where available, the `project.yaml` path and line, field, expected value or form, actual value, and a corrective action. YAML parser errors SHALL use the parser's source location. Semantic validation errors SHALL use the corresponding manifest field and list item.
 
 #### Scenario: Invalid repository value
 

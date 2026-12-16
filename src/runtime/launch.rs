@@ -50,6 +50,26 @@ pub fn launch(
     workspace: Option<&Workspace>,
     verbose: bool,
 ) -> Result<i32> {
+    launch_with_report(
+        agent,
+        args,
+        project_root,
+        invocation_dir,
+        workspace,
+        verbose,
+        || {},
+    )
+}
+
+pub fn launch_with_report(
+    agent: &str,
+    args: &[String],
+    project_root: &Path,
+    invocation_dir: &Path,
+    workspace: Option<&Workspace>,
+    verbose: bool,
+    before_launch: impl FnOnce(),
+) -> Result<i32> {
     let native = match agent {
         "codex" => "codex",
         "claude" | "claude-code" => "claude",
@@ -156,6 +176,7 @@ pub fn launch(
             .args(["--strict-mcp-config", "--setting-sources", "user"])
             .args(args);
     }
+    before_launch();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

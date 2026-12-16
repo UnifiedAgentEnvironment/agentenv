@@ -79,6 +79,18 @@ mod unix {
             "{}",
             String::from_utf8_lossy(&first.stderr)
         );
+        let report = String::from_utf8_lossy(&first.stdout);
+        for label in [
+            ">_",
+            "agentenv",
+            "INSTALL",
+            "Installation complete",
+            "Version",
+            "Commit",
+            "Binary",
+        ] {
+            assert!(report.contains(label), "{report}");
+        }
         assert_eq!(version(), "1.0");
         let profile = home.join(".zshrc");
         assert!(fs::read_to_string(&profile)

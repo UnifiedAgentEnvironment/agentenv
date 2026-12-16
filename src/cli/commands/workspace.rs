@@ -84,14 +84,31 @@ fn load(args: &Args) -> Result<i32> {
     let config = config::load(&selected.config_root)?;
     let refreshed = workspace::get(&selected.config_root)?
         .ok_or_else(|| err(10, "Workspace registration disappeared during apply"))?;
-    let shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
+    let mut shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
     if let Some(view) = &mut progress {
         view.note("Shell environment prepared")?;
         view.complete()?;
     }
     drop(progress);
+    if !args.quiet {
+        let report = super::super::presentation::render_report(
+            "LOAD",
+            &[
+                ("Resolved workspace", true),
+                ("Refreshed project configuration", true),
+                ("Applied shell environment", true),
+            ],
+            &[],
+            "Workspace loaded",
+            &[
+                ("Project".into(), refreshed.project_id),
+                ("Target".into(), checkout.display().to_string()),
+            ],
+            true,
+        );
+        workspace_shell::append_report(shell, &mut shell_code, &report);
+    }
     print!("{shell_code}");
-    eprintln!("Workspace '{}' loaded and applied.", refreshed.project_id);
     Ok(0)
 }
 
@@ -103,7 +120,23 @@ fn unload(args: &Args) -> Result<i32> {
     if !names.is_empty() {
         return Err(err(2, "Usage: agentenv workspace unload"));
     }
-    print!("{}", workspace_shell::unload(shell)?);
+    let mut code = workspace_shell::unload(shell)?;
+    if !args.quiet {
+        let project = std::env::var("AGENTENV_WORKSPACE_NAME").unwrap_or_else(|_| "unknown".into());
+        let report = super::super::presentation::render_report(
+            "UNLOAD",
+            &[
+                ("Resolved loaded workspace", true),
+                ("Restored shell environment", true),
+            ],
+            &[],
+            "Workspace unloaded",
+            &[("Project".into(), project)],
+            true,
+        );
+        workspace_shell::append_report(shell, &mut code, &report);
+    }
+    print!("{code}");
     Ok(0)
 }
 
@@ -112,6 +145,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         None if args.command.len() == 1 => load(args),
         Some("--shell") => load(args),
         Some("shell-init") if args.command.len() == 2 && !args.json => {
+            if !args.quiet {
+                super::super::presentation::report("SHELL", &[("Prepared integration instructions", true)],
+                    &[], "Workspace shell integration", &[], false);
+            }
             print!("{}", workspace_shell::instructions());
             Ok(0)
         }

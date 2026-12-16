@@ -18,7 +18,7 @@ fn print_help() {
             format::paint(&format!("{name:<COMMAND_WIDTH$}"), Tone::Info, false)
         );
     }
-    format::heading("agentenv");
+    presentation::banner("HELP");
     println!("  Manage project configurations and launch isolated coding agents.");
     format::heading("Usage");
     println!(
@@ -139,7 +139,7 @@ fn parse() -> Result<Args> {
     })
 }
 
-use presentation::{detail, emit};
+use presentation::emit;
 
 fn cwd() -> Result<PathBuf> {
     std::env::current_dir().map_err(|e| err(10, format!("Cannot read current directory: {e}")))

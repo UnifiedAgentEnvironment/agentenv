@@ -12,6 +12,30 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$operation = if ($env:AGENTENV_INSTALL_OPERATION -eq 'UPGRADE') { 'UPGRADE' } else { 'INSTALL' }
+$reportQuiet = $env:AGENTENV_INSTALL_QUIET -eq '1'
+$green = ''; $violet = ''; $bold = ''; $reset = ''
+if ($null -eq $env:NO_COLOR -and ((-not [Console]::IsOutputRedirected) -or ($env:CLICOLOR_FORCE -and $env:CLICOLOR_FORCE -ne '0')) -and $env:TERM -ne 'dumb') {
+    $escape = [char]27
+    $green = "${escape}[1;38;2;163;230;53m"
+    $violet = "${escape}[1;38;2;139;92;246m"
+    $bold = "${escape}[1m"
+    $reset = "${escape}[0m"
+}
+function Write-ReportLine([string] $Line) {
+    if (-not $reportQuiet) { Write-Host $Line }
+}
+function Write-ReportStep([string] $Step) {
+    Write-ReportLine "  ${green}✓${reset}  $Step"
+}
+trap {
+    [Console]::Error.WriteLine("  ✗  $operation failed`n`n  Reason      $($_.Exception.Message)")
+    exit 1
+}
+Write-ReportLine "  ${green}>_${reset} │  ${bold}agentenv${reset}                                        ${violet}╭───────────╮${reset}"
+Write-ReportLine ("  " + (' ' * 54) + "${violet}│  {0,-7}  │${reset}" -f $operation)
+Write-ReportLine "  ${green}──────────────────────────────────────────────────────${reset}${violet}╰───────────╯${reset}"
+Write-ReportLine ''
 if ($Tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
     throw "Invalid release tag: $Tag"
 }
@@ -67,7 +91,7 @@ try {
             if ($LASTEXITCODE -eq 0) { $token = ($tokenOutput | Out-String).Trim() }
         }
         if (-not $token) {
-            Write-Host 'Skipping build upgrade: no GitHub authentication is available.'
+            Write-ReportLine '  !  Build upgrade skipped: GitHub authentication is unavailable.'
             return
         }
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
@@ -110,6 +134,7 @@ try {
         Invoke-WebRequest -Uri "$releaseUrl/$asset.sha256" -OutFile $checksumFile -UseBasicParsing
     }
 
+    Write-ReportStep 'Downloaded release and checksum'
     $checksumText = Get-Content -LiteralPath $checksumFile -Raw
     if ($checksumText -notmatch '^\s*([0-9a-fA-F]{64})\b') {
         throw "Release checksum for $asset is invalid."
@@ -127,6 +152,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not $version) {
         throw 'Downloaded binary did not pass its version check.'
     }
+    Write-ReportStep 'Verified checksum and version'
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
@@ -160,7 +186,8 @@ try {
         Move-Item -LiteralPath $staged -Destination $destination
     }
     $staged = $null
-    Write-Host "Installed AgentEnv $version at $destination"
+    Write-ReportStep 'Installed binary'
+    $shellNote = ''
 
     if ($windows) {
         $separator = [System.IO.Path]::PathSeparator
@@ -175,7 +202,7 @@ try {
             $env:Path += "$separator$InstallDir"
         }
     } elseif ($InstallDir -notin @($env:PATH -split [regex]::Escape([string][System.IO.Path]::PathSeparator))) {
-        Write-Host "Add $InstallDir to PATH in your shell profile, then open a new terminal."
+        $shellNote = "Add $InstallDir to PATH or open a new terminal"
     }
     if (-not $NoShellIntegration) {
         $profilePath = $PROFILE.CurrentUserAllHosts
@@ -191,7 +218,7 @@ try {
             }
         }
         if ($alreadyConfigured) {
-            Write-Host "Shell integration already exists in $profilePath."
+            $shellNote = "Already configured in $profilePath"
         } else {
             New-Item -ItemType Directory -Path (Split-Path -Parent $profilePath) -Force | Out-Null
             $quotedDir = $InstallDir.Replace("'", "''")
@@ -206,9 +233,33 @@ Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
 # <<< agentenv workspace shell integration <<<
 '@
             Add-Content -LiteralPath $profilePath -Value $block.Replace('__AGENTENV_DIR__', $quotedDir) -Encoding UTF8
-            Write-Host "Added shell integration to $profilePath. Open a new PowerShell session to use workspace load/unload."
+            $shellNote = "Added to $profilePath; open a new PowerShell session"
         }
     }
+    $releaseVersion = $version
+    $commit = 'unavailable'
+    if ($version -match '^(.*?) - hash: (.+)$') {
+        $releaseVersion = $Matches[1]
+        $commit = $Matches[2]
+    }
+    Write-ReportLine ''
+    Write-ReportLine "  ${green}───────────────────────────────────────────────────────────────────${reset}"
+    Write-ReportLine ''
+    if ($operation -eq 'UPGRADE') {
+        Write-ReportLine '  Upgrade complete'
+        Write-ReportLine ''
+        $previous = if ($env:AGENTENV_PREVIOUS_VERSION) { $env:AGENTENV_PREVIOUS_VERSION } else { 'unknown' }
+        Write-ReportLine ("  {0,-11} {1}" -f 'Previous', $previous)
+    } else {
+        Write-ReportLine '  Installation complete'
+        Write-ReportLine ''
+        Write-ReportLine ("  {0,-11} {1}" -f 'Platform', "$architecture-$platform")
+    }
+    Write-ReportLine ("  {0,-11} {1}" -f 'Version', $releaseVersion)
+    Write-ReportLine ("  {0,-11} {1}" -f 'Commit', $commit)
+    Write-ReportLine ("  {0,-11} {1}" -f 'Binary', $destination)
+    if ($shellNote) { Write-ReportLine ("  {0,-11} {1}" -f 'Shell', $shellNote) }
+    Write-ReportLine ''
 } finally {
     if ($staged -and (Test-Path -LiteralPath $staged)) {
         Remove-Item -LiteralPath $staged -Force

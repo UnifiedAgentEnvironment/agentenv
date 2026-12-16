@@ -26,20 +26,32 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     };
     let root = workspace.target_root.as_ref().expect("loadable checkout");
     let invocation = cwd()?;
-    detail(
-        args,
-        format!(
-            "Starting in workspace '{}' at {}",
-            workspace.project_id,
-            root.display()
-        ),
-    );
-    runtime::launch(
+    runtime::launch_with_report(
         agent,
         &args.command[2..],
         root,
         &invocation,
         Some(&workspace),
-        !args.quiet && !args.json,
+        false,
+        || {
+            if !args.quiet && !args.json {
+                super::super::presentation::report(
+                    "START",
+                    &[
+                        ("Resolved workspace", true),
+                        ("Prepared agent environment", true),
+                        ("Launching native agent", true),
+                    ],
+                    &[],
+                    "Agent session",
+                    &[
+                        ("Project".into(), workspace.project_id.clone()),
+                        ("Agent".into(), agent.clone()),
+                        ("Directory".into(), root.display().to_string()),
+                    ],
+                    true,
+                );
+            }
+        },
     )
 }

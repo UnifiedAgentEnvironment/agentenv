@@ -89,14 +89,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         view.note(format!("Target: {}", target.display()))?;
         view.advance()?;
     }
-    detail(
-        args,
-        format!(
-            "Applying configuration to checkout {} from {}",
-            target.display(),
-            config.root.display()
-        ),
-    );
     let current = workspace::preview(&config.root)?;
     if let Some(view) = &mut progress {
         view.note("Reconciling managed files and links")?;
@@ -169,10 +161,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             return Err(err(code, format!("Apply completed with diagnostic failures: {}. Run 'agentenv doctor' for details.",
                 failed.join(", "))));
         }
-        detail(
-            args,
-            format!("Validated {} diagnostic checks", checks.len()),
-        );
         if let Some(view) = &mut progress {
             view.note(format!("{} diagnostic checks passed", checks.len()))?;
         }

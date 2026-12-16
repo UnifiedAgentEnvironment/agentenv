@@ -13,8 +13,34 @@ Use --no-shell-integration to leave the shell profile unchanged.
 EOF
 }
 
+operation=${AGENTENV_INSTALL_OPERATION:-INSTALL}
+[ "$operation" = UPGRADE ] || operation=INSTALL
+header_printed=no
+green= violet= bold= reset=
+if [ -z "${NO_COLOR+x}" ] && { [ -t 1 ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; } && [ "${TERM:-}" != dumb ]; then
+    green=$(printf '\033[1;38;2;163;230;53m')
+    violet=$(printf '\033[1;38;2;139;92;246m')
+    bold=$(printf '\033[1m')
+    reset=$(printf '\033[0m')
+fi
+
+report_header() {
+    [ "${AGENTENV_INSTALL_QUIET:-0}" = 1 ] && return
+    [ "$header_printed" = no ] || return
+    header_printed=yes
+    printf '  %s>_%s │  %sagentenv%s                                        %s╭───────────╮%s\n' "$green" "$reset" "$bold" "$reset" "$violet" "$reset"
+    printf '  %54s%s│  %-7s  │%s\n' '' "$violet" "$operation" "$reset"
+    printf '  %s%s%s%s╰───────────╯%s\n\n' "$green" '──────────────────────────────────────────────────────' "$reset" "$violet" "$reset"
+}
+
+report_step() {
+    [ "${AGENTENV_INSTALL_QUIET:-0}" = 1 ] && return
+    printf '  %s✓%s  %s\n' "$green" "$reset" "$1"
+}
+
 fail() {
-    printf 'agentenv installer: %s\n' "$*" >&2
+    if [ "$header_printed" = no ]; then report_header >&2; fi
+    printf '\n  ✗  %s failed\n\n  Reason      %s\n' "$operation" "$*" >&2
     exit 1
 }
 
@@ -62,6 +88,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+report_header
 if [ "$build_given" = yes ]; then
     case $build_run in *[!0-9]*|'') fail "invalid GitHub Actions run ID: $build_run" ;; esac
     [ "$tag_given" = no ] || fail 'provide either --tag or --build, not both'
@@ -125,7 +152,9 @@ if [ "$build_given" = yes ]; then
         token=$(gh auth token --hostname github.com 2>/dev/null || true)
     fi
     if [ -z "$token" ]; then
-        printf '%s\n' 'Skipping build upgrade: no GitHub authentication is available.'
+        if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
+            printf '  !  Build upgrade skipped: GitHub authentication is unavailable.\n\n'
+        fi
         exit 0
     fi
     command -v unzip >/dev/null 2>&1 || fail 'unzip is required to install an Actions build'
@@ -184,6 +213,7 @@ else
     download "$release_url/$asset.sha256" "$temporary/$asset.sha256" || fail "cannot download $asset.sha256 from $release_url"
 fi
 
+report_step 'Downloaded release and checksum'
 expected=$(awk 'NR == 1 { print $1 }' "$temporary/$asset.sha256" | tr '[:upper:]' '[:lower:]')
 case $expected in
     *[!0-9a-f]*|'') fail 'release checksum is invalid' ;;
@@ -202,6 +232,7 @@ fi
 
 chmod 755 "$temporary/$asset" || fail 'cannot make downloaded binary executable'
 version=$("$temporary/$asset" --version) || fail 'downloaded binary did not pass its version check'
+report_step 'Verified checksum and version'
 mkdir -p "$install_dir" || fail "cannot create $install_dir"
 install_dir=$(cd "$install_dir" && pwd -P) || fail 'cannot resolve installation directory'
 staged=$(mktemp "$install_dir/.agentenv-install.XXXXXX") || fail "cannot stage binary in $install_dir"
@@ -210,7 +241,8 @@ chmod 755 "$staged" || fail 'cannot make staged binary executable'
 destination=$install_dir/agentenv$extension
 mv -f "$staged" "$destination" || fail "cannot replace $destination"
 staged=
-printf 'Installed AgentEnv %s at %s\n' "$version" "$destination"
+report_step 'Installed binary'
+shell_note=
 
 shell_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -229,7 +261,7 @@ if [ "$shell_integration" = yes ]; then
             ;;
         *)
             profile=
-            printf 'Shell integration is available for bash and zsh. Current shell %s was not changed.\n' "$shell_name"
+            shell_note="Configure shell integration manually for $shell_name"
             ;;
     esac
     if [ -n "$profile" ]; then
@@ -250,7 +282,7 @@ if [ "$shell_integration" = yes ]; then
             fi
         fi
         if [ -n "$existing_profile" ]; then
-            printf 'Shell integration already exists in %s.\n' "$existing_profile"
+            shell_note="Already configured in $existing_profile"
         else
             mkdir -p "$(dirname "$profile")" || fail "cannot create shell profile directory"
             {
@@ -259,12 +291,28 @@ if [ "$shell_integration" = yes ]; then
                 printf 'eval "$(agentenv workspace shell-init %s)"\n' "$shell_name"
                 printf '# <<< agentenv workspace shell integration <<<\n'
             } >> "$profile" || fail "cannot write shell integration to $profile"
-            printf 'Added shell integration to %s. Open a new terminal or source the profile.\n' "$profile"
+            shell_note="Added to $profile; open a new terminal"
         fi
     fi
 fi
 
 case :$PATH: in
     *:"$install_dir":*) ;;
-    *) printf 'Current terminal: add %s to PATH or open a new terminal.\n' "$install_dir" ;;
+    *) shell_note="${shell_note:+$shell_note. }Add $install_dir to PATH or open a new terminal" ;;
 esac
+
+if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
+    case $version in
+        *' - hash: '*) release_version=${version%% - hash: *}; commit=${version#* - hash: } ;;
+        *) release_version=$version; commit=unavailable ;;
+    esac
+    printf '\n  %s%s%s\n\n' "$green" '───────────────────────────────────────────────────────────────────' "$reset"
+    if [ "$operation" = UPGRADE ]; then
+        printf '  Upgrade complete\n\n  Previous    %s\n' "${AGENTENV_PREVIOUS_VERSION:-unknown}"
+    else
+        printf '  Installation complete\n\n  Platform    %s\n' "$target"
+    fi
+    printf '  Version     %s\n  Commit      %s\n  Binary      %s\n' "$release_version" "$commit" "$destination"
+    [ -z "$shell_note" ] || printf '  Shell       %s\n' "$shell_note"
+    printf '\n'
+fi

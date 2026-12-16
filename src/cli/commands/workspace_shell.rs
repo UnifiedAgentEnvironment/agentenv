@@ -41,6 +41,15 @@ fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+pub(super) fn append_report(shell: Shell, code: &mut String, report: &str) {
+    match shell {
+        Shell::Bash | Shell::Zsh => {
+            code.push_str(&format!("printf '%s' {} >&2\n", sh_quote(report)))
+        }
+        Shell::Power => code.push_str(&format!("[Console]::Error.Write({})\n", ps_quote(report))),
+    }
+}
+
 fn valid_key(key: &str) -> bool {
     let mut chars = key.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
