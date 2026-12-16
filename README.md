@@ -3,7 +3,7 @@
 [![Build AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml)
 [![Release AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml/badge.svg?event=release)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml)
 
-**Version:** 1.3
+**Version:** 1.4
 
 AgentEnv distributes a complete, project-specific configuration and starts Codex or Claude Code inside the resulting workspace. It brings agent settings, MCP servers, plugins, skills, instructions, environment variables, and Git behavior together from a project manifest, declared Marketplaces, and a code checkout. Apply tracks the files it manages so later runs can reconcile configuration changes safely.
 
