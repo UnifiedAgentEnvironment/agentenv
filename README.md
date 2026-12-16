@@ -131,6 +131,7 @@ marketplaces:
     source: organization/marketplace
     agentenv: true
     plugins: true
+    artefacts: [agents, plugins, skills]
 plugins:
   - id: shared-tools@marketplace-name
 project:
@@ -162,6 +163,8 @@ project:
 | `local` | Directory path, absolute or relative to `project.yaml` | `./skills`, `/srv/marketplace` |
 
 SSH remotes use the machine's Git and SSH configuration. Git-backed repositories and marketplaces can select a branch, tag, or commit with `ref`; marketplaces can also set `sparse`. A local repository or marketplace cannot set `ref`. A skill's `name` must match the name in its `SKILL.md` frontmatter. To distribute shared settings, configure a Marketplace with `agentenv: true` and a forced profile.
+
+When saving from the configuration UI, `artefacts` records the catalog kinds found in the resolved Marketplace (`agents`, `plugins`, `mcp`, `skills`). Unresolved or absent kinds are omitted. The `agentenv` and `plugins` switches still control profile and native plugin integration.
 
 ## Conformance profiles and policy hooks
 

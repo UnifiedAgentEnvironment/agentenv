@@ -596,6 +596,43 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
     }
 }
 
+fn marketplace_signature(entry: &Value) -> String {
+    let (kind, source, reference) = marketplace_parts(entry);
+    let sparse = get(entry, "sparse").and_then(Value::as_str);
+    format!(
+        "{kind}|{source}|{}|{}|{}",
+        reference.as_deref().unwrap_or(""),
+        sparse.unwrap_or(""),
+        serde_yaml::to_string(entry).unwrap_or_default()
+    )
+}
+
+fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<String> {
+    let mut snapshot = yaml.clone();
+    if let Some(markets) = snapshot
+        .get_mut(key("marketplaces"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for (index, entry) in markets.iter_mut().enumerate() {
+            let signature = marketplace_signature(entry);
+            let resolved = infos
+                .get(index)
+                .filter(|info| info.status == "Ready" && info.signature == signature);
+            if let Some(map) = entry.as_mapping_mut() {
+                map.remove(key("artefacts"));
+                if let Some(info) = resolved.filter(|info| !info.artefacts.is_empty()) {
+                    map.insert(
+                        key("artefacts"),
+                        Value::Sequence(info.artefacts.iter().map(|kind| key(kind)).collect()),
+                    );
+                }
+            }
+        }
+    }
+    config::serialize_manifest(snapshot)
+        .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))
+}
+
 fn refresh_marketplaces(
     tui: &mut Tui,
     root: &Path,
@@ -615,12 +652,7 @@ fn refresh_marketplaces(
     for (i, entry) in entries.iter().enumerate() {
         let (kind, source, reference) = marketplace_parts(entry);
         let sparse = get(entry, "sparse").and_then(Value::as_str);
-        let signature = format!(
-            "{kind}|{source}|{}|{}|{}",
-            reference.as_deref().unwrap_or(""),
-            sparse.unwrap_or(""),
-            serde_yaml::to_string(entry).unwrap_or_default()
-        );
+        let signature = marketplace_signature(entry);
         if let Some(cached) = previous.get(i).filter(|info| info.signature == signature) {
             result.push(cached.clone());
             continue;
@@ -3579,8 +3611,7 @@ pub fn run(
                 }
                 apply_form(&mut yaml, form);
             }
-            let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
-                .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
+            let serialized = serialize_project_config(&yaml, &infos)?;
             if let Err(error) = config::validate_text(root, &serialized) {
                 tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
                 notice.clear();
@@ -3650,8 +3681,7 @@ pub fn run(
                 return Ok(None);
             }
             if let Some(choice @ (0 | 1)) = choice {
-                let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
-                    .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
+                let serialized = serialize_project_config(&yaml, &infos)?;
                 let proposed = match config::validate_text(root, &serialized) {
                     Ok(proposed) => proposed,
                     Err(error) => {
@@ -5410,8 +5440,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     &["Save and apply", "Save only", "Continue editing"],
                 )?;
                 if let Some(choice @ (0 | 1)) = choice {
-                    let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
-                        .map_err(|e| err(11, format!("Cannot serialize project.yaml: {e}")))?;
+                    let serialized = serialize_project_config(&yaml, &infos)?;
                     if let Err(error) = config::validate_text(root, &serialized) {
                         let _ = tui.confirm("CONFIG", &error.message, &["Continue editing"])?;
                         notice = error.message;
@@ -5864,6 +5893,26 @@ mod project_settings_form_tests {
 #[cfg(test)]
 mod marketplace_selection_tests {
     use super::*;
+
+    #[test]
+    fn saving_only_includes_resolved_artefacts_for_the_current_source() {
+        let yaml: Value = serde_yaml::from_str(
+            "marketplaces:\n  - type: local\n    source: ./market\n    artefacts: [agents, mcp]\n",
+        )
+        .unwrap();
+        let entry = &yaml["marketplaces"][0];
+        let mut info = MarketplaceInfo {
+            signature: marketplace_signature(entry),
+            status: "Ready".into(),
+            artefacts: vec!["plugins".into(), "skills".into()],
+            ..Default::default()
+        };
+        let text = serialize_project_config(&yaml, &[info.clone()]).unwrap();
+        assert!(text.contains("artefacts: [plugins, skills]"), "{text}");
+        info.signature = "old source".into();
+        let text = serialize_project_config(&yaml, &[info]).unwrap();
+        assert!(!text.contains("artefacts:"), "{text}");
+    }
 
     #[test]
     fn catalog_respects_marketplace_capabilities() {

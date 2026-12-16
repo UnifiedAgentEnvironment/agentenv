@@ -1,7 +1,7 @@
 use crate::config::git_source;
 use crate::{err, Result};
 use serde_yaml::Value as Yaml;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +17,7 @@ pub struct MarketplaceInfo {
     pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
     pub skills: Vec<String>,
+    pub artefacts: Vec<String>,
     pub skill_descriptions: BTreeMap<String, String>,
     pub status: String,
     pub output: Vec<String>,
@@ -309,7 +310,13 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
             }
         }
     }
-    fn scan_skills(path: &Path, info: &mut MarketplaceInfo, depth: usize) {
+    fn scan_catalog(
+        root: &Path,
+        path: &Path,
+        info: &mut MarketplaceInfo,
+        found: &mut BTreeSet<&'static str>,
+        depth: usize,
+    ) {
         if depth > 6 {
             return;
         }
@@ -321,8 +328,13 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
             if path.file_name().is_some_and(|s| s == ".git") {
                 continue;
             }
-            if path.is_dir() {
-                scan_skills(&path, info, depth + 1);
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                scan_catalog(root, &path, info, found, depth + 1);
+            } else if !file_type.is_file() {
+                continue;
             } else if path.file_name().is_some_and(|s| s == "SKILL.md") {
                 if let Ok(bytes) = fs::read(path) {
                     if let Some((name, description)) = crate::workspace::skill_metadata(&bytes) {
@@ -334,10 +346,58 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                         }
                     }
                 }
+            } else {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                let in_agents = relative
+                    .components()
+                    .any(|part| part.as_os_str() == "agents");
+                if in_agents
+                    && path.extension().is_some_and(|ext| {
+                        matches!(ext.to_str(), Some("md" | "toml" | "json" | "yaml" | "yml"))
+                    })
+                {
+                    found.insert("agents");
+                }
+                if path.file_name().is_some_and(|name| {
+                    matches!(
+                        name.to_str(),
+                        Some(".mcp.json" | "mcp.json" | "plugin.json")
+                    )
+                }) {
+                    if let Ok(bytes) = fs::read(&path) {
+                        if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            if data.get("mcpServers").is_some_and(|servers| {
+                                servers
+                                    .as_object()
+                                    .is_some_and(|entries| !entries.is_empty())
+                                    || servers.as_str().is_some_and(|path| !path.is_empty())
+                            }) || (path
+                                .file_name()
+                                .is_some_and(|name| name == ".mcp.json" || name == "mcp.json")
+                                && data.get("mcpServers").is_none()
+                                && data.as_object().is_some_and(|entries| !entries.is_empty()))
+                            {
+                                found.insert("mcp");
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    scan_skills(root, &mut info, 0);
+    let mut found = BTreeSet::new();
+    scan_catalog(root, root, &mut info, &mut found, 0);
+    if !info.plugins.is_empty() {
+        found.insert("plugins");
+    }
+    if !info.skills.is_empty() {
+        found.insert("skills");
+    }
+    info.artefacts = ["agents", "plugins", "mcp", "skills"]
+        .into_iter()
+        .filter(|kind| found.contains(kind))
+        .map(str::to_owned)
+        .collect();
     info.plugins.sort();
     info.profiles.sort();
     info.skills.sort();
@@ -512,12 +572,32 @@ mod tests {
             "---\nname: demo-skill\n---\n",
         )
         .unwrap();
+        fs::create_dir_all(root.join(".agentenv/agents/codex")).unwrap();
+        fs::write(
+            root.join(".agentenv/agents/codex/config.toml"),
+            "model = 'test'\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"demo":{"command":"demo"}}}"#,
+        )
+        .unwrap();
         let alias = temp.path().join("alias");
         symlink(&root, &alias).unwrap();
         let info = inspect(&alias, "test".into());
         assert_eq!(info.profiles.len(), 1);
         assert_eq!(info.plugins.len(), 1);
         assert_eq!(info.skills, vec!["demo-skill"]);
+        assert_eq!(info.artefacts, vec!["agents", "plugins", "mcp", "skills"]);
+    }
+
+    #[test]
+    fn empty_catalogs_do_not_report_artefacts() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+        let info = inspect(temp.path(), "test".into());
+        assert!(info.artefacts.is_empty());
     }
 
     #[test]

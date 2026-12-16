@@ -41,26 +41,28 @@ pub fn normalize_manifest(mut value: Value) -> Value {
             let Some(map) = market.as_mapping_mut() else {
                 continue;
             };
-            let Some(artifacts) = map.remove(yaml_key("artefacts")) else {
+            let Some(artifacts) = map.get(yaml_key("artefacts")).cloned() else {
                 continue;
             };
-            // Preserve the effective native plugin setting from older manifests.
+            // Convert the former boolean-object representation to catalog kinds.
             if let Some(items) = artifacts.as_sequence() {
-                let plugins_selected = if items.iter().any(Value::is_mapping) {
-                    !items
-                        .iter()
-                        .any(|item| item.get("plugins").and_then(Value::as_bool) == Some(false))
-                } else {
-                    items.iter().any(|item| item.as_str() == Some("plugins"))
-                };
-                let enabled = map
-                    .get(yaml_key("plugins"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                map.insert(
-                    yaml_key("plugins"),
-                    Value::Bool(enabled && plugins_selected),
-                );
+                if items.iter().any(Value::is_mapping) {
+                    let mut kinds = Vec::new();
+                    for item in items {
+                        if let Some(fields) = item.as_mapping() {
+                            for (kind, enabled) in fields {
+                                if enabled.as_bool() == Some(true) {
+                                    kinds.push(kind.clone());
+                                } else if kind.as_str() == Some("plugins") {
+                                    map.entry(yaml_key("plugins")).or_insert(Value::Bool(false));
+                                }
+                            }
+                        } else if item.is_string() {
+                            kinds.push(item.clone());
+                        }
+                    }
+                    map.insert(yaml_key("artefacts"), Value::Sequence(kinds));
+                }
             }
         }
     }
@@ -238,6 +240,85 @@ pub fn public_manifest(value: Value) -> Value {
     *root = ordered;
     omit_unset_values(&mut value);
     value
+}
+
+/// Emit mapping-owned sequences with two additional spaces of indentation.
+/// libyaml normally emits these as valid but visually indentless sequences.
+pub fn serialize_manifest(value: Value) -> serde_yaml::Result<String> {
+    let manifest = public_manifest(value);
+    let raw = serde_yaml::to_string(&manifest)?;
+    let mut output = String::new();
+    let mut sequence_indents = Vec::<usize>::new();
+    let mut previous_key_indent = None;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let is_sequence = trimmed == "-" || trimmed.starts_with("- ");
+        if !trimmed.is_empty() {
+            while sequence_indents
+                .last()
+                .is_some_and(|base| indent < *base || (indent == *base && !is_sequence))
+            {
+                sequence_indents.pop();
+            }
+            if is_sequence && previous_key_indent == Some(indent) {
+                sequence_indents.push(indent);
+            }
+            output.push_str(&" ".repeat(sequence_indents.len() * 2));
+        }
+        output.push_str(line);
+        output.push('\n');
+        previous_key_indent = if trimmed.ends_with(':') {
+            Some(indent + if is_sequence { 2 } else { 0 })
+        } else {
+            None
+        };
+    }
+    let lines: Vec<_> = output.lines().collect();
+    let mut formatted = String::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if line.trim_start() == "artefacts:" {
+            let indent = line.len() - line.trim_start().len();
+            let mut end = index + 1;
+            let mut kinds = Vec::new();
+            while end < lines.len() {
+                let next = lines[end];
+                let next_indent = next.len() - next.trim_start().len();
+                let Some(kind) = next.trim_start().strip_prefix("- ") else {
+                    break;
+                };
+                if next_indent <= indent {
+                    break;
+                }
+                kinds.push(kind);
+                end += 1;
+            }
+            if !kinds.is_empty()
+                && kinds
+                    .iter()
+                    .all(|kind| matches!(*kind, "agents" | "plugins" | "mcp" | "skills"))
+            {
+                formatted.push_str(&format!(
+                    "{}artefacts: [{}]\n",
+                    " ".repeat(indent),
+                    kinds.join(", ")
+                ));
+                index = end;
+                continue;
+            }
+        }
+        formatted.push_str(line);
+        formatted.push('\n');
+        index += 1;
+    }
+    if serde_yaml::from_str::<Value>(&formatted)? != manifest {
+        return Err(serde::ser::Error::custom(
+            "YAML formatting changed the manifest contents",
+        ));
+    }
+    Ok(formatted)
 }
 
 fn omit_unset_values(value: &mut Value) {
@@ -964,14 +1045,30 @@ mod marketplace_migration_tests {
     use super::*;
 
     #[test]
-    fn legacy_artefacts_are_removed_and_plugin_setting_is_preserved() {
+    fn legacy_artefacts_are_converted_and_plugin_setting_is_preserved() {
         let input: Value = serde_yaml::from_str(
             "marketplaces:\n  - type: local\n    source: market\n    artefacts:\n      - agents: false\n      - plugins: false\n",
         )
         .unwrap();
         let normalized = normalize_manifest(input);
         let market = &normalized["marketplaces"][0];
-        assert!(market.get("artefacts").is_none());
+        assert_eq!(market["artefacts"], Value::Sequence(vec![]));
         assert_eq!(market["plugins"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn public_yaml_indents_nested_sequences_and_round_trips() {
+        let input: Value = serde_yaml::from_str(
+            "agents: [codex, claude-code]\nmarketplaces:\n  - type: local\n    source: ./market\n    artefacts: [agents, plugins, skills]\nproject:\n  repository: {type: local, source: .}\n  paths:\n    - path: frontend\n      skills:\n        - type: local\n          source: ./skills\n          name: example\n",
+        ).unwrap();
+        let expected = public_manifest(input.clone());
+        let text = serialize_manifest(input).unwrap();
+        assert!(text.contains("agents:\n  - id: codex"), "{text}");
+        assert!(text.contains("  - type: local"), "{text}");
+        assert!(
+            text.contains("artefacts: [agents, plugins, skills]"),
+            "{text}"
+        );
+        assert_eq!(serde_yaml::from_str::<Value>(&text).unwrap(), expected);
     }
 }

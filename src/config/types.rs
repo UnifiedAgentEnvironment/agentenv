@@ -39,6 +39,8 @@ pub struct Marketplace {
     pub plugins: bool,
     #[serde(default)]
     pub agents: Vec<String>,
+    #[serde(default)]
+    pub artefacts: Vec<String>,
 }
 impl Marketplace {
     pub fn plugin_enabled(&self) -> bool {
