@@ -14,6 +14,15 @@ Apply SHALL read the named project configuration directory, the configuration of
 
 For `project.repository.type: local`, the resolved Source directory SHALL be the target. Apply SHALL use it directly without cloning or checking out a revision, and SHALL not require a separate `--target`.
 
+### Requirement: Recreate private specification directories
+
+Before a non-preview apply reconciles the checkout, it SHALL recreate missing directories for enabled specifications and documentation in the private project root. OpenSpec SHALL use the configured specification directory and its `specs` subdirectory. Spec Kit SHALL use `.specify` and the private root's `specs` directory. Enabled Arc42 and ADR documentation SHALL use their configured paths. Apply SHALL preserve existing contents, reject paths escaping the private root, and leave disabled directories uncreated. Dry runs SHALL not create directories.
+
+#### Scenario: Apply after a fresh private checkout
+
+- **WHEN** Git has omitted empty specification or documentation directories
+- **THEN** apply recreates the enabled directories locally before continuing
+
 #### Scenario: Repeat apply for a registered workspace
 
 - **WHEN** a project configuration already records an existing checkout and apply runs without `--target`

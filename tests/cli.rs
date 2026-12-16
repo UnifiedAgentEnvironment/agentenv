@@ -1563,6 +1563,70 @@ fn speckit_selects_private_root_without_linking_specify() {
     )));
 }
 
+#[test]
+fn apply_recreates_enabled_private_specification_and_documentation_directories() {
+    let f = Fixture::new(false);
+    fs::remove_dir_all(f.private.join("openspec")).unwrap();
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("  paths:", "  documentation:\n    arc42:\n      enabled: true\n      path: architecture/arc42\n    adr:\n      enabled: true\n      path: docs/adr\n  paths:");
+    f.write_manifest(&manifest);
+    f.apply();
+    for path in [
+        "openspec",
+        "openspec/specs",
+        "architecture/arc42",
+        "docs/adr",
+    ] {
+        assert!(f.private.join(path).is_dir(), "{path}");
+    }
+    f.apply();
+}
+
+#[test]
+fn apply_recreates_speckit_directories_and_skips_disabled_documentation() {
+    let f = Fixture::new(false);
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("path: openspec", "path: .specify")
+        .replace("type: openspec", "type: speckit")
+        .replace("  paths:", "  documentation:\n    arc42:\n      enabled: false\n      path: docs/arc42\n    adr:\n      enabled: false\n      path: docs/adr\n  paths:");
+    f.write_manifest(&manifest);
+    f.apply();
+    assert!(f.private.join(".specify").is_dir());
+    assert!(f.private.join("specs").is_dir());
+    assert!(!f.private.join("docs").exists());
+    assert!(!f.repo.join(".specify").exists());
+}
+
+#[test]
+fn apply_dry_run_does_not_create_private_directories() {
+    let f = Fixture::new(false);
+    fs::remove_dir_all(f.private.join("openspec")).unwrap();
+    let _ = f.run(
+        &f.private,
+        &["apply", "--dry-run", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!f.private.join("openspec").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_does_not_create_documentation_outside_private_root() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new(false);
+    let outside = f._tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, f.private.join("docs")).unwrap();
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("  paths:", "  documentation:\n    arc42:\n      enabled: true\n      path: docs/arc42\n    adr:\n      enabled: false\n      path: docs/adr\n  paths:");
+    f.write_manifest(&manifest);
+    let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(!outside.join("arc42").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn update_can_clone_a_local_git_url_into_new_target() {

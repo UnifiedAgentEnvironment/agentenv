@@ -1,10 +1,13 @@
 mod diagnostics;
+mod directories;
 mod parser;
 mod source;
 mod types;
 mod version;
 
 pub(crate) use diagnostics::ConfigSource;
+pub use directories::prepare_private_directories;
+pub use parser::load_for_apply;
 pub use parser::{
     load, normalize_manifest, public_manifest, serialize_manifest, valid_identifier, validate_text,
 };

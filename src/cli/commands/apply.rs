@@ -35,7 +35,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let private = private
         .or_else(|| registered.as_ref().map(|w| w.config_root.clone()))
         .unwrap_or(cwd()?);
-    let config = config::load(&private)?;
+    let config = if dry_run {
+        config::load(&private)?
+    } else {
+        config::load_for_apply(&private)?
+    };
     let local = config::local_repository(&config)?;
     let target_arg = local
         .clone()
@@ -50,6 +54,12 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let target = match target_arg {
         Some(path) => path,
         None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
+    };
+    let config = if dry_run {
+        config
+    } else {
+        config::prepare_private_directories(&config)?;
+        config::load(&config.root)?
     };
     let mut progress = if !args.json && !args.quiet {
         console::tui::Progress::start_with_config(

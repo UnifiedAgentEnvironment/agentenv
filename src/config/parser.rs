@@ -564,6 +564,14 @@ fn validate_profiles(
 }
 
 pub fn load(root: &Path) -> Result<Config> {
+    load_with_missing_spec_directory(root, false)
+}
+
+pub fn load_for_apply(root: &Path) -> Result<Config> {
+    load_with_missing_spec_directory(root, true)
+}
+
+fn load_with_missing_spec_directory(root: &Path, allow_missing: bool) -> Result<Config> {
     let root = canonical(root).map_err(|error| {
         err(11, error.message)
             .titled("Project configuration error")
@@ -592,15 +600,15 @@ pub fn load(root: &Path) -> Result<Config> {
                 )),
             })
     })?;
-    parse_bytes(root, &bytes)
+    parse_bytes(root, &bytes, allow_missing)
 }
 
 pub fn validate_text(root: &Path, text: &str) -> Result<Config> {
     let root = canonical(root)?;
-    parse_bytes(root, text.as_bytes())
+    parse_bytes(root, text.as_bytes(), false)
 }
 
-fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
+fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> Result<Config> {
     let path = root.join("project.yaml");
     let text = String::from_utf8_lossy(bytes);
     let diagnostic = ConfigSource::new(&path, &text);
@@ -983,7 +991,9 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
             "Set path: .specify and create that directory.",
         ));
     }
-    let spec_dir = if manifest.project.specification.enabled {
+    let spec_dir = if manifest.project.specification.enabled
+        && !(allow_missing && !root.join(spec_path).exists())
+    {
         private_path(&root, spec_path, true).map_err(|error| {
             diagnostic.issue(
                 "project.specification.path",
