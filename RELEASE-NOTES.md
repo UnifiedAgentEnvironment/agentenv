@@ -2,15 +2,33 @@
 
 ## 1.4 – AgentEnv release
 
-Version 1.4 introduces a consistent console format for AgentEnv operations.
+Version 1.4 improves the configuration editor, Marketplace metadata, console reports, and CI builds.
 
 ### Console output
 
-- Add a TUI-inspired header, operation badge, step log and tailored summary to CLI operations.
+- Add a TUI-inspired header with the version and a right-aligned cyan operation name, a step log, and a tailored summary to CLI operations.
+- Size separator lines to the terminal width, with a fallback for redirected output.
 - Show relevant results for config, apply and preview, doctor, workspace load, unload and cleanup, and agent start.
 - Update the POSIX and PowerShell installers and upgrades with the same format, including version, commit and binary location.
 - Present errors with operation context and corrective guidance.
 - Preserve machine-readable JSON and shell integration output, and respect quiet and color settings.
+
+### Configuration interface
+
+- Consolidate Project Settings into a form with inline editing and directory browsing. Keep the local repository target in sync with its source without checking it out again.
+- Simplify Path Configuration with an expandable tree, compact skill details, and clearer profile and plugin information.
+- Align tab, panel, header, footer, and dialog styling. Highlight active entries and tabs consistently and redraw when the terminal is resized.
+- Reserve a stable 14-line Marketplace details panel and keep catalog artefacts informational.
+
+### Project YAML and Marketplace discovery
+
+- Indent YAML sequences by two additional spaces and write Marketplace `artefacts` as a list of discovered kinds, such as `[agents, plugins, skills]`.
+- Omit unresolved or absent artefact kinds. Keep native plugin registration and AgentEnv integration controlled by their respective settings.
+
+### Builds and releases
+
+- Run formatting, Clippy, tests, and a Linux x64 build for development pushes. Pull requests targeting `main` and pushes to `main` run the broader platform matrix.
+- Share CI steps across workflows and publish release assets from the successful `main` build for the tagged commit.
 
 ## 1.3 – AgentEnv release
 
