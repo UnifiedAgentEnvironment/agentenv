@@ -5963,7 +5963,9 @@ mod local_repository_target_tests {
         let mut target = Some(first);
 
         set_repository_source(&mut yaml, "./second".into(), root.path(), &mut target);
-        let expected = fs::canonicalize(second).unwrap();
+        let expected = config::canonical(&second).unwrap();
+        #[cfg(windows)]
+        assert!(!expected.to_string_lossy().starts_with(r"\\?\"));
         assert_eq!(target.as_ref(), Some(&expected));
         assert_eq!(setting_section_rows(&yaml, 6, target.as_deref()).len(), 3);
         let (_, preview) = setting_value_preview(&yaml, 6, 2, target.as_deref());
