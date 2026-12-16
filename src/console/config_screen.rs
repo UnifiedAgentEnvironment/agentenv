@@ -1481,7 +1481,7 @@ fn render_project_paths(
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
     inspector: &InspectorState,
 ) {
-    let [left, right] = tui::config_path_columns(area);
+    let [left, right] = tui::config_navigation_columns(area);
     let (path_rows, selected_row) =
         path_navigation_rows(yaml, selected_path, field_cursor, focus > 0);
     tui::config_list(
@@ -2163,17 +2163,10 @@ fn render_marketplace_config(
             } else {
                 browser.current.display().to_string()
             };
-            let panes = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(24),
-                    Constraint::Length(2),
-                    Constraint::Min(1),
-                ])
-                .split(area);
+            let [left, right] = tui::config_navigation_columns(area);
             tui::config_list(
                 frame,
-                panes[0],
+                left,
                 "MARKETPLACES",
                 &marketplace_config_rows(yaml),
                 selected,
@@ -2182,7 +2175,7 @@ fn render_marketplace_config(
             );
             tui::config_browser(
                 frame,
-                panes[2],
+                right,
                 &path_label,
                 &rows,
                 browser.selected.min(rows.len().saturating_sub(1)),
@@ -2192,18 +2185,11 @@ fn render_marketplace_config(
             return;
         }
     }
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(24),
-            Constraint::Length(2),
-            Constraint::Min(1),
-        ])
-        .split(area);
+    let [left, right] = tui::config_navigation_columns(area);
     let list_rows = marketplace_config_rows(yaml);
     tui::config_list(
         frame,
-        panes[0],
+        left,
         "MARKETPLACES",
         &list_rows,
         selected.min(list_rows.len().saturating_sub(1)),
@@ -2241,7 +2227,7 @@ fn render_marketplace_config(
             Constraint::Length(1),
             Constraint::Min(1),
         ])
-        .split(panes[2]);
+        .split(right);
     let title = selected_entry
         .map(|entry| {
             let (_, source, _) = marketplace_parts(entry);

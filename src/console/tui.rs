@@ -1331,7 +1331,7 @@ pub fn config_settings_columns(area: Rect) -> [Rect; 3] {
     [columns[0], columns[2], columns[4]]
 }
 
-pub fn config_path_columns(area: Rect) -> [Rect; 2] {
+pub fn config_navigation_columns(area: Rect) -> [Rect; 2] {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -2148,7 +2148,7 @@ mod grid_alignment_tests {
     #[test]
     fn path_columns_have_fixed_widths() {
         for width in [100, 140, 200] {
-            let [paths, details] = config_path_columns(Rect::new(0, 0, width, 20));
+            let [paths, details] = config_navigation_columns(Rect::new(0, 0, width, 20));
             assert_eq!(paths.width, 50);
             assert_eq!(details.width, width - 52);
         }
