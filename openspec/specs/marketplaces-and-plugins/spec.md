@@ -14,9 +14,11 @@ An applicable Marketplace has its `plugins` capability enabled, which defaults t
 
 The configuration TUI SHALL refresh the catalog when a Marketplace setting changes and show only enabled profiles, plugins, and skills. Native plugins are registered as whole plugins; their bundled contents remain managed by the native agent.
 
+Catalog discovery SHALL resolve local paths before comparing paths, including temporary directories reached through aliases. The editor SHALL record only discovered artifact kinds in `artefacts` when saving. It SHALL NOT offer artifact kinds as toggle settings or treat MCP servers as separately installable plugins.
+
 Apply SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
 
-Apply SHALL refresh each already registered Git Marketplace without a `ref` through the native agent CLI. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Apply SHALL not refresh already registered native Marketplaces. A failed native refresh SHALL fail apply without removing its registration.
+Apply SHALL refresh each already registered Git Marketplace without a `ref` through the native agent CLI. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Apply SHALL not refresh pinned or local native Marketplaces. A failed native refresh SHALL fail apply without removing its registration.
 
 #### Scenario: Refresh an unpinned Marketplace
 

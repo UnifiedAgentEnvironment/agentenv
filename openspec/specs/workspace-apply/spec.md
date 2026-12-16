@@ -12,6 +12,8 @@ Connect one private project to one local Git checkout without copying private in
 
 Apply SHALL read the named project configuration directory, the configuration of a workspace selected from the current checkout, or the current directory. When that configuration is already bound to a checkout, apply without `--target` SHALL reuse its recorded target, including in noninteractive and JSON mode. It SHALL not clone a repository for an already bound workspace, and it SHALL reject a different or missing target before any clone. For an unbound configuration, apply without `--target` in an interactive terminal SHALL provide a text directory browser supporting navigation, folder creation, existing checkout selection, and a new checkout directory name. Noninteractive or JSON apply of an unbound configuration SHALL require `--target`. A missing or empty target for an unbound configuration SHALL be cloned from `project.repository`; an existing Git worktree SHALL have a matching `origin` and be its root.
 
+For `project.repository.type: local`, the resolved Source directory SHALL be the target. Apply SHALL use it directly without cloning or checking out a revision, and SHALL not require a separate `--target`.
+
 #### Scenario: Repeat apply for a registered workspace
 
 - **WHEN** a project configuration already records an existing checkout and apply runs without `--target`

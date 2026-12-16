@@ -14,7 +14,11 @@ AgentEnv SHALL read and emit manifests conforming to the framework's `project.ya
 
 The runtime MAY normalize this public structure internally. Existing manifests with string agents or `project.environmentVariables`, `project.specification`, `project.documentation`, and `project.plugins` SHALL remain readable. The config editor SHALL save the current public structure.
 
+The editor SHALL indent block sequences two spaces beyond their owning mapping key. It SHALL preserve the manifest's values when formatting and validate the serialized result before saving. Marketplace `artefacts` SHALL be a list of discovered catalog kinds (`agents`, `plugins`, `mcp`, `skills`), preferably in flow style. The editor SHALL omit kinds that were not found or whose source could not be resolved. Legacy boolean-object lists SHALL remain readable. The `agentenv` and `plugins` settings control integration independently of the informational list.
+
 Enabled Arc42 and ADR directories SHALL be linked to each configured checkout project root. Enabling either SHALL add a root AGENTS.md rule identifying available ADR, Arc42, and specification locations and resolving conflicts in the order ADRs > Arc42 > specifications.
+
+Creating a private project SHALL create `docs/arc42` and `docs/adr`, or their configured paths, only when the corresponding specification is enabled.
 
 #### Scenario: Root project
 

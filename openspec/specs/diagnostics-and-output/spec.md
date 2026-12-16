@@ -16,13 +16,15 @@ Running `agentenv` without arguments SHALL display help and exit successfully. H
 
 Human-readable results for install, upgrade, config, apply, doctor, workspace load,
 unload and cleanup, and agent start SHALL use the AgentEnv TUI brand header,
-an operation badge, a short sequence of completed steps, and a summary with
+an operation name, a short sequence of completed steps, and a summary with
 fields relevant to the operation. The header SHALL precede the steps in the
 report. The summary SHALL distinguish success, preview, cancellation and failure.
 Reports SHALL preserve useful change details and actionable error context.
 
-The header SHALL show the green `>_` symbol, bold `agentenv`, a violet badge
-and a green rule. Success, warning and failure markers SHALL be distinguishable
+The header SHALL show the green `>_` symbol, bold `agentenv`, a muted version,
+and a cyan operation name aligned to the right without a badge. Green rules
+SHALL span the terminal width, using a fallback when the width is unavailable.
+Success, warning and failure markers SHALL be distinguishable
 without color. Color SHALL respect terminal detection and `NO_COLOR`.
 Interactive operations SHALL retain their TUI progress and show the report
 after leaving the alternate screen. Quiet mode SHALL suppress human reports.

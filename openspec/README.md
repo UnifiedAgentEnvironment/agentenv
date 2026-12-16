@@ -15,6 +15,7 @@
 - [Standalone skills](specs/standalone-skills/spec.md)
 - [Diagnostics and output](specs/diagnostics-and-output/spec.md)
 - [Installation](specs/installation/spec.md)
+- [Builds and releases](specs/build-and-release/spec.md)
 
 ## Try the CLI
 

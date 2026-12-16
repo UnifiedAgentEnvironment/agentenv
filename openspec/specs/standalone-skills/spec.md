@@ -14,6 +14,8 @@ AgentEnv SHALL resolve declarations in `project.skills` and `project.paths[].ski
 
 AgentEnv SHALL search the source recursively for a `SKILL.md` whose frontmatter `name` matches the declaration and whose description is nonempty. If several files match, it SHALL report all candidate paths. If none match, it SHALL identify the declaration and source. AgentEnv SHALL read source files without modifying them.
 
+A declaration with `type: marketplace` SHALL resolve `source` to the ID of an opted-in registered AgentEnv Marketplace and find the named skill in that source. It SHALL use the same copy, inheritance, and ownership rules as other standalone skills. An unknown or disabled Marketplace SHALL produce an error.
+
 #### Scenario: Resolve a nested skill
 
 - **WHEN** a local skill source contains `packages/frontend/skills/review/SKILL.md` with frontmatter `name: review`

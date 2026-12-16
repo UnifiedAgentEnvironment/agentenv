@@ -4,13 +4,13 @@
 
 ## Purpose
 
-`agentenv config [PROJECT_CONFIG_DIR] [--target DIR]` creates or edits the private project manifest in a full-screen terminal interface. With no path, it uses the current directory or the workspace selected from that directory. The current interface has three top-level tabs: **Project Settings**, **Marketplaces**, and **Project Paths**. Tab and Shift+Tab switch only these tabs. Enter opens or confirms the focused item; Esc backs out within a view, and Esc at the top-level view opens the save/exit dialog. F10 opens that dialog from every tab.
+`agentenv config [PROJECT_CONFIG_DIR] [--target DIR]` creates or edits the private project manifest in a full-screen terminal interface. With no path, it uses the current directory or the workspace selected from that directory. The interface has three top-level tabs: **Project Settings**, **Marketplaces**, and **Path Configuration**. Tab and Shift+Tab switch only these tabs. Enter opens or confirms the focused item; Esc backs out within a view. F10 opens the save/exit dialog from every tab.
 
 ## Requirements
 
 ### Requirement: Path settings and skill details
 
-Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its Path Settings inline. Only one path SHALL be expanded at a time. Left or Esc from Path Settings SHALL collapse it and return focus to the path list.
+Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
 
 Path Settings SHALL show the relative path and display the resolved target directory below a blank line, wrapping long paths. Profile details and hooks SHALL be separated by a blank row. Skill details SHALL use a content-sized lower panel with aligned fields and an optional description below them. Three rows SHALL be reserved for the wrapped description even when it is absent.
 
@@ -26,21 +26,31 @@ The target directory SHALL be machine-local and SHALL NOT be serialized into `pr
 
 The Marketplaces tab SHALL show configured entries by marketplace name and source, without repeating the source type in the list. Users SHALL add entries with `a`, remove the selected entry with `x`, and edit it with Enter. Type SHALL be the first editable field, before Source, because the source editor depends on the type. For local entries, Source SHALL use the directory browser. Missing optional Ref or Sparse values SHALL display as unset and SHALL be omitted from YAML.
 
-The detail area SHALL show the selected Marketplace properties in a content-sized upper panel and keep its profile and artefact panels visible, including when those panels have no content. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+The detail area SHALL reserve 14 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+
+The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
 
 ### Requirement: Configure project paths and scoped selections
 
-The Project Paths tab SHALL include a persistent `global` scope representing the repository root; it SHALL not be removable. Other paths SHALL be stored relative to the target checkout, browsed and created within that target, and SHALL NOT escape it. Users SHALL add and remove non-global paths with `a` and `x`.
+The Path Configuration tab SHALL include a persistent `global` scope representing the repository root; it SHALL not be removable. Other paths SHALL be stored relative to the target checkout, browsed and created within that target, and SHALL NOT escape it. Users SHALL add and remove non-global paths with `a` and `x`.
 
-The global scope SHALL be labeled `/ (global)`. Each selected scope SHALL expose its relative path, profiles, and skills; the scope list SHALL not repeat the selected relative path in a second column. The detail pane SHALL align Relative path and Target directory as a two-column table. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, Category, and Name in separate columns. A profile category SHALL come from its profile metadata. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Name, Type, and Source columns; inherited skills SHALL be marked `(global)` and SHALL NOT respond to Enter or otherwise be selectable for editing. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
+The global scope SHALL be labeled `/ (global)`. Each scope SHALL expose its relative path, profiles, and skills. Only the global scope SHALL expose plugin activation. The detail pane SHALL display the relative path and the resolved target directory, wrapping long directory paths. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, and Name, with profile metadata and hooks below. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Name, Type, and Source columns; inherited skills SHALL be read-only. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
+
+Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license. Registered plugin hooks SHALL be displayed below the details as read-only information. Profile details SHALL show ID, name, description, tags, and activation, followed by Event and Hook columns. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
+
+The expanded path tree SHALL use short branches with a fixed left selection marker. Changing a parent selection SHALL reset its child selection to the first entry. Left and Right SHALL navigate between levels except while typing in an input field.
 
 ### Requirement: Save and apply configuration
 
-Config SHALL load existing values into the editor; if `project.yaml` is absent, it SHALL start from framework defaults. On save it SHALL validate and serialize the current public manifest shape, create required private project directories, and synchronize profile/hook selections. The save dialog SHALL offer **Save and apply**, **Save only**, **Exit without saving**, and **Continue editing**. Save and apply SHALL run the same reconciliation as `agentenv apply`. Invalid configuration SHALL keep the editor open and show the validation error.
+Config SHALL load existing values into the editor; if `project.yaml` is absent, it SHALL start from framework defaults. On save it SHALL validate and serialize the current public manifest shape, create required private project directories, and synchronize profile/hook selections. F2 SHALL save directly. The F10 exit dialog SHALL offer **Save & Exit**, **Save & Apply**, **Exit without Saving**, and **Continue Editing**. Save & Apply SHALL run the same reconciliation as `agentenv apply`. Invalid configuration SHALL keep the editor open and show the validation error. Saved sequences SHALL use two additional spaces of indentation, and `artefacts` SHALL contain only discovered catalog kinds.
 
 ### Requirement: Keep the TUI presentation consistent
 
 Config SHALL use the shared Deep Petrol & Electric Lime theme from `src/ui/theme.rs`. The header and footer SHALL retain the branded background, logo, command badge, tab navigation, workspace/config location, keyboard help, and current-view status. Content layouts MAY use multiple panels or subdivided panes as appropriate; a fixed two-column layout SHALL NOT constrain every editor or browser. Within a screen, Tab and Shift+Tab SHALL be reserved for top-level tab navigation. Enter and Esc SHALL move between selection, detail, edit, and browser states; Space SHALL toggle Boolean and multi-select values where applicable.
+
+The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges SHALL be green and inactive edges cyan. Selected labels SHALL be bold and light; checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
+
+The footer SHALL show the Config ID, falling back to the configuration directory name when absent. New configurations SHALL set the ID automatically. The legend SHALL show Tab, Enter, F2, context-dependent F7 and F8, and F10 in that order. Ctrl+C SHALL open the exit dialog, and a completed save SHALL validate before returning to editing or exiting.
 
 ### Requirement: Use shared progress and workspace views
 
@@ -65,5 +75,5 @@ Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use 
 
 ### Exit from the top-level view
 
-- **WHEN** the user presses Esc from a tab's top-level view
+- **WHEN** the user presses F10 from a tab's top-level view
 - **THEN** the save/exit dialog offers the four save, discard, and continue choices
