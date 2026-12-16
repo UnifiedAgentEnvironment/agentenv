@@ -1,0 +1,75 @@
+name: AgentEnv CI
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: quick, pr, or release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.mode == 'quick' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15","windows-2025"]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --locked
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.mode == 'quick' &&
+          '[{"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","extension":""}]' ||
+          '[
+          {"runner":"macos-15","target":"aarch64-apple-darwin","extension":""},
+          {"runner":"macos-15-intel","target":"x86_64-apple-darwin","extension":""},
+          {"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","extension":""},
+          {"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","extension":""},
+          {"runner":"windows-2025","target":"x86_64-pc-windows-msvc","extension":".exe"},
+          {"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","extension":".exe"}
+          ]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --locked
+        env:
+          AGENTENV_BUILD_HASH: ${{ github.sha }}
+      - name: Prepare release artifact
+        if: inputs.mode == 'release'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          mkdir -p dist
+          asset="agentenv-${TARGET}${EXTENSION}"
+          cp "target/release/agentenv${EXTENSION}" "dist/$asset"
+          node -e 'const fs=require("fs"),crypto=require("crypto"),p=process.argv[1]; console.log(crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex"), p)' "dist/$asset" > "dist/$asset.sha256"
+      - uses: actions/upload-artifact@v7
+        if: inputs.mode == 'release'
+        with:
+          name: agentenv-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
