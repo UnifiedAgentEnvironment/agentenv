@@ -3532,6 +3532,9 @@ pub fn run(
         })?;
 
         let mut key_event = tui.key()?;
+        if key_event.code == KeyCode::Null {
+            continue;
+        }
         if key_event.code == KeyCode::Char('c')
             && key_event.modifiers.contains(KeyModifiers::CONTROL)
         {
@@ -5213,6 +5216,9 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
             }
         })?;
         let key_event = tui.key()?;
+        if key_event.code == KeyCode::Null {
+            continue;
+        }
         if key_event.modifiers.contains(KeyModifiers::ALT)
             && matches!(key_event.code, KeyCode::Left | KeyCode::Right)
         {

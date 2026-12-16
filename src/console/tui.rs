@@ -78,6 +78,15 @@ pub struct Tui {
     pinned_navigation: Option<(Vec<String>, usize)>,
 }
 
+// A resize wakes the caller's render loop without changing its input state.
+fn actionable_key(event: Event) -> Option<KeyEvent> {
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+        Event::Resize(_, _) => Some(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)),
+        _ => None,
+    }
+}
+
 impl Tui {
     pub fn new() -> Result<Self> {
         if !available() {
@@ -114,10 +123,10 @@ impl Tui {
 
     pub fn key(&self) -> Result<KeyEvent> {
         loop {
-            match event::read().map_err(|e| err(2, format!("Cannot read terminal key: {e}")))? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => return Ok(key),
-                Event::Resize(_, _) => continue,
-                _ => continue,
+            let event =
+                event::read().map_err(|e| err(2, format!("Cannot read terminal key: {e}")))?;
+            if let Some(key) = actionable_key(event) {
+                return Ok(key);
             }
         }
     }
@@ -897,8 +906,10 @@ impl Progress {
         self.finished = Some(status.into());
         self.draw()?;
         loop {
-            if let KeyCode::F(10) = self.tui.key()?.code {
-                return Ok(());
+            match self.tui.key()?.code {
+                KeyCode::F(10) => return Ok(()),
+                KeyCode::Null => self.draw()?,
+                _ => {}
             }
         }
     }
@@ -2207,6 +2218,27 @@ mod validation_display_tests {
         assert_eq!(
             lines.join("").replace(' ', ""),
             "Field:project.repository.sourceCorrectthisvalue"
+        );
+    }
+}
+
+#[cfg(test)]
+mod terminal_event_tests {
+    use super::*;
+
+    #[test]
+    fn resize_wakes_the_render_loop() {
+        assert_eq!(
+            actionable_key(Event::Resize(120, 40)).map(|key| key.code),
+            Some(KeyCode::Null)
+        );
+        assert_eq!(
+            actionable_key(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE
+            )))
+            .map(|key| key.code),
+            Some(KeyCode::Enter)
         );
     }
 }
