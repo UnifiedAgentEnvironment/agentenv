@@ -162,7 +162,10 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
         }
         return Err(err(
             11,
-            format!("Unknown AgentEnv Marketplace {:?}", entry.source),
+            format!(
+                "Unknown or disabled AgentEnv Marketplace {:?}",
+                entry.source
+            ),
         ));
     }
     if entry.source_type == MarketplaceType::Local {

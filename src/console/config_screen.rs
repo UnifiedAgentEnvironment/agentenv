@@ -81,7 +81,7 @@ fn section_index(context: &str) -> usize {
         "agents" => 1,
         "environmentVariables" => 2,
         "arc42" | "adr" | "specification" | "documentation" => 3,
-        "marketplaces" | "artefacts" => 4,
+        "marketplaces" => 4,
         "plugins" => 5,
         "repository" => 6,
         "paths" => 7,
@@ -153,10 +153,6 @@ fn template(kind: &str) -> Value {
             ("agentenv", Value::Bool(true)),
             ("plugins", Value::Bool(true)),
             ("agents", Value::Sequence(vec![])),
-            (
-                "artefacts",
-                Value::Sequence(["agents", "plugins", "mcp", "skills"].map(key).to_vec()),
-            ),
         ],
         "paths" => &[
             ("path", key("")),
@@ -444,17 +440,8 @@ fn edit_node(
                 }
             }
             Value::Sequence(seq) => {
-                if matches!(context, "agents" | "artefacts") {
-                    let options: Vec<String> = if context == "agents" {
-                        vec!["codex".into(), "claude-code".into()]
-                    } else {
-                        vec![
-                            "agents".into(),
-                            "plugins".into(),
-                            "mcp".into(),
-                            "skills".into(),
-                        ]
-                    };
+                if context == "agents" {
+                    let options: Vec<String> = vec!["codex".into(), "claude-code".into()];
                     let checked = options
                         .iter()
                         .enumerate()
@@ -587,6 +574,27 @@ fn marketplace_parts(entry: &Value) -> (String, String, Option<String>) {
     (kind, source, reference)
 }
 
+fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
+    let agentenv = get(entry, "agentenv")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let plugins = get(entry, "plugins")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !agentenv {
+        info.profiles.clear();
+        info.profile_descriptions.clear();
+        info.profile_hooks.clear();
+    }
+    if !plugins {
+        info.plugins.clear();
+        info.plugin_details.clear();
+    }
+    if !agentenv {
+        info.skills.clear();
+    }
+}
+
 fn refresh_marketplaces(
     tui: &mut Tui,
     root: &Path,
@@ -607,9 +615,10 @@ fn refresh_marketplaces(
         let (kind, source, reference) = marketplace_parts(entry);
         let sparse = get(entry, "sparse").and_then(Value::as_str);
         let signature = format!(
-            "{kind}|{source}|{}|{}",
+            "{kind}|{source}|{}|{}|{}",
             reference.as_deref().unwrap_or(""),
-            sparse.unwrap_or("")
+            sparse.unwrap_or(""),
+            serde_yaml::to_string(entry).unwrap_or_default()
         );
         if let Some(cached) = previous.get(i).filter(|info| info.signature == signature) {
             result.push(cached.clone());
@@ -637,7 +646,9 @@ fn refresh_marketplaces(
                 &["Fetching source, plugins, profiles, and skills".into()],
             );
         })?;
-        let info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
+        let mut info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
+        info.signature = signature;
+        filter_marketplace_catalog(&mut info, entry);
         let mut offset = 0usize;
         loop {
             tui.draw(|frame| {
@@ -2003,27 +2014,7 @@ fn marketplace_properties(entry: &Value) -> Vec<String> {
     let sparse = get(entry, "sparse")
         .filter(|value| !value.is_null())
         .map(string)
-        .unwrap_or_else(|| "—".into());
-    let artefacts = get(entry, "artefacts")
-        .and_then(Value::as_sequence)
-        .map(|items| {
-            ["agents", "plugins", "mcp", "skills"]
-                .iter()
-                .map(|name| {
-                    format!(
-                        "{} {}",
-                        if items.iter().any(|item| item.as_str() == Some(name)) {
-                            "[✓]"
-                        } else {
-                            "[ ]"
-                        },
-                        name.to_uppercase()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("  ")
-        })
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or_else(|| "-".into());
     let agentenv = get(entry, "agentenv")
         .and_then(Value::as_bool)
         .unwrap_or(false);
@@ -2035,14 +2026,13 @@ fn marketplace_properties(entry: &Value) -> Vec<String> {
         format!("Source             {source}"),
         format!("Ref                {}", reference.as_deref().unwrap_or("-")),
         format!("Sparse             {sparse}"),
-        format!("Artefacts          {artefacts}"),
-        format!(
-            "AgentEnv profiles  {}",
-            if agentenv { "Enabled" } else { "Disabled" }
-        ),
         format!(
             "Native plugins     {}",
             if plugins { "Enabled" } else { "Disabled" }
+        ),
+        format!(
+            "AgentEnv profiles  {}",
+            if agentenv { "Enabled" } else { "Disabled" }
         ),
     ]
 }
@@ -2145,14 +2135,6 @@ fn render_marketplace_config(
         },
     );
 
-    let right_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(44),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(panes[2]);
     let selected_entry = get(yaml, "marketplaces")
         .and_then(Value::as_sequence)
         .and_then(|entries| entries.get(selected));
@@ -2164,11 +2146,22 @@ fn render_marketplace_config(
         .get(selected)
         .map_or(0, |info| info.plugins.len() + info.skills.len());
     let mut property_rows = properties.clone();
+    if !property_rows.is_empty() {
+        property_rows.insert(4, String::new());
+    }
     if selected_entry.is_some() {
         property_rows.push(String::new());
         property_rows.push(format!("Browse Profiles  ·  {profile_count}"));
         property_rows.push(format!("Browse Artefacts  ·  {artifact_count}"));
     }
+    let right_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length((property_rows.len() + 4).min(u16::MAX as usize) as u16),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(panes[2]);
     let title = selected_entry
         .map(|entry| {
             let (_, source, _) = marketplace_parts(entry);
@@ -2190,7 +2183,8 @@ fn render_marketplace_config(
         right_rows[0],
         &title,
         &property_rows,
-        property_cursor.min(property_rows.len().saturating_sub(1)),
+        (property_cursor + usize::from((4..=5).contains(&property_cursor)))
+            .min(property_rows.len().saturating_sub(1)),
         focus == 1 && matches!(inspector, InspectorState::View),
         if focus == 1 {
             tui::TEAL
@@ -2215,8 +2209,7 @@ fn render_marketplace_config(
         }) | InspectorState::Choice(ChoiceState {
             target: ChoiceTarget::MarketplaceType(_),
             ..
-        }) | InspectorState::MultiChoice(_)
-            | InspectorState::MarketplaceToggle(_)
+        }) | InspectorState::MarketplaceToggle(_)
     );
     if editing_marketplace {
         match inspector {
@@ -2262,25 +2255,6 @@ fn render_marketplace_config(
                 true,
                 tui::TEAL,
             ),
-            InspectorState::MultiChoice(choice) => {
-                let options = choice
-                    .options
-                    .iter()
-                    .zip(&choice.enabled)
-                    .map(|(name, enabled)| {
-                        format!("{}  {name}", if *enabled { "[✓]" } else { "[ ]" })
-                    })
-                    .collect::<Vec<_>>();
-                tui::config_list(
-                    frame,
-                    right_rows[2],
-                    "SELECT ARTEFACTS",
-                    &options,
-                    choice.selected,
-                    true,
-                    tui::TEAL,
-                );
-            }
             InspectorState::MarketplaceToggle(toggle) => tui::config_list(
                 frame,
                 right_rows[2],
@@ -2549,14 +2523,6 @@ enum ChoiceTarget {
     MarketplaceSkill(Option<usize>, usize),
 }
 
-struct MultiChoiceState {
-    marketplace: usize,
-    field: String,
-    options: Vec<String>,
-    enabled: Vec<bool>,
-    selected: usize,
-}
-
 struct MarketplaceToggleState {
     marketplace: usize,
     field: String,
@@ -2660,7 +2626,6 @@ enum InspectorState {
     View,
     Input(InputForm),
     Choice(ChoiceState),
-    MultiChoice(MultiChoiceState),
     MarketplaceToggle(MarketplaceToggleState),
     Browser(BrowserState),
 }
@@ -3188,7 +3153,6 @@ pub fn run(
                 InspectorState::View => "Ready".into(),
                 InspectorState::Input(_) => "Editing".into(),
                 InspectorState::Choice(_) => "Choose an option".into(),
-                InspectorState::MultiChoice(_) => "Select marketplace artefacts".into(),
                 InspectorState::MarketplaceToggle(_) => "Toggle marketplace setting".into(),
                 InspectorState::Browser(_) => "Browsing directories".into(),
             }
@@ -3400,25 +3364,6 @@ pub fn run(
                         tui::TEAL,
                     );
                 }
-                InspectorState::MultiChoice(choice) => {
-                    let options = choice
-                        .options
-                        .iter()
-                        .zip(&choice.enabled)
-                        .map(|(name, enabled)| {
-                            format!("{}  {name}", if *enabled { "[✓]" } else { "[ ]" })
-                        })
-                        .collect::<Vec<_>>();
-                    tui::config_list(
-                        frame,
-                        inspector_area,
-                        "SELECT ARTEFACTS",
-                        &options,
-                        choice.selected,
-                        true,
-                        tui::TEAL,
-                    );
-                }
                 InspectorState::MarketplaceToggle(toggle) => {
                     tui::config_list(
                         frame,
@@ -3516,24 +3461,6 @@ pub fn run(
                 }
                 refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                 apply_form(&mut yaml, form);
-            }
-            if let InspectorState::MultiChoice(choice) = &inspector {
-                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                    .and_then(Value::as_sequence_mut)
-                    .and_then(|entries| entries.get_mut(choice.marketplace))
-                {
-                    if let Some(map) = entry.as_mapping_mut() {
-                        let selected = choice
-                            .options
-                            .iter()
-                            .zip(&choice.enabled)
-                            .filter(|(_, enabled)| **enabled)
-                            .map(|(option, _)| key(option))
-                            .collect();
-                        map.insert(key(&choice.field), Value::Sequence(selected));
-                    }
-                }
-                refresh = true;
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
                 if let Some(entry) = get_mut(&mut yaml, "marketplaces")
@@ -3873,42 +3800,6 @@ pub fn run(
             continue;
         }
 
-        if let InspectorState::MultiChoice(choice) = &mut inspector {
-            match key_event.code {
-                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
-                KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
-                KeyCode::Down => {
-                    choice.selected =
-                        (choice.selected + 1).min(choice.options.len().saturating_sub(1))
-                }
-                KeyCode::Char(' ') => {
-                    if let Some(enabled) = choice.enabled.get_mut(choice.selected) {
-                        *enabled = !*enabled;
-                    }
-                }
-                KeyCode::Enter | KeyCode::Right => {
-                    if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                        .and_then(Value::as_sequence_mut)
-                        .and_then(|entries| entries.get_mut(choice.marketplace))
-                    {
-                        if let Some(map) = entry.as_mapping_mut() {
-                            let selected = choice
-                                .options
-                                .iter()
-                                .zip(&choice.enabled)
-                                .filter(|(_, enabled)| **enabled)
-                                .map(|(option, _)| key(option))
-                                .collect();
-                            map.insert(key(&choice.field), Value::Sequence(selected));
-                        }
-                    }
-                    inspector = InspectorState::View;
-                }
-                _ => {}
-            }
-            continue;
-        }
-
         if let InspectorState::MarketplaceToggle(toggle) = &mut inspector {
             match key_event.code {
                 KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
@@ -3922,6 +3813,8 @@ pub fn run(
                             map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
                         }
                     }
+                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    profile_catalog = profile_options(&infos);
                     inspector = InspectorState::View;
                 }
                 _ => {}
@@ -4219,7 +4112,7 @@ pub fn run(
                     let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
                         9 => 8,
-                        8 => 6,
+                        8 => 5,
                         cursor => cursor.saturating_sub(1),
                     };
                     if previous != market_property_cursor {
@@ -4230,10 +4123,10 @@ pub fn run(
                 KeyCode::Down if market_focus == 1 => {
                     let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
-                        6 => 8,
+                        5 => 8,
                         8 => 9,
                         9 => 9,
-                        cursor => (cursor + 1).min(6),
+                        cursor => (cursor + 1).min(5),
                     };
                     if previous != market_property_cursor {
                         market_profile_cursor = 0;
@@ -4371,43 +4264,16 @@ pub fn run(
                                         .unwrap_or_default(),
                                 ));
                             }
-                            4 => {
-                                let options: Vec<String> = vec![
-                                    "agents".into(),
-                                    "plugins".into(),
-                                    "mcp".into(),
-                                    "skills".into(),
-                                ];
-                                let configured = get(entry, "artefacts")
-                                    .and_then(Value::as_sequence)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let enabled = options
-                                    .iter()
-                                    .map(|option| {
-                                        configured
-                                            .iter()
-                                            .any(|value| value.as_str() == Some(option))
-                                    })
-                                    .collect();
-                                inspector = InspectorState::MultiChoice(MultiChoiceState {
-                                    marketplace: market_selected,
-                                    field: "artefacts".into(),
-                                    options,
-                                    enabled,
-                                    selected: 0,
-                                });
-                            }
-                            5 | 6 => {
-                                let field = if market_property_cursor == 5 {
-                                    "agentenv"
-                                } else {
+                            4 | 5 => {
+                                let field = if market_property_cursor == 4 {
                                     "plugins"
-                                };
-                                let label = if market_property_cursor == 5 {
-                                    "AgentEnv profiles"
                                 } else {
+                                    "agentenv"
+                                };
+                                let label = if market_property_cursor == 4 {
                                     "Native plugins"
+                                } else {
+                                    "AgentEnv profiles"
                                 };
                                 inspector =
                                     InspectorState::MarketplaceToggle(MarketplaceToggleState {
@@ -4416,7 +4282,7 @@ pub fn run(
                                         label: label.into(),
                                         enabled: get(entry, field)
                                             .and_then(Value::as_bool)
-                                            .unwrap_or(true),
+                                            .unwrap_or(field == "plugins"),
                                     });
                             }
                             _ => {}
@@ -5763,6 +5629,42 @@ mod scope_menu_tests {
         selected = 0;
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
+    }
+}
+
+#[cfg(test)]
+mod marketplace_selection_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_respects_marketplace_capabilities() {
+        let entry: Value = serde_yaml::from_str("agentenv: true\nplugins: false\n").unwrap();
+        let mut info = MarketplaceInfo {
+            profiles: vec![("base".into(), "Base".into(), "".into(), false)],
+            plugins: vec![("tool".into(), "Tool".into())],
+            skills: vec!["review".into()],
+            ..Default::default()
+        };
+        filter_marketplace_catalog(&mut info, &entry);
+        assert_eq!(info.profiles.len(), 1);
+        assert!(info.plugins.is_empty());
+        assert_eq!(info.skills, vec!["review"]);
+
+        let entry: Value = serde_yaml::from_str("agentenv: false\nplugins: true\n").unwrap();
+        filter_marketplace_catalog(&mut info, &entry);
+        assert!(info.profiles.is_empty());
+        assert!(info.skills.is_empty());
+    }
+
+    #[test]
+    fn marketplace_properties_follow_requested_order() {
+        let entry: Value = serde_yaml::from_str("type: local\nsource: market\n").unwrap();
+        let rows = marketplace_properties(&entry);
+        assert!(rows[2].starts_with("Ref "));
+        assert!(rows[3].starts_with("Sparse "));
+        assert!(rows[4].starts_with("Native plugins "));
+        assert!(rows[5].starts_with("AgentEnv profiles "));
+        assert_eq!(rows.len(), 6);
     }
 }
 

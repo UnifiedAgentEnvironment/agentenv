@@ -130,11 +130,7 @@ marketplaces:
   - type: github
     source: organization/marketplace
     agentenv: true
-    artefacts:
-      - agents: true
-      - plugins: true
-      - mcp: true
-      - skills: true
+    plugins: true
 plugins:
   - id: shared-tools@marketplace-name
 project:

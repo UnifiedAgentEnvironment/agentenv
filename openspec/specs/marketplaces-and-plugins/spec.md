@@ -10,7 +10,9 @@ Register declared Marketplace sources, refresh unpinned sources on apply, and in
 
 ### Requirement: Register applicable marketplaces
 
-An applicable Marketplace has its legacy `plugins` capability enabled and includes `plugins` in its `artefacts` list; both default to enabled. The `agents`, `mcp`, and `skills` artifact kinds are catalog classifications and do not imply a native installation command by themselves.
+An applicable Marketplace has its `plugins` capability enabled, which defaults to enabled. Agent defaults, profiles and Marketplace skills require `agentenv`. Artifact kinds describe catalog contents and are not configurable. MCP servers bundled in native plugins are managed by the native agent.
+
+The configuration TUI SHALL refresh the catalog when a Marketplace setting changes and show only enabled profiles, plugins, and skills. Native plugins are registered as whole plugins; their bundled contents remain managed by the native agent.
 
 Apply SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
 

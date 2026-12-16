@@ -41,27 +41,26 @@ pub fn normalize_manifest(mut value: Value) -> Value {
             let Some(map) = market.as_mapping_mut() else {
                 continue;
             };
-            let Some(artifacts) = map.get_mut(yaml_key("artefacts")) else {
+            let Some(artifacts) = map.remove(yaml_key("artefacts")) else {
                 continue;
             };
-            let Some(items) = artifacts.as_sequence() else {
-                continue;
-            };
-            if items.iter().any(Value::is_mapping) {
-                let mut selected = ["agents", "plugins", "mcp", "skills"]
-                    .into_iter()
-                    .map(yaml_key)
-                    .collect::<Vec<_>>();
-                for item in items {
-                    if let Some(fields) = item.as_mapping() {
-                        for (name, enabled) in fields {
-                            if enabled.as_bool() == Some(false) {
-                                selected.retain(|v| v != name);
-                            }
-                        }
-                    }
-                }
-                *artifacts = Value::Sequence(selected);
+            // Preserve the effective native plugin setting from older manifests.
+            if let Some(items) = artifacts.as_sequence() {
+                let plugins_selected = if items.iter().any(Value::is_mapping) {
+                    !items
+                        .iter()
+                        .any(|item| item.get("plugins").and_then(Value::as_bool) == Some(false))
+                } else {
+                    items.iter().any(|item| item.as_str() == Some("plugins"))
+                };
+                let enabled = map
+                    .get(yaml_key("plugins"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                map.insert(
+                    yaml_key("plugins"),
+                    Value::Bool(enabled && plugins_selected),
+                );
             }
         }
     }
@@ -151,36 +150,6 @@ pub fn public_manifest(value: Value) -> Value {
             let mut item = Mapping::new();
             item.insert(yaml_key("id"), agent.clone());
             *agent = Value::Mapping(item);
-        }
-    }
-    if let Some(markets) = root
-        .get_mut(yaml_key("marketplaces"))
-        .and_then(Value::as_sequence_mut)
-    {
-        for market in markets {
-            let Some(map) = market.as_mapping_mut() else {
-                continue;
-            };
-            let legacy_plugins = map
-                .remove(yaml_key("plugins"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            if let Some(items) = map.get_mut(yaml_key("artefacts")) {
-                let mut selected = items.as_sequence().cloned().unwrap_or_default();
-                if !legacy_plugins {
-                    selected.retain(|kind| kind != &yaml_key("plugins"));
-                }
-                let mut entries = Vec::new();
-                for kind in ["agents", "plugins", "mcp", "skills"] {
-                    let mut item = Mapping::new();
-                    item.insert(
-                        yaml_key(kind),
-                        Value::Bool(selected.contains(&yaml_key(kind))),
-                    );
-                    entries.push(Value::Mapping(item));
-                }
-                *items = Value::Sequence(entries);
-            }
         }
     }
     let Some(project) = root
@@ -701,25 +670,6 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
     let mut marketplace_sources = BTreeSet::new();
     for (index, entry) in manifest.marketplaces.iter().enumerate() {
         let prefix = format!("marketplaces[{index}]");
-        if entry.artefacts.is_empty() {
-            return Err(diagnostic.issue(
-                &format!("{prefix}.artefacts"),
-                "[]",
-                "at least one artifact kind",
-                "Marketplace artifact selection is empty",
-                "Select agents, plugins, mcp, or skills.",
-            ));
-        }
-        let mut artefacts = BTreeSet::new();
-        if entry.artefacts.iter().any(|kind| !artefacts.insert(kind)) {
-            return Err(diagnostic.issue(
-                &format!("{prefix}.artefacts"),
-                "duplicate",
-                "unique artifact kinds",
-                "Marketplace artifact kind is duplicated",
-                "Select each kind at most once.",
-            ));
-        }
         if !entry.plugins && !entry.agentenv {
             return Err(diagnostic.issue(
                 &format!("{prefix}.plugins"),
@@ -1007,4 +957,21 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
         digest,
         spec_dir,
     })
+}
+
+#[cfg(test)]
+mod marketplace_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_artefacts_are_removed_and_plugin_setting_is_preserved() {
+        let input: Value = serde_yaml::from_str(
+            "marketplaces:\n  - type: local\n    source: market\n    artefacts:\n      - agents: false\n      - plugins: false\n",
+        )
+        .unwrap();
+        let normalized = normalize_manifest(input);
+        let market = &normalized["marketplaces"][0];
+        assert!(market.get("artefacts").is_none());
+        assert_eq!(market["plugins"].as_bool(), Some(false));
+    }
 }

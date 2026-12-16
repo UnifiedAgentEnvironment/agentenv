@@ -18,7 +18,7 @@ The target directory SHALL be machine-local and SHALL NOT be serialized into `pr
 
 The Marketplaces tab SHALL show configured entries by marketplace name and source, without repeating the source type in the list. Users SHALL add entries with `a`, remove the selected entry with `x`, and edit it with Enter. Type SHALL be the first editable field, before Source, because the source editor depends on the type. For local entries, Source SHALL use the directory browser. Missing optional Ref or Sparse values SHALL display as unset and SHALL be omitted from YAML.
 
-The detail area SHALL show the selected Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. AgentEnv SHALL fetch and index the catalog on config entry and refetch after a Marketplace is added or its source/ref changes. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+The detail area SHALL show the selected Marketplace properties in a content-sized upper panel and keep its profile and artefact panels visible, including when those panels have no content. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
 
 ### Requirement: Configure project paths and scoped selections
 

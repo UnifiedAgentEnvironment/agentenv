@@ -39,29 +39,11 @@ pub struct Marketplace {
     pub plugins: bool,
     #[serde(default)]
     pub agents: Vec<String>,
-    #[serde(default = "default_artefacts")]
-    pub artefacts: Vec<Artefact>,
 }
 impl Marketplace {
     pub fn plugin_enabled(&self) -> bool {
-        self.plugins && self.artefacts.contains(&Artefact::Plugins)
+        self.plugins
     }
-}
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum Artefact {
-    Agents,
-    Plugins,
-    Mcp,
-    Skills,
-}
-fn default_artefacts() -> Vec<Artefact> {
-    vec![
-        Artefact::Agents,
-        Artefact::Plugins,
-        Artefact::Mcp,
-        Artefact::Skills,
-    ]
 }
 
 fn default_plugins() -> bool {

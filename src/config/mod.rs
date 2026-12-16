@@ -12,7 +12,7 @@ pub use source::{
     safe_relative,
 };
 pub use types::{
-    Artefact, Config, DocumentSource, Documentation, EnvVar, GitSource, Manifest, Marketplace,
+    Config, DocumentSource, Documentation, EnvVar, GitSource, Manifest, Marketplace,
     MarketplaceType, Plugin, ProfileDeclaration, Project, ProjectPath, Repository,
     SkillDeclaration, SpecSystem, Specification,
 };

@@ -31,10 +31,7 @@ specification:
 marketplaces:
   - type: github
     source: UnifiedAgentEnvironment/dummy-marketplace
-    artefacts:
-      - agents: false
-      - plugins: false
-      - mcp: false
+    plugins: false
     agentenv: true
   - type: github
     source: DietrichGebert/ponytail
