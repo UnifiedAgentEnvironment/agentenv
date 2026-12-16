@@ -700,14 +700,7 @@ fn prepare_checkout(
         .and_then(|r| get(r, "source"))
         .map(string);
     if let Some(source) = local {
-        let path = if source == "~" {
-            crate::home()?
-        } else if let Some(rest) = source.strip_prefix("~/") {
-            crate::home()?.join(rest)
-        } else {
-            root.join(source)
-        };
-        *target = Some(config::canonical(&path)?);
+        *target = Some(config::local_repository_path(root, &source)?);
         return Ok(false);
     }
     let Some(chosen) = target.as_ref() else {
@@ -734,6 +727,24 @@ fn prepare_checkout(
             let _ = tui.confirm("CONFIG", &error.message, &["Continue editing"])?;
             Ok(false)
         }
+    }
+}
+
+fn repository_is_local(yaml: &Value) -> bool {
+    get(yaml, "project")
+        .and_then(|project| get(project, "repository"))
+        .and_then(|repository| get(repository, "type"))
+        .and_then(Value::as_str)
+        == Some("local")
+}
+
+fn sync_local_target(root: &Path, yaml: &Value, target: &mut Option<PathBuf>) {
+    if repository_is_local(yaml) {
+        *target = get(yaml, "project")
+            .and_then(|project| get(project, "repository"))
+            .and_then(|repository| get(repository, "source"))
+            .and_then(Value::as_str)
+            .and_then(|source| config::local_repository_path(root, source).ok());
     }
 }
 
@@ -2722,6 +2733,13 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                 ),
             ]
         }
+        _ if repository_is_local(yaml) => {
+            vec![
+                "Type".into(),
+                "Source".into(),
+                "Target Directory (from Source)".into(),
+            ]
+        }
         _ => {
             vec![
                 "Type".into(),
@@ -2834,6 +2852,12 @@ fn setting_value_preview(
                     repository
                         .and_then(|value| get(value, "source"))
                         .map(string)
+                        .unwrap_or_default(),
+                ),
+                2 if repository_is_local(yaml) => (
+                    "Target directory (from source)",
+                    target
+                        .map(|path| path.display().to_string())
                         .unwrap_or_default(),
                 ),
                 2 => (
@@ -3034,7 +3058,12 @@ fn set_specification_path(yaml: &mut Value, group: &str, path: String) {
     }
 }
 
-fn set_repository_source(yaml: &mut Value, source: String) {
+fn set_repository_source(
+    yaml: &mut Value,
+    source: String,
+    root: &Path,
+    target: &mut Option<PathBuf>,
+) {
     if let Some(repository) =
         get_mut(yaml, "project").and_then(|project| get_mut(project, "repository"))
     {
@@ -3042,6 +3071,7 @@ fn set_repository_source(yaml: &mut Value, source: String) {
             map.insert(key("source"), key(&source));
         }
     }
+    sync_local_target(root, yaml, target);
 }
 
 pub fn run(
@@ -3106,6 +3136,7 @@ pub fn run(
     let mut field_cursor = 0usize;
     let mut column_focus = 0usize;
     let mut target = initial_target;
+    sync_local_target(root, &yaml, &mut target);
     let mut inspector = InspectorState::View;
     let mut notice = String::new();
     let mut tui = Tui::new()?;
@@ -3676,13 +3707,22 @@ pub fn run(
                     };
                     match choice.target {
                         ChoiceTarget::RepositoryType => {
+                            let was_local = repository_is_local(&yaml);
+                            let new_type = &choice.options[choice.selected];
                             if let Some(repo) =
                                 get_mut(&mut yaml, "project").and_then(|p| get_mut(p, "repository"))
                             {
                                 if let Some(map) = repo.as_mapping_mut() {
-                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                    map.insert(key("type"), key(new_type));
+                                    if new_type == "local" {
+                                        map.remove(key("ref"));
+                                    }
                                 }
                             }
+                            if was_local && new_type != "local" {
+                                target = None;
+                            }
+                            sync_local_target(root, &yaml, &mut target);
                         }
                         ChoiceTarget::SpecificationFramework => {
                             if let Some(spec) = get_mut(&mut yaml, "project")
@@ -4013,6 +4053,8 @@ pub fn run(
                                 set_repository_source(
                                     &mut yaml,
                                     browser.current.display().to_string(),
+                                    root,
+                                    &mut target,
                                 );
                             }
                             BrowserTarget::MarketplaceSource(index) => {
@@ -4877,6 +4919,9 @@ pub fn run(
                                 options,
                             });
                         }
+                        2 if repository_is_local(&yaml) => {
+                            notice = "Target directory follows the local repository source".into();
+                        }
                         1 | 2 => {
                             let field = if field_cursor == 1 { "source" } else { "ref" };
                             let repository_type = get(&yaml, "project")
@@ -4885,13 +4930,8 @@ pub fn run(
                                 .and_then(Value::as_str)
                                 .unwrap_or("github");
                             if field == "source" && repository_type == "local" {
-                                let current = get(&yaml, "project")
-                                    .and_then(|project| get(project, "repository"))
-                                    .and_then(|repository| get(repository, "source"))
-                                    .map(string)
-                                    .map(PathBuf::from);
-                                let start = current
-                                    .filter(|path| path.is_dir())
+                                let start = target
+                                    .clone()
                                     .or_else(|| root.parent().map(Path::to_path_buf))
                                     .unwrap_or_else(|| root.to_path_buf());
                                 inspector = InspectorState::Browser(BrowserState {
@@ -5723,5 +5763,33 @@ mod scope_menu_tests {
         selected = 0;
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
+    }
+}
+
+#[cfg(test)]
+mod local_repository_target_tests {
+    use super::*;
+
+    #[test]
+    fn selecting_local_source_replaces_previous_target() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let mut yaml: Value =
+            serde_yaml::from_str("project:\n  repository:\n    type: local\n    source: ./first\n")
+                .unwrap();
+        let mut target = Some(first);
+
+        set_repository_source(&mut yaml, "./second".into(), root.path(), &mut target);
+        let expected = fs::canonicalize(second).unwrap();
+        assert_eq!(target.as_ref(), Some(&expected));
+        assert_eq!(setting_section_rows(&yaml, 6, target.as_deref()).len(), 3);
+        let (_, preview) = setting_value_preview(&yaml, 6, 2, target.as_deref());
+        assert_eq!(preview, vec![expected.display().to_string()]);
+
+        set_repository_source(&mut yaml, "./missing".into(), root.path(), &mut target);
+        assert!(target.is_none());
     }
 }

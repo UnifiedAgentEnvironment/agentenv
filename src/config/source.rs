@@ -215,17 +215,23 @@ pub fn local_repository(config: &Config) -> Result<Option<PathBuf>> {
     if repository.source_type != MarketplaceType::Local {
         return Ok(None);
     }
-    let source = &repository.source;
+    local_repository_path(&config.root, &repository.source).map(Some)
+}
+
+pub(crate) fn local_repository_path(root: &Path, source: &str) -> Result<PathBuf> {
+    if source.trim().is_empty() {
+        return Err(err(11, "Local repository source is empty"));
+    }
     let path = if source == "~" {
         home()?
     } else if let Some(rest) = source.strip_prefix("~/") {
         home()?.join(rest)
     } else {
-        config.root.join(source)
+        root.join(source)
     };
     let path = canonical(&path)?;
     if !path.is_dir() {
         return Err(err(11, "Local repository must be a directory"));
     }
-    Ok(Some(path))
+    Ok(path)
 }

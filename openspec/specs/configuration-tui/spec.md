@@ -12,7 +12,7 @@
 
 Project Settings SHALL expose Information (ID, name, version), Agents, Environment variables, Specification, and Repository. Information values SHALL be edited through the detail pane. Agents and Boolean settings SHALL toggle with Space. Environment variables SHALL be addable and removable; selecting an entry SHALL allow its key and value to be edited. Specification SHALL expose Arc42 and ADR enablement and paths, plus Spec-Driven enablement and framework. Path-valued settings SHALL use the directory browser, which SHALL allow directory creation. Repository type SHALL offer GitHub, remote Git, and local sources. Repository Source SHALL use text input for GitHub/remote and a directory browser for local; Target Directory SHALL use the directory browser and allow directory creation. Optional empty values such as `ref` SHALL be omitted from saved YAML, not emitted as null.
 
-The target directory SHALL be machine-local and SHALL NOT be serialized into `project.yaml`. If repository or target settings change, config SHALL offer to prepare the checkout; project path selection SHALL be constrained to that checkout.
+The target directory SHALL be machine-local and SHALL NOT be serialized into `project.yaml`. For a local repository, the target SHALL immediately follow the selected Source directory, including when switching to the local type. The derived target SHALL be displayed read-only and no checkout SHALL be performed. For other repository types, changing repository or target settings SHALL offer to prepare the checkout. Project path selection SHALL be constrained to the target.
 
 ### Requirement: Manage Marketplaces
 
