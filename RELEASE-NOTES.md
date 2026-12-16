@@ -1,5 +1,17 @@
 # AgentEnv – Release Notes
 
+## 1.4 – AgentEnv release
+
+Version 1.4 introduces a consistent console format for AgentEnv operations.
+
+### Console output
+
+- Add a TUI-inspired header, operation badge, step log and tailored summary to CLI operations.
+- Show relevant results for config, apply and preview, doctor, workspace load, unload and cleanup, and agent start.
+- Update the POSIX and PowerShell installers and upgrades with the same format, including version, commit and binary location.
+- Present errors with operation context and corrective guidance.
+- Preserve machine-readable JSON and shell integration output, and respect quiet and color settings.
+
 ## 1.3 – AgentEnv release
 
 Version 1.3 improves Marketplace metadata and makes profile and plugin configuration easier to inspect.
