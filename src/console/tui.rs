@@ -1315,7 +1315,7 @@ pub fn config_tabs(frame: &mut Frame<'_>, area: Rect, tabs: &[&str], selected: u
             *tab_area,
         );
     }
-    frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
+    frame.render_widget(Block::default().style(Style::default().bg(FOCUS)), content);
     content.inner(ratatui::layout::Margin {
         horizontal: 1,
         vertical: 1,
@@ -2414,7 +2414,7 @@ mod chrome_border_tests {
     }
 
     #[test]
-    fn tabs_keep_only_top_padding_and_use_black_gutters() {
+    fn tabs_use_active_card_background_throughout_content() {
         let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
         terminal
             .draw(|frame| {
@@ -2424,7 +2424,9 @@ mod chrome_border_tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 1)].fg, LIME);
         assert_eq!(buffer[(20, 0)].bg, Color::Black);
-        assert_eq!(buffer[(0, 2)].bg, Color::Black);
+        assert_eq!(buffer[(0, 2)].bg, FOCUS);
+        assert_eq!(buffer[(39, 7)].bg, FOCUS);
+        assert_eq!(buffer[(0, 0)].bg, FOCUS);
     }
 
     #[test]
