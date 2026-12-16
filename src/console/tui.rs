@@ -1297,23 +1297,33 @@ pub fn config_tabs(frame: &mut Frame<'_>, area: Rect, tabs: &[&str], selected: u
         .split(tab_row);
     for (index, (tab, tab_area)) in tabs.iter().zip(tab_areas.iter()).enumerate() {
         let active = index == selected;
-        frame.render_widget(
-            Paragraph::new(Text::from(vec![
-                Line::default(),
-                Line::from(Span::styled(
-                    format!("  {tab}  "),
-                    Style::default()
-                        .fg(if active { LIME } else { DIM })
-                        .add_modifier(if active {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                )),
-            ]))
-            .style(Style::default().bg(if active { FOCUS } else { BG })),
-            *tab_area,
+        let label = Span::styled(
+            if active {
+                format!("  {tab}  ")
+            } else {
+                format!(" {tab} ")
+            },
+            Style::default()
+                .fg(if active { LIME } else { DIM })
+                .add_modifier(if active {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         );
+        let tab_widget = if active {
+            Paragraph::new(Text::from(vec![Line::default(), Line::from(label)]))
+                .style(Style::default().bg(FOCUS))
+        } else {
+            Paragraph::new(Line::from(label))
+                .block(
+                    Block::default()
+                        .borders(Borders::LEFT | Borders::TOP | Borders::RIGHT)
+                        .border_style(Style::default().fg(FOCUS)),
+                )
+                .style(Style::default().bg(BG))
+        };
+        frame.render_widget(tab_widget, *tab_area);
     }
     frame.render_widget(Block::default().style(Style::default().bg(FOCUS)), content);
     content.inner(ratatui::layout::Margin {
@@ -2424,6 +2434,14 @@ mod chrome_border_tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 1)].fg, LIME);
         assert_eq!(buffer[(20, 0)].bg, Color::Black);
+        assert_eq!(buffer[(20, 0)].symbol(), "┌");
+        assert_eq!(buffer[(21, 0)].symbol(), "─");
+        assert_eq!(buffer[(20, 0)].fg, FOCUS);
+        assert_eq!(buffer[(39, 0)].symbol(), "┐");
+        assert_eq!(buffer[(20, 1)].symbol(), "│");
+        assert_eq!(buffer[(20, 1)].fg, FOCUS);
+        assert_eq!(buffer[(39, 1)].symbol(), "│");
+        assert_eq!(buffer[(39, 1)].fg, FOCUS);
         assert_eq!(buffer[(0, 2)].bg, FOCUS);
         assert_eq!(buffer[(39, 7)].bg, FOCUS);
         assert_eq!(buffer[(0, 0)].bg, FOCUS);
