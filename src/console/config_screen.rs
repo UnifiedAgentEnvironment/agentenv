@@ -2212,18 +2212,34 @@ fn render_marketplace_config(
         .get(selected)
         .map_or(0, |info| info.plugins.len() + info.skills.len());
     let mut property_rows = properties.clone();
-    if !property_rows.is_empty() {
-        property_rows.insert(4, String::new());
+    if selected_entry.is_none() {
+        property_rows = [
+            "Type",
+            "Source",
+            "Ref",
+            "Sparse",
+            "Native plugins",
+            "AgentEnv profiles",
+        ]
+        .map(|label| format!("{label:<18}"))
+        .to_vec();
     }
-    if selected_entry.is_some() {
-        property_rows.push(String::new());
-        property_rows.push(format!("Browse Profiles  ·  {profile_count}"));
-        property_rows.push(format!("Browse Artefacts  ·  {artifact_count}"));
-    }
+    property_rows.insert(4, String::new());
+    property_rows.push(String::new());
+    property_rows.push(if selected_entry.is_some() {
+        format!("Browse Profiles  ·  {profile_count}")
+    } else {
+        "Browse Profiles".into()
+    });
+    property_rows.push(if selected_entry.is_some() {
+        format!("Browse Artefacts  ·  {artifact_count}")
+    } else {
+        "Browse Artefacts".into()
+    });
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length((property_rows.len() + 4).min(u16::MAX as usize) as u16),
+            Constraint::Length(14),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -2243,15 +2259,19 @@ fn render_marketplace_config(
                     .map_or("Not indexed", |info| info.status.as_str())
             )
         })
-        .unwrap_or_else(|| "Marketplace details".into());
+        .unwrap_or_else(|| "Marketplace  ·  Unconfigured".into());
     tui::config_list(
         frame,
         right_rows[0],
         &title,
         &property_rows,
-        (property_cursor + usize::from((4..=5).contains(&property_cursor)))
-            .min(property_rows.len().saturating_sub(1)),
-        focus == 1 && matches!(inspector, InspectorState::View),
+        if selected_entry.is_some() {
+            (property_cursor + usize::from((4..=5).contains(&property_cursor)))
+                .min(property_rows.len().saturating_sub(1))
+        } else {
+            usize::MAX
+        },
+        selected_entry.is_some() && focus == 1 && matches!(inspector, InspectorState::View),
         if focus == 1 {
             tui::TEAL
         } else {
