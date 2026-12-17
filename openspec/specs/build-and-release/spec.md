@@ -1,6 +1,6 @@
 # Builds and releases
 
-**Contract version:** 1.0.0
+**Contract version:** 2.0.0
 
 ## Purpose
 
@@ -10,14 +10,14 @@ Keep development validation inexpensive while producing verified release binarie
 
 ### Requirement: Share and scale CI validation
 
-The `develop` push workflow SHALL run formatting, Clippy, and tests and build Linux x64. Pull requests targeting `main` SHALL validate on Linux, macOS, and Windows and build the full target matrix. Pushes to `main` SHALL run the full validation and release build matrix. Shared steps SHALL use the reusable CI workflow.
+The `develop` push workflow SHALL run formatting on Linux, run Clippy and tests on Linux and Windows, and build Linux x64. Pull requests targeting `main` SHALL validate on Linux, macOS, and Windows and build the full target matrix. Pushes to `main` SHALL run the full validation and release build matrix. Shared steps SHALL use the reusable CI workflow.
 
 The full build matrix SHALL cover x64 and arm64 for macOS, Linux, and Windows. Release builds SHALL embed the source commit hash and produce a target-named binary and SHA-256 sidecar for each target.
 
 #### Scenario: Validate a development push
 
 - **WHEN** a commit is pushed to `develop`
-- **THEN** CI runs the checks and builds Linux x64 without running the full platform matrix
+- **THEN** CI checks Linux and Windows and builds Linux x64 without running the full build matrix
 
 ### Requirement: Publish verified build artifacts
 

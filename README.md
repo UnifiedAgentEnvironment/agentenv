@@ -3,7 +3,9 @@
 [![Build AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml)
 [![Release AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml/badge.svg?event=release)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml)
 
-**Version:** 1.4
+**Version:** 2.0
+
+**Breaking change** AgentEnv 2.0 does not support V1 configurations. Follow the [V1 migration guide](#migrating-from-v1) before applying an existing project.
 
 AgentEnv distributes a complete, project-specific configuration and starts Codex or Claude Code inside the resulting workspace. It brings agent settings, MCP servers, plugins, skills, instructions, environment variables, and Git behavior together from a project manifest, declared Marketplaces, and a code checkout. Apply tracks the files it manages so later runs can reconcile configuration changes safely.
 
@@ -51,14 +53,14 @@ AgentEnv manages configuration and local policy hooks; it does not create an ope
 
 ## Install or upgrade AgentEnv
 
-The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `1.1` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
+The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.0` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
 curl -fL https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh 1.1
+sh install.sh 2.0
 ```
 
 It installs to `~/.local/bin/agentenv` by default. Use `--install-dir DIR` or `AGENTENV_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -68,7 +70,7 @@ On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS
 ```powershell
 Invoke-WebRequest https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 1.1
+./install.ps1 2.0
 ```
 
 Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentenv\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
@@ -77,7 +79,7 @@ After the first installation, upgrade from any directory:
 
 ```text
 agentenv upgrade
-agentenv upgrade --tag 1.1
+agentenv upgrade --tag 2.0
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -86,7 +88,7 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 ## Configure and apply a project
 
-1. Run `agentenv config PROJECT_CONFIG_DIR` to create or edit `.agentenv/project.yaml`; this works in a new empty directory. Without a manifest, config starts from defaults and prepares the private project directories. Its three tabs are **Project Settings** (Information, Agents, Environment variables, Specification, Repository), **Marketplaces**, and **Project Paths**. It indexes configured Marketplaces and offers to prepare the selected repository checkout so project paths can be browsed locally. On finish, choose **Save and apply**, **Save only**, **Exit without saving**, or **Continue editing**. Pass `--target DIR` to preselect a checkout.
+1. Run `agentenv config PROJECT_CONFIG_DIR` to create or edit `.agentenv/project.yaml`; this works in a new empty directory. Without a manifest, config starts from defaults and prepares the private project directories. Its three tabs are **Project Settings** (Information, Repository, Specification, Agents, Environment variables), **Marketplaces**, and **Path Configuration**. Repository is available for Dual projects. It indexes configured Marketplaces and offers to prepare the selected repository checkout so project paths can be browsed locally. On finish, choose **Save and apply**, **Save only**, **Exit without saving**, or **Continue editing**. Pass `--target DIR` to preselect a checkout.
 2. Run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` to preview managed changes against an existing checkout.
 3. Run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to reconcile the configuration or clone its repository into an empty target. Re-run apply after changing configuration or to repair missing managed files. Apply stops if a managed destination was modified or replaced by an unowned file.
 4. Run `agentenv doctor` to check configuration and workspace drift.
@@ -105,9 +107,11 @@ Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down
 
 AgentEnv uses `PROJECT_CONFIG_DIR/.agents/codex/` as `CODEX_HOME` and `PROJECT_CONFIG_DIR/.agents/claude/` as `CLAUDE_CONFIG_DIR`. Apply prepares these homes and records native Marketplace and plugin registrations in them. Start uses the same homes from every configured project path. For a Git configuration checkout, AgentEnv registers `.agents/` in the checkout's local Git `info/exclude`. Archive the configuration directory with its hidden files to include agent runtime data.
 
-To move an existing V1 project to the V2 contract, move its manifest to `.agentenv/project.yaml`. Set `apiVersion: uae@v2` in the manifest, any saved selections, and the Marketplace catalogs and profiles it uses. Move private instruction templates from `instructions/` into the corresponding agent directories under `.agentenv/agents/`, then reapply the project. Local manifest paths still start at the configuration root. Apply prepares fresh V2 agent homes. Previous V1 agent data remains at its original location under the user home.
-
 Running `agentenv` without arguments displays the grouped command help.
+
+## Migrating from V1
+
+AgentEnv 2.0 cannot load V1 configurations using `uae@v1`. Back up the project configuration and migrate it before applying with 2.0. Move the manifest to `.agentenv/project.yaml` and update its structure to the V2 format shown below. Set `apiVersion: uae@v2` in the manifest, saved selections, and the Marketplace catalogs and profiles it uses. Move private instruction templates from `instructions/` into `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md` as appropriate. Review local paths relative to the config root. Run apply with `--dry-run`, then apply and doctor. Apply prepares fresh V2 agent homes. Previous V1 agent data remains at its original location under the user home.
 
 ## Project layout and specification location
 
@@ -133,7 +137,7 @@ projectLayout: dual
 specificationLocation: config
 id: example
 name: Example
-version: 1.0.0
+version: 2.0.0
 agents:
   - id: codex
   - id: claude-code

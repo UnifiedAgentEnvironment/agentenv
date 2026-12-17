@@ -1,6 +1,6 @@
 # Standalone skills
 
-**Contract version:** 1.0.0
+**Contract version:** 2.0.0
 
 ## Purpose
 

@@ -1,5 +1,48 @@
 # AgentEnv – Release Notes
 
+## 2.0 – AgentEnv release
+
+AgentEnv 2.0 introduces the `uae@v2` project contract, flexible repository layouts, and portable command rules for Codex and Claude Code.
+
+### Breaking changes and migration
+
+**AgentEnv 2.0 is incompatible with V1 configurations.** It rejects `uae@v1` manifests, selections, and Marketplace profiles. Existing V1 projects must be migrated before using 2.0. Updating the executable alone does not migrate a project.
+
+- Place the project manifest at `.agentenv/project.yaml` and use `apiVersion: uae@v2`. Review the V2 manifest structure, including project-wide plugins and environment variables.
+- Update the saved selections and the Marketplace catalogs and profiles used by the project to the V2 contract. Move private instruction templates from `instructions/` to `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md` as appropriate.
+- Agent homes now live under the project configuration directory in `.agents/codex/` and `.agents/claude/`. Existing V1 home data remains at its previous location.
+
+Back up the configuration and selections first. Review the [V2 configuration guide](README.md#configure-agentenvprojectyaml), run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` for a Dual project, then apply and run `agentenv doctor`. For a Single project, apply from its Git root without `--target`.
+
+### Repository layouts and specifications
+
+- Choose Single Repository to share one root for configuration, code, and specifications. Dual Repository remains the default and supports separate configuration and code checkouts.
+- Choose whether specifications, Arc42, and ADRs live in the configuration or code checkout of a Dual project. OpenSpec and Spec Kit use fixed locations. Existing V2 projects default to Dual with specifications in Config.
+- Move specification and documentation trees between existing Dual checkouts through a reviewed preview and confirmation. AgentEnv checks the worktrees, preserves recoverable data, and updates managed links and exclusions. Repository consolidation and Git history remain manual.
+- Apply, dry-run, doctor, and agent startup use the resolved layout and specification root. Workspace bindings detect inconsistent layouts or locations.
+
+### Agent configuration and guidance
+
+- Share one managed home per agent across project paths. Startup selects the invocation path's environment variables and skills while launching the agent from the checkout root.
+- Provide agent-specific instruction templates at the root or under `paths/<project-path>/` in each agent's configuration directory. Apply adds profile guidance and skill-scope instructions to the generated files.
+- Merge project-native Codex and Claude settings after Marketplace defaults. Preserve unrelated settings and validate edits in the configuration interface.
+
+### Portable command rules
+
+- Declare `commandRules` at the project root or in Marketplace profiles with `allow`, `ask`, or `deny` decisions, optional agent filters, and optional justifications.
+- Forced and root-selected profiles contribute rules. Optional-profile allows require an explicit per-rule approval in the configuration editor. Path-only rules are skipped and reported. Conflicts for the same prefix resolve to the most restrictive decision.
+- Apply merges Claude Code permissions with native settings and writes Codex rules to `rules/agentenv-managed.rules`. It removes stale owned entries and preserves user rules and `default.rules`.
+- Dry-run previews changes and skipped rules. Doctor reports output drift. Native agents determine matching. Codex rules are experimental and govern requests outside its sandbox.
+- The native Codex read-only and workspace sandbox profiles passed on macOS. Other hosts and Claude Code PowerShell matching on Windows still need native verification.
+
+### Configuration and workspace experience
+
+- Reorganize Project Settings around Information, Repository, Specification, Agents, and Environment variables. Layout becomes read-only after the first save.
+- Browse paths relative to the resolved target, with the absolute resolved location shown for information. Improve profile and skill details, scrolling, and scrollbars.
+- Align tables to their contents, use the remaining width for the last column, and present environment variables and specification locations in clearer tables.
+- Edit agent instructions and native settings in the configuration interface. Validate settings drafts before saving and merge project settings after Marketplace defaults.
+- Run Linux and Windows validation for development pushes. The full platform build matrix remains available for releases.
+
 ## 1.4 – AgentEnv release
 
 Version 1.4 improves the configuration editor, Marketplace metadata, console reports, and CI builds.

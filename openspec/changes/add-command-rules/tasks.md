@@ -29,10 +29,10 @@
 
 - [x] Check literal Codex rule fixtures locally with `codex execpolicy check` and review the native permission documentation.
 - [x] Verify Codex discovers the generated rules through the managed `CODEX_HOME` on macOS and check all three native decisions.
-- [ ] Confirm native Codex sandbox behavior on supported hosts. The local macOS sandbox probe was denied by the execution environment.
+- [ ] Confirm native Codex sandbox behavior on supported hosts. On macOS, the native read-only and workspace profiles passed outside the session sandbox. Other hosts remain unverified.
 - [ ] Verify native Claude PowerShell permission behavior on Windows.
 - [x] Test Bash and PowerShell output and configure Windows validation for pushes to `develop`.
 - [x] Run formatting, Clippy, and the complete Rust test suite, including end-to-end apply and dry-run fixtures.
 - [x] Validate the dummy Marketplace and project examples against the implemented parser and inspect generated homes in an isolated copy.
 
-The opt-in native Codex test can be run with `cargo test --locked --lib native_codex_checks_and_discovers_managed_rules -- --ignored`. It passed locally with Codex 0.177.4. The dummy rendering check disabled native plugin installation in the isolated copy. Windows CI exercises generated output with fake native CLIs. Native PowerShell behavior remains to be verified on Windows.
+The opt-in native Codex test can be run with `cargo test --locked --lib native_codex_checks_and_discovers_managed_rules -- --ignored`. It passed locally with Codex 0.177.4. A separate macOS sandbox probe confirmed that the read-only profile denied a temporary file write and the workspace profile permitted it. The probe required execution outside the session sandbox. The dummy rendering check disabled native plugin installation in the isolated copy. Windows CI exercises generated output with fake native CLIs. Native PowerShell behavior remains to be verified on Windows.

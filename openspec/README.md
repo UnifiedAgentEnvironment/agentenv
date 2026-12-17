@@ -1,6 +1,6 @@
 # agentenv OpenSpec
 
-**Contract version:** 1.0.0
+**Contract version:** 2.0.0
 
 `config.yaml` selects the `spec-driven` schema. The supported behavior is in `specs/<capability>/spec.md`.
 
