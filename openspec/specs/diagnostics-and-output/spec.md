@@ -6,11 +6,11 @@
 
 Make project configuration, apply, start, workspace selection, and cleanup understandable and actionable in English.
 
+## Requirements
+
 ### Requirement: Organize command help
 
 Running `agentenv` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration; `start` and `workspace` under Workspaces; and `upgrade` under Tools. The workspace command SHALL default to workspace selection. The removed `workspace list` and `workspace info` commands, redundant `status` and `agent` commands, and global `--workspace` option SHALL not be offered. Workspace selection for context-sensitive commands SHALL follow the current directory.
-
-## Requirements
 
 ### Requirement: Use a consistent console operation report
 

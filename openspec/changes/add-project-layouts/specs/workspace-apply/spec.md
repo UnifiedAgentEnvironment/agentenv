@@ -1,0 +1,239 @@
+## ADDED Requirements
+
+### Requirement: Use the resolved specification root
+
+Apply SHALL prepare enabled specification and documentation directories inside the resolved owner root. OpenSpec SHALL use the configured path and its `specs/` child. Spec Kit SHALL use `.specify/` and `specs/` under the same owner root. Arc42 and ADR SHALL use their configured paths. Apply SHALL preserve existing content and reject paths escaping the owner. Disabled directories SHALL remain uncreated.
+
+#### Scenario: Apply a fresh private specification checkout
+
+- **WHEN** Git has omitted empty specification or documentation directories under the config root
+- **THEN** apply recreates the enabled directories there before linking them into the checkout
+
+#### Scenario: Apply Single Repository
+
+- **WHEN** a single-repository project enables OpenSpec, Arc42, or ADR
+- **THEN** apply prepares the enabled directories directly in the common checkout, with zero specification links or new Git exclusions for those directories
+
+#### Scenario: Apply public specifications alongside code
+
+- **WHEN** a dual project uses location Code
+- **THEN** apply prepares enabled directories directly at the target root, preserves tracked content, leaves the config tree's specification directories untouched, and creates zero root or scoped specification links or new exclusions for the target specification directories
+
+#### Scenario: Start from a configured path with repository-owned documents
+
+- **WHEN** a project with repository-owned specifications has nested project paths
+- **THEN** generated guidance identifies the enabled directories at the checkout root and every scope shares that location
+
+### Requirement: Protect the registered topology and specification location
+
+Workspace state SHALL record the effective layout and location. Legacy registrations SHALL resolve to Dual and Config. Ordinary apply and dry-run SHALL reject layout, target, or location mismatches before mutation. Changing topology SHALL remain manual. Only the dedicated confirmed Dual Repository move may update a registered specification location in place.
+
+#### Scenario: Change repository topology by hand
+
+- **WHEN** a registered manifest changes between Single and Dual
+- **THEN** apply and dry-run report the recorded and requested layout before writing either checkout, local exclusions, or workspace state
+
+#### Scenario: Change only the specification location by hand
+
+- **WHEN** a Dual Repository manifest declares a different location from the registration
+- **THEN** ordinary apply and dry-run report the mismatch and preserve the source, target, and managed projection
+
+#### Scenario: Register a manually consolidated project
+
+- **WHEN** a team manually prepares the repository or repositories and a fresh registration for the new topology
+- **THEN** apply reconciles the prepared project under its declared layout
+
+### Requirement: Preview a specification move within Dual Repository
+
+AgentEnv SHALL prepare a read-only move plan between the two bound checkouts. It SHALL inventory enabled OpenSpec or Spec Kit trees, Arc42, ADR, and their managed projections. The plan SHALL show source and destination paths, affected files, changes to managed links and exclusions, and associated manifest and registration changes.
+
+#### Scenario: Plan a move from Config to Code
+
+- **WHEN** the user requests Code for an established Dual Repository project with Config as its location
+- **THEN** the plan identifies the files that would enter the code checkout, including ignored files within the specified trees, and the managed projection links and exclusions it would retire
+- **AND** preview leaves both worktrees, Git metadata, manifest, and workspace state untouched
+
+#### Scenario: Plan a move from Code to Config
+
+- **WHEN** the user requests Config for an established Dual Repository project with Code as its location
+- **THEN** the plan shows which configured trees move to the config checkout and which private projections will be created
+
+#### Scenario: Configured trees overlap
+
+- **WHEN** an enabled documentation tree is inside another enabled tree
+- **THEN** the plan moves those paths together once and preserves their relative structure
+
+### Requirement: Check both repositories and preserve owners
+
+Relocation SHALL require both Git worktrees to be clean before confirmation and execution. It SHALL reject unsafe or ambiguous paths, conflicting destination contents, and projections it cannot establish ownership of. It SHALL preserve user and shared Git exclusions and reject a surviving rule that would hide the destination.
+
+#### Scenario: A worktree has pending changes
+
+- **WHEN** either checkout contains staged, unstaged, or untracked changes
+- **THEN** the move is refused and AgentEnv identifies the affected checkout
+
+#### Scenario: A destination is already occupied
+
+- **WHEN** a real destination contains another project's content, an unowned symlink, or a modified former projection link
+- **THEN** AgentEnv reports the blocked path before writing and preserves existing content
+
+#### Scenario: A Git exclusion would hide the new destination
+
+- **WHEN** a user-owned or shared exclusion would still hide a relocated tree
+- **THEN** AgentEnv reports the conflicting path, preserves the exclusion, and stops before relocation
+
+### Requirement: Execute a confirmed specification move with recovery
+
+AgentEnv SHALL revalidate an explicitly confirmed plan before writing and verify staged destination copies before retiring sources. It SHALL change the specification location and registration only as part of a successful move. On failure it SHALL restore the prior state or retain recoverable data and block apply and start until recovery.
+
+#### Scenario: Execute a valid move
+
+- **WHEN** the user confirms an unchanged valid plan
+- **THEN** AgentEnv moves the inventory to the other checkout with its relative paths preserved, reconciles applicable managed projections and owned exclusions, and updates the manifest location and workspace state
+- **AND** project topology, bound checkouts, unrelated files, Git history, and other settings remain intact
+- **AND** the resulting worktree changes are left for the team to commit
+
+#### Scenario: Retire tracked source files when moving from Code to Config
+
+- **WHEN** a confirmed move verifies and relocates every tracked descendant of a code-owned specification tree
+- **THEN** the move may install its managed projection at the vacated directory, provided the link path itself is clear of tracked files and conflicts
+- **AND** AgentEnv leaves the Git index intact and reports which code-side deletions the team must stage before ordinary reconciliation
+
+#### Scenario: The workspace changes after preview
+
+- **WHEN** content, destination ownership, workspace state, or an applicable Git exclusion changes before execution
+- **THEN** AgentEnv rejects the stale plan and requires a new preview
+
+#### Scenario: A move fails after it starts
+
+- **WHEN** relocation fails after staging or changing a managed path
+- **THEN** AgentEnv does not report success and restores the old files, projection state, manifest, and workspace registration
+- **AND** if rollback cannot complete, it preserves recovery data and reports the paths and operation that need attention
+
+### Requirement: Keep Spec Kit in its resolved owner root
+
+Apply SHALL prepare Spec Kit in the layout's specification root and omit Spec Kit links. Configured project scopes SHALL use the same Spec Kit root as the project.
+
+#### Scenario: Apply with private or public Spec Kit
+
+- **WHEN** Spec Kit is enabled
+- **THEN** `.specify/` and `specs/` are prepared beneath the config directory for Dual with Config, beneath the target directory for Dual with Code, or beneath the common root for Single Repository
+
+## MODIFIED Requirements
+
+### Requirement: Select and validate a code checkout
+
+Apply SHALL load the named, selected, or current project config and resolve one target according to its layout. Single Repository SHALL use the config directory as the root of an existing Git worktree. Split layouts SHALL use a distinct Git repository. An existing registration SHALL retain its bound target and recorded layout, including in noninteractive and JSON mode.
+
+#### Scenario: Select a target for a split layout
+
+- **WHEN** an unbound split project uses a Git-backed source
+- **THEN** apply uses an explicit target or an interactive browser that supports navigation, directory creation, and existing or new checkout selection
+- **AND** apply requires an explicit target in noninteractive and JSON mode, requires origin and Git root validation for an existing checkout, and may clone into an empty or missing target
+
+#### Scenario: Use a split layout with a local repository source
+
+- **WHEN** the split project has `project.repository.type: local`
+- **THEN** apply uses the resolved Source directory directly, without cloning, checking out a revision, or requiring a separate target
+
+#### Scenario: Reject checkout rebinding
+
+- **WHEN** apply would change the target of an existing workspace registration
+- **THEN** apply stops before cloning or reconciling and reports the existing binding
+
+#### Scenario: Apply Single Repository with no remote
+
+- **WHEN** a single-repository config is at a Git worktree root with no origin and apply runs without `--target`
+- **THEN** AgentEnv registers and reconciles that same checkout without prompting for a target, requiring a configured origin, or invoking a clone
+
+#### Scenario: Supply the wrong single-repository target
+
+- **WHEN** `--target` resolves to any directory other than the config directory
+- **THEN** apply reports the derived target and stops before mutation
+
+#### Scenario: Supply the config checkout to a split layout
+
+- **WHEN** a split-layout target resolves to the config checkout, another linked worktree of the same repository, or a checkout with a recognizably identical Git origin
+- **THEN** apply reports the repository conflict before creating documentation or managed files
+
+#### Scenario: Repeat apply for a registered workspace
+
+- **WHEN** a project configuration already records an existing checkout and apply runs without `--target`
+- **THEN** apply reuses that checkout without prompting for a target or cloning the repository
+
+#### Scenario: Choose a new checkout folder
+
+- **WHEN** a user selects a parent directory and enters a new folder name for a split layout with a Git-backed source
+- **THEN** apply clones the declared repository into that folder
+
+#### Scenario: Existing checkout points elsewhere
+
+- **WHEN** an existing checkout's origin does not match the declared split-layout Git source
+- **THEN** apply fails, names both repository sources, and explains how to select or correct the checkout
+
+### Requirement: Copy private instruction templates
+
+Apply SHALL generate instruction files in the target scopes for enabled agents, preserving configured private templates and project-owned files. The layout SHALL determine how specification locations are made available in those scopes. Git-local exclusions SHALL cover managed outputs at the narrowest applicable path.
+
+#### Scenario: Generate scoped instructions
+
+- **WHEN** a root or scoped template exists under `.agentenv/agents/<agent-id>/`, using `paths/<project-path>/` for configured paths
+- **THEN** the matching checkout file starts with the original template bytes and includes selected profile guidance and generated skill-scope instructions
+- **AND** a Claude template with standalone `@AGENTS.md` imports the generated guidance in that scope
+- **AND** where both templates are absent and apply generates an AGENTS.md, it generates the usual Claude import for Claude Code
+- **AND** supplemental Markdown files are copied byte for byte, conflicting copies for the same destination fail apply, and private templates remain intact
+
+#### Scenario: Generate skill-scope rules
+
+- **WHEN** a scope has active standalone skills or the root has configured plugins
+- **THEN** AgentEnv generates English instructions that allow only skills from configured root plugins, root standalone skills, and standalone skills selected for that scope
+- **AND** the instructions list allowed plugin IDs and selected standalone skills, plus excluded skills from other scopes, using bundled skill names only when known
+
+#### Scenario: Exclude generated checkout artifacts
+
+- **WHEN** apply projects private OpenSpec, Arc42, or ADR content into checkout scopes or writes managed instructions and skills
+- **THEN** private specification links appear at the root and configured paths as applicable, and Git local exclusions use exact anchored entries for links, managed skill directories, and other managed instruction files
+- **AND** unrelated checkout files stay visible and tracked or unowned destinations and modified managed copies are preserved
+
+#### Scenario: An instruction template changes
+
+- **WHEN** private `.agentenv/agents/codex/paths/frontend/AGENTS.md` changes after apply
+- **THEN** doctor reports drift and apply refreshes the unchanged managed `frontend/AGENTS.md` in the checkout
+
+#### Scenario: Public project owns the destination
+
+- **WHEN** `AGENTS.md` is tracked or already exists as a project-owned file where AgentEnv plans a copy
+- **THEN** apply reports the conflicting path and preserves the file
+
+#### Scenario: Reconcile the single-repository exclude file
+
+- **WHEN** apply uses one checkout for both config and target
+- **THEN** the Git-local exclude retains `/.agents/` for runtime data and the exact entries for generated artifacts, while repository-owned specification directories receive no new AgentEnv exclusions
+
+### Requirement: Preview existing checkout changes
+
+`--dry-run` SHALL inspect an existing checkout and report planned specification directory creation, link creation or retirement, resolved skills, copied instructions, and Marketplace registration. It SHALL leave both roots, Git exclusions, and workspace state untouched. It SHALL reject a target that does not exist.
+
+#### Scenario: Preview before linking
+
+- **WHEN** the user runs `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` for private specifications
+- **THEN** AgentEnv reports planned work and leaves the checkout unchanged
+
+#### Scenario: Preview missing public specification directories
+
+- **WHEN** the target exists and enabled public documentation directories are missing
+- **THEN** the preview names the planned target paths and leaves them absent
+
+## REMOVED Requirements
+
+### Requirement: Recreate private specification directories
+
+**Reason**: Specification directory ownership now depends on the layout and, for Dual Repository, the specification location.
+
+**Migration**: Use the requirement **Use the resolved specification root**. Existing manifests retain the private owner by default.
+
+### Requirement: Keep Spec Kit private
+
+**Reason**: Spec Kit follows the specification owner for all layouts.
+
+**Migration**: Use **Keep Spec Kit in its resolved owner root** and the agent-start requirement for its initialization directory.
