@@ -1,4 +1,5 @@
 //! Shared terminal surface for interactive AgentEnv commands.
+use super::table_layout::{aligned_rows, column_widths, key_column_width, pad_label};
 use crate::ui::theme;
 use crate::{err, Result};
 use crossterm::event::{
@@ -687,11 +688,9 @@ impl Tui {
                 );
                 let [left, right] = columns(body);
                 list(frame, left, "DIRECTORIES", &rows, cursor, TEAL);
-                let mut lines = vec![
-                    format!("Path   {}", selected_path.display()),
-                    format!("Type   {kind}"),
-                    format!("{} folders", dirs.len()),
-                ];
+                let path = selected_path.display().to_string();
+                let mut lines = aligned_rows(&[("Path", path.as_str()), ("Type", kind)]);
+                lines.push(format!("{} folders", dirs.len()));
                 if let Some(message) = &notice {
                     lines.push(String::new());
                     lines.push(message.clone());
@@ -1617,6 +1616,12 @@ pub fn config_table(
         .expect("two regions");
     config_heading(frame, heading, title);
 
+    let widths = column_widths(
+        &headers,
+        rows.iter().map(|(name, category, activation)| {
+            [name.as_str(), category.as_str(), activation.as_str()]
+        }),
+    );
     let row_count = rows.len();
     let rows = rows
         .iter()
@@ -1637,19 +1642,6 @@ pub fn config_table(
                 .add_modifier(Modifier::BOLD),
         )
         .bottom_margin(1);
-    let widths = if headers[0] == "ACT" {
-        [
-            Constraint::Length(5),
-            Constraint::Percentage(35),
-            Constraint::Min(12),
-        ]
-    } else {
-        [
-            Constraint::Percentage(20),
-            Constraint::Percentage(36),
-            Constraint::Min(12),
-        ]
-    };
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(2)
@@ -1698,6 +1690,16 @@ pub fn config_activation_table(
         .expect("two regions");
     config_heading(frame, heading, title);
 
+    let widths = column_widths(
+        &headers,
+        rows.iter().map(|(active, _, second, third)| {
+            [
+                if *active { "[✓]" } else { "[ ]" },
+                second.as_str(),
+                third.as_str(),
+            ]
+        }),
+    );
     let rows = rows
         .iter()
         .enumerate()
@@ -1734,19 +1736,12 @@ pub fn config_activation_table(
                 .add_modifier(Modifier::BOLD),
         )
         .bottom_margin(1);
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(18),
-            Constraint::Percentage(34),
-            Constraint::Min(12),
-        ],
-    )
-    .header(header)
-    .column_spacing(2)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(2)
+        .highlight_symbol(if focused { "▸ " } else { "  " })
+        .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
+        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
@@ -1774,19 +1769,12 @@ pub fn config_grid_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
-    let header = Row::new([
+    let headers = [
         format!("  {}", headers[0]),
         headers[1].to_owned(),
         headers[2].to_owned(),
-    ])
-    .style(
-        Style::default()
-            .fg(theme::TEXT)
-            .bg(PANEL)
-            .add_modifier(Modifier::BOLD),
-    )
-    .bottom_margin(1);
-    let rows = rows
+    ];
+    let cells = rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
@@ -1800,6 +1788,25 @@ pub fn config_grid_table(
                 },
                 cells[0]
             );
+            cells
+        })
+        .collect::<Vec<_>>();
+    let widths = column_widths(
+        &headers.each_ref().map(String::as_str),
+        cells.iter().map(|row| row.each_ref().map(String::as_str)),
+    );
+    let header = Row::new(headers)
+        .style(
+            Style::default()
+                .fg(theme::TEXT)
+                .bg(PANEL)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
+    let rows = cells
+        .into_iter()
+        .enumerate()
+        .map(|(index, cells)| {
             let row = Row::new(cells);
             if index == selected {
                 row.style(
@@ -1813,23 +1820,16 @@ pub fn config_grid_table(
             }
         })
         .collect::<Vec<_>>();
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(34),
-            Constraint::Length(12),
-            Constraint::Min(12),
-        ],
-    )
-    .header(header)
-    .column_spacing(2)
-    .row_highlight_style(
-        Style::default()
-            .fg(TEXT)
-            .bg(FOCUS)
-            .add_modifier(Modifier::BOLD),
-    )
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(2)
+        .row_highlight_style(
+            Style::default()
+                .fg(TEXT)
+                .bg(FOCUS)
+                .add_modifier(Modifier::BOLD),
+        )
+        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let visible = content.height.saturating_sub(2) as usize;
     let offset = if selected == usize::MAX {
         0
@@ -1860,6 +1860,16 @@ pub fn config_profile_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
+    let widths = column_widths(
+        &["STATUS", "MARKETPLACE", "NAME"],
+        rows.iter().map(|(active, _, market, name)| {
+            [
+                if *active { "[✓]" } else { "[ ]" },
+                market.as_str(),
+                name.as_str(),
+            ]
+        }),
+    );
     let header = Row::new(["STATUS", "MARKETPLACE", "NAME"])
         .style(
             Style::default()
@@ -1896,19 +1906,12 @@ pub fn config_profile_table(
             )
         })
         .collect::<Vec<_>>();
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(7),
-            Constraint::Percentage(35),
-            Constraint::Min(12),
-        ],
-    )
-    .header(header)
-    .column_spacing(1)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol(if focused { "▸ " } else { "  " })
+        .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
+        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
@@ -1918,7 +1921,7 @@ pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
     let inner_width = theme::config_panel(theme::INSPECTOR_ACCENT)
         .inner(Rect::new(0, 0, width, 10))
         .width as usize;
-    let label_width = 12usize.min(inner_width / 3);
+    let label_width = detail_label_width(rows, inner_width);
     let value_width = inner_width.saturating_sub(label_width + 1).max(1);
     let lines: usize = rows
         .iter()
@@ -1927,6 +1930,10 @@ pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
         })
         .sum();
     (lines + 4).min(u16::MAX as usize) as u16
+}
+
+fn detail_label_width(rows: &[(String, String)], width: usize) -> usize {
+    key_column_width(rows).min(width.saturating_sub(2))
 }
 
 pub fn config_skill_details(
@@ -2016,6 +2023,11 @@ pub fn config_readonly_hooks(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, "AI HOOKS");
+    let widths = column_widths(
+        &["EVENT", "HOOK"],
+        rows.iter()
+            .map(|(event, hook)| [event.as_str(), hook.as_str()]),
+    );
     let header = Row::new(["EVENT", "HOOK"])
         .style(
             Style::default()
@@ -2026,7 +2038,7 @@ pub fn config_readonly_hooks(
     let table = Table::new(
         rows.iter()
             .map(|(event, hook)| Row::new([event.as_str(), hook.as_str()])),
-        [Constraint::Percentage(35), Constraint::Min(12)],
+        widths,
     )
     .header(header)
     .column_spacing(2)
@@ -2060,7 +2072,7 @@ pub fn config_detail_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
-    let label_width = 12usize.min(content.width as usize / 3);
+    let label_width = detail_label_width(rows, content.width as usize);
     let value_width = (content.width as usize)
         .saturating_sub(label_width + 1)
         .max(1);
@@ -2071,7 +2083,7 @@ pub fn config_detail_table(
             let label = if index == 0 { key.as_str() } else { "" };
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{label:<label_width$} "),
+                    format!("{} ", pad_label(label, label_width)),
                     Style::default().fg(theme::TEXT),
                 ),
                 Span::raw(line),
@@ -2102,6 +2114,11 @@ pub fn config_key_value_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
+    let widths = column_widths(
+        &["SETTING", "VALUE"],
+        rows.iter()
+            .map(|(key, value)| [key.as_str(), value.as_str()]),
+    );
     let header = Row::new(["SETTING", "VALUE"])
         .style(
             Style::default()
@@ -2114,7 +2131,7 @@ pub fn config_key_value_table(
         .iter()
         .map(|(key, value)| Row::new([key.as_str(), value.as_str()]))
         .collect::<Vec<_>>();
-    let table = Table::new(rows, [Constraint::Percentage(30), Constraint::Min(14)])
+    let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(2)
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
@@ -2170,7 +2187,7 @@ pub fn config_settings_table(
         let active = focused && selected == 0;
         let line = Line::from(vec![
             Span::raw(if active { "▸ " } else { "  " }),
-            Span::raw(format!("{label:<24} {value}")),
+            Span::raw(aligned_rows(&[(label, value)]).remove(0)),
         ]);
         frame.render_widget(
             Paragraph::new(line).style(if active {
@@ -2182,23 +2199,34 @@ pub fn config_settings_table(
         );
     }
     let row_index = selected.checked_sub(leading_count);
-    let table_rows = rows
+    let cells = rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
             let active = focused && row_index == Some(index);
-            Row::new([
+            [
                 format!("{}{}", if active { "▸ " } else { "  " }, row[0]),
                 row[1].clone(),
-            ])
-            .style(if active {
+            ]
+        })
+        .collect::<Vec<_>>();
+    let headers = [format!("  {}", headers[0]), headers[1].to_owned()];
+    let widths = column_widths(
+        &headers.each_ref().map(String::as_str),
+        cells.iter().map(|row| row.each_ref().map(String::as_str)),
+    );
+    let table_rows = cells
+        .into_iter()
+        .enumerate()
+        .map(|(index, cells)| {
+            Row::new(cells).style(if focused && row_index == Some(index) {
                 selected_style
             } else {
                 Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
             })
         })
         .collect::<Vec<_>>();
-    let header = Row::new([format!("  {}", headers[0]), headers[1].into()])
+    let header = Row::new(headers)
         .style(
             Style::default()
                 .fg(TEXT)
@@ -2206,16 +2234,7 @@ pub fn config_settings_table(
                 .add_modifier(Modifier::BOLD),
         )
         .bottom_margin(1);
-    let first_width = if headers[0] == "Specification" {
-        if table_area.width >= 44 {
-            Constraint::Length(28)
-        } else {
-            Constraint::Percentage(60)
-        }
-    } else {
-        Constraint::Percentage(48)
-    };
-    let table = Table::new(table_rows, [first_width, Constraint::Min(8)])
+    let table = Table::new(table_rows, widths)
         .header(header)
         .column_spacing(2)
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
@@ -2411,13 +2430,17 @@ pub fn config_information(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, "INFORMATION");
+    let label_width = key_column_width(fields);
     let rows = fields
         .iter()
         .enumerate()
         .map(|(index, (key, value))| {
             let active = focused && index == selected;
             let mut lines = vec![Line::from(vec![
-                Span::styled(format!("{key:<24}"), Style::default().fg(DIM)),
+                Span::styled(
+                    format!("{} ", pad_label(key, label_width)),
+                    Style::default().fg(DIM),
+                ),
                 Span::styled(value.as_str(), Style::default().fg(TEXT)),
             ])];
             if index + 1 < fields.len() {
@@ -2663,6 +2686,156 @@ mod settings_layout_tests {
 
     fn row_with(lines: &[String], text: &str) -> usize {
         lines.iter().position(|line| line.contains(text)).unwrap()
+    }
+
+    fn assert_compact_table(
+        draw: impl Fn(&mut Frame<'_>),
+        headers: &[&str],
+        cells: &[&str],
+        column_widths: &[usize],
+        spacing: usize,
+    ) {
+        for width in [80, 140] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+            terminal.draw(&draw).unwrap();
+            let screen = lines(&terminal);
+            let header_line = screen
+                .iter()
+                .find(|line| line.contains(headers[0]) && line.contains(headers[1]))
+                .unwrap();
+            let cell_line = screen
+                .iter()
+                .find(|line| line.contains(cells[0]) && line.contains(cells[1]))
+                .unwrap();
+            let position = |line: &str, text: &str| {
+                let byte = line
+                    .find(text)
+                    .unwrap_or_else(|| panic!("missing {text:?}"));
+                line[..byte].chars().count()
+            };
+            let positions = headers
+                .iter()
+                .map(|header| position(header_line, header))
+                .collect::<Vec<_>>();
+            for (index, cell) in cells.iter().enumerate() {
+                assert_eq!(
+                    positions[index],
+                    position(cell_line, cell),
+                    "{cell} in {headers:?} at width {width}\n{}",
+                    screen.join("\n")
+                );
+            }
+            for (index, expected) in column_widths.iter().enumerate() {
+                assert_eq!(positions[index + 1] - positions[index], expected + spacing);
+            }
+        }
+    }
+
+    #[test]
+    fn all_table_widgets_use_content_widths() {
+        let triples = [("long-key".into(), "category".into(), "last-value".into())];
+        let activation = [(true, false, "category".into(), "last-value".into())];
+        let grid = [["long-key".into(), "category".into(), "last-value".into()]];
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_table(
+                    frame,
+                    frame.area(),
+                    "Table",
+                    ["KEY", "TYPE", "VALUE"],
+                    &triples,
+                    0,
+                    true,
+                    TEAL,
+                )
+            },
+            &["KEY", "TYPE", "VALUE"],
+            &["long-key", "category", "last-value"],
+            &[8, 8],
+            2,
+        );
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_activation_table(
+                    frame,
+                    frame.area(),
+                    "Table",
+                    ["STATUS", "TYPE", "VALUE"],
+                    &activation,
+                    0,
+                    true,
+                    TEAL,
+                )
+            },
+            &["STATUS", "TYPE", "VALUE"],
+            &["[✓]", "category", "last-value"],
+            &[6, 8],
+            2,
+        );
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_grid_table(
+                    frame,
+                    frame.area(),
+                    "Table",
+                    ["KEY", "TYPE", "VALUE"],
+                    &grid,
+                    0,
+                    true,
+                    TEAL,
+                )
+            },
+            &["KEY", "TYPE", "VALUE"],
+            &["long-key", "category", "last-value"],
+            &[8, 8],
+            2,
+        );
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_profile_table(frame, frame.area(), "Table", &activation, 0, true, TEAL)
+            },
+            &["STATUS", "MARKETPLACE", "NAME"],
+            &["[✓]", "category", "last-value"],
+            &[6, 11],
+            1,
+        );
+        let pairs = [("long-key".into(), "last-value".into())];
+        assert_compact_table(
+            |frame: &mut Frame<'_>| config_readonly_hooks(frame, frame.area(), &pairs, 0, true),
+            &["EVENT", "HOOK"],
+            &["long-key", "last-value"],
+            &[8],
+            2,
+        );
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_key_value_table(frame, frame.area(), "Table", &pairs, TEAL)
+            },
+            &["SETTING", "VALUE"],
+            &["long-key", "last-value"],
+            &[8],
+            2,
+        );
+        let settings = [["long-key".into(), "last-value".into()]];
+        assert_compact_table(
+            |frame: &mut Frame<'_>| {
+                config_settings_table(
+                    frame,
+                    frame.area(),
+                    "Table",
+                    ["Key", "Value"],
+                    &settings,
+                    None,
+                    None,
+                    0,
+                    true,
+                )
+            },
+            &["Key", "Value"],
+            &["long-key", "last-value"],
+            &[8],
+            2,
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod config_screen;
 pub mod format;
 mod input;
+mod table_layout;
 mod text_editor;
 pub mod tui;
 

@@ -1,5 +1,6 @@
 use super::agent_settings::{AgentFileEdit, AgentSettings};
 use super::catalog::{self, MarketplaceInfo, PluginDetails};
+use super::table_layout::aligned_rows;
 use super::tui::{self, Tui};
 use crate::config;
 use crate::project;
@@ -290,10 +291,11 @@ fn labels(map: &Mapping) -> Vec<String> {
 }
 fn summary(value: &Value) -> Vec<String> {
     match value {
-        Value::Mapping(map) => map
-            .iter()
-            .map(|(k, v)| format!("{:<23} {}", string(k), string(v)))
-            .collect(),
+        Value::Mapping(map) => aligned_rows(
+            &map.iter()
+                .map(|(k, v)| (string(k), string(v)))
+                .collect::<Vec<_>>(),
+        ),
         Value::Sequence(seq) => seq
             .iter()
             .enumerate()
@@ -1510,7 +1512,7 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
     else {
         return Vec::new();
     };
-    ["type", "source", "ref", "name"]
+    let rows = ["type", "source", "ref", "name"]
         .iter()
         .map(|field| {
             let value = get(skill, field)
@@ -1523,9 +1525,10 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
                 "ref" => "Ref",
                 _ => "Name",
             };
-            format!("{label:<7} {value}")
+            (label, value)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    aligned_rows(&rows)
 }
 
 type SkillDescriptionCache =
@@ -2006,20 +2009,12 @@ fn render_project_paths(
             .get(skill_cursor)
             .map(|skill| skill_detail_rows(yaml, skill))
             .unwrap_or_default();
-        let labels = ["Type", "Source", "Ref", "Name"].map(str::to_owned);
         let selected_skill = skills.get(skill_cursor);
-        let detail_lines = labels
-            .iter()
-            .enumerate()
-            .map(|(index, label)| {
-                let value = detail
-                    .get(index)
-                    .and_then(|row| row.split_once("  "))
-                    .map(|(_, value)| value.trim())
-                    .unwrap_or("-");
-                format!("{label:<7} {value}")
-            })
-            .collect::<Vec<_>>();
+        let detail_lines = if detail.is_empty() {
+            aligned_rows(&[("Type", "-"), ("Source", "-"), ("Ref", "-"), ("Name", "-")])
+        } else {
+            detail
+        };
         tui::config_skill_details(
             frame,
             rows[2],
@@ -2287,20 +2282,20 @@ fn marketplace_properties(entry: &Value) -> Vec<String> {
     let plugins = get(entry, "plugins")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    vec![
-        format!("Type               {kind}"),
-        format!("Source             {source}"),
-        format!("Ref                {}", reference.as_deref().unwrap_or("-")),
-        format!("Sparse             {sparse}"),
-        format!(
-            "Native plugins     {}",
-            if plugins { "Enabled" } else { "Disabled" }
+    aligned_rows(&[
+        ("Type", kind.as_str()),
+        ("Source", source.as_str()),
+        ("Ref", reference.as_deref().unwrap_or("-")),
+        ("Sparse", sparse.as_str()),
+        (
+            "Native plugins",
+            if plugins { "Enabled" } else { "Disabled" },
         ),
-        format!(
-            "AgentEnv profiles  {}",
-            if agentenv { "Enabled" } else { "Disabled" }
+        (
+            "AgentEnv profiles",
+            if agentenv { "Enabled" } else { "Disabled" },
         ),
-    ]
+    ])
 }
 
 fn marketplace_artifact_rows(
@@ -2399,16 +2394,14 @@ fn render_marketplace_config(
         .map_or(0, |info| info.plugins.len() + info.skills.len());
     let mut property_rows = properties.clone();
     if selected_entry.is_none() {
-        property_rows = [
-            "Type",
-            "Source",
-            "Ref",
-            "Sparse",
-            "Native plugins",
-            "AgentEnv profiles",
-        ]
-        .map(|label| format!("{label:<18}"))
-        .to_vec();
+        property_rows = aligned_rows(&[
+            ("Type", ""),
+            ("Source", ""),
+            ("Ref", ""),
+            ("Sparse", ""),
+            ("Native plugins", ""),
+            ("AgentEnv profiles", ""),
+        ]);
     }
     property_rows.insert(4, String::new());
     property_rows.push(String::new());
@@ -2486,26 +2479,7 @@ fn render_marketplace_config(
     if editing_marketplace {
         match inspector {
             InspectorState::Input(form) => {
-                let lines = form
-                    .labels
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let value = if form.typing && form.selected == index {
-                            let mut shown = form.buffer.clone();
-                            shown.insert(form.cursor, '▏');
-                            shown.iter().collect::<String>()
-                        } else {
-                            form.values[index].clone()
-                        };
-                        format!(
-                            "{}{}  {}",
-                            if form.selected == index { "▸ " } else { "  " },
-                            label,
-                            value
-                        )
-                    })
-                    .collect::<Vec<_>>();
+                let lines = input_form_lines(form);
                 tui::config_text(
                     frame,
                     right_rows[2],
@@ -2643,15 +2617,10 @@ fn section_details(
 ) -> Vec<String> {
     let project = get(yaml, "project");
     match selected {
-        0 => ["id", "name", "version"]
-            .iter()
-            .map(|field| {
-                format!(
-                    "{field:<16} {}",
-                    get(yaml, field).map(string).unwrap_or_default()
-                )
-            })
-            .collect(),
+        0 => aligned_rows(
+            &["id", "name", "version"]
+                .map(|field| (field, get(yaml, field).map(string).unwrap_or_default())),
+        ),
         1 => ["codex", "claude-code"]
             .iter()
             .map(|agent| {
@@ -2675,24 +2644,24 @@ fn section_details(
                     .map(string)
                     .unwrap_or_default()
             };
-            vec![
-                format!("Arc42 · enabled    {}", entry("arc42", "enabled")),
-                format!("Arc42 · path       {}", entry("arc42", "path")),
-                format!("ADR · enabled     {}", entry("adr", "enabled")),
-                format!("ADR · path        {}", entry("adr", "path")),
-                format!(
-                    "Spec-driven       {}",
+            aligned_rows(&[
+                ("Arc42 · enabled", entry("arc42", "enabled")),
+                ("Arc42 · path", entry("arc42", "path")),
+                ("ADR · enabled", entry("adr", "enabled")),
+                ("ADR · path", entry("adr", "path")),
+                (
+                    "Spec-driven",
                     spec.and_then(|s| get(s, "enabled"))
                         .map(string)
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
                 ),
-                format!(
-                    "Framework         {}",
+                (
+                    "Framework",
                     spec.and_then(|s| get(s, "type"))
                         .map(string)
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
                 ),
-            ]
+            ])
         }
         4 => get(yaml, "marketplaces")
             .and_then(Value::as_sequence)
@@ -2717,15 +2686,20 @@ fn section_details(
         6 => {
             let mut rows = project
                 .and_then(|p| get(p, "repository"))
-                .map(summary)
+                .and_then(Value::as_mapping)
+                .map(|map| {
+                    map.iter()
+                        .map(|(k, v)| (string(k), string(v)))
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
-            rows.push(format!(
-                "Target directory        {}",
+            rows.push((
+                "Target directory".into(),
                 target
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "Not selected".into())
+                    .unwrap_or_else(|| "Not selected".into()),
             ));
-            rows
+            aligned_rows(&rows)
         }
         7 => project
             .and_then(|p| get(p, "paths"))
@@ -2937,6 +2911,29 @@ struct InputForm {
     cursor: usize,
 }
 
+fn input_form_lines(form: &InputForm) -> Vec<String> {
+    let pairs = form
+        .labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let value = if form.typing && form.selected == index {
+                let mut shown = form.buffer.clone();
+                shown.insert(form.cursor, '▏');
+                shown.iter().collect::<String>()
+            } else {
+                form.values[index].clone()
+            };
+            (label.as_str(), value)
+        })
+        .collect::<Vec<_>>();
+    aligned_rows(&pairs)
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| format!("{}{line}", if form.selected == index { "▸ " } else { "  " }))
+        .collect()
+}
+
 impl InputForm {
     fn scalar(target: FormTarget, label: &str, value: String) -> Self {
         Self {
@@ -3118,16 +3115,10 @@ fn setting_value_preview(
             if let Some(entry) = entries.and_then(|entries| entries.get(row)) {
                 (
                     "ENVIRONMENT VARIABLE".into(),
-                    vec![
-                        format!(
-                            "Key    {}",
-                            get(entry, "key").map(string).unwrap_or_default()
-                        ),
-                        format!(
-                            "Value  {}",
-                            get(entry, "value").map(string).unwrap_or_default()
-                        ),
-                    ],
+                    aligned_rows(&[
+                        ("Key", get(entry, "key").map(string).unwrap_or_default()),
+                        ("Value", get(entry, "value").map(string).unwrap_or_default()),
+                    ]),
                 )
             } else {
                 (String::new(), Vec::new())
@@ -3141,42 +3132,42 @@ fn setting_value_preview(
                     .and_then(|value| get(value, group));
                 (
                     if row == 0 { "Arc42" } else { "ADR" }.into(),
-                    vec![
-                        format!(
-                            "Enabled  {}",
+                    aligned_rows(&[
+                        (
+                            "Enabled",
                             document
                                 .and_then(|value| get(value, "enabled"))
                                 .map(string)
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
                         ),
-                        format!(
-                            "Path     {}",
+                        (
+                            "Path",
                             document
                                 .and_then(|value| get(value, "path"))
                                 .map(string)
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
                         ),
-                    ],
+                    ]),
                 )
             }
             _ => {
                 let spec = project.and_then(|value| get(value, "specification"));
                 (
                     "Spec-Driven".into(),
-                    vec![
-                        format!(
-                            "Enabled  {}",
+                    aligned_rows(&[
+                        (
+                            "Enabled",
                             spec.and_then(|value| get(value, "enabled"))
                                 .map(string)
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
                         ),
-                        format!(
-                            "Framework  {}",
+                        (
+                            "Framework",
                             spec.and_then(|value| get(value, "type"))
                                 .map(string)
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
                         ),
-                    ],
+                    ]),
                 )
             }
         },
@@ -3229,39 +3220,47 @@ fn setting_value_preview(
 fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path>) -> Vec<String> {
     let rows = setting_section_rows(yaml, section, target);
     match section {
-        0 | 4 => rows
-            .iter()
-            .enumerate()
-            .map(|(index, label)| {
-                let (_, values) = setting_value_preview(yaml, section, index, target);
-                let label = if section == 4 && label.starts_with("Target Directory") {
-                    "Target Directory"
-                } else {
-                    label.as_str()
-                };
-                format!("{label:<20} {}", values.first().map_or("-", String::as_str))
-            })
-            .collect(),
+        0 | 4 => {
+            let pairs = rows
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let (_, values) = setting_value_preview(yaml, section, index, target);
+                    let label = if section == 4 && label.starts_with("Target Directory") {
+                        "Target Directory"
+                    } else {
+                        label.as_str()
+                    };
+                    (label, values.first().cloned().unwrap_or_else(|| "-".into()))
+                })
+                .collect::<Vec<_>>();
+            aligned_rows(&pairs)
+        }
         1 => rows,
         2 => {
             let entries = get(yaml, "project")
                 .and_then(|project| get(project, "environmentVariables"))
                 .and_then(Value::as_sequence);
-            rows.iter()
+            let pairs = rows
+                .iter()
                 .enumerate()
-                .map(|(index, label)| {
-                    if let Some(entry) = entries.and_then(|entries| entries.get(index)) {
-                        let value = get(entry, "value").map(string).unwrap_or_default();
-                        format!("{label:<20} {value}")
-                    } else {
-                        label.clone()
-                    }
+                .filter_map(|(index, label)| {
+                    entries.and_then(|entries| entries.get(index)).map(|entry| {
+                        (
+                            label.as_str(),
+                            get(entry, "value").map(string).unwrap_or_default(),
+                        )
+                    })
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            let mut result = aligned_rows(&pairs);
+            result.extend(rows.iter().skip(pairs.len()).cloned());
+            result
         }
         3 => {
             let project = get(yaml, "project");
-            rows.iter()
+            let pairs = rows
+                .iter()
                 .enumerate()
                 .map(|(index, label)| {
                     let offset = usize::from(!single_repository(yaml));
@@ -3282,9 +3281,10 @@ fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path
                         Some(_) => specification_framework(yaml).into(),
                     };
                     let label = label.split(" · ").next().unwrap_or(label);
-                    format!("{label:<26} {value}")
+                    (label, value)
                 })
-                .collect()
+                .collect::<Vec<_>>();
+            aligned_rows(&pairs)
         }
         _ => rows,
     }
@@ -3858,24 +3858,7 @@ pub fn run(
                         FormTarget::Marketplace(_, ref field) => format!("Marketplace {field}"),
                         FormTarget::PathSkill(_, _, ref field) => format!("Skill {field}"),
                     };
-                    let lines = form
-                        .labels
-                        .iter()
-                        .enumerate()
-                        .map(|(index, label)| {
-                            let value = if form.typing && form.selected == index {
-                                let mut shown = form.buffer.clone();
-                                shown.insert(form.cursor, '▏');
-                                shown.iter().collect::<String>()
-                            } else {
-                                form.values[index].clone()
-                            };
-                            format!(
-                                "{}{label:<12} {value}",
-                                if form.selected == index { "▸ " } else { "  " },
-                            )
-                        })
-                        .collect::<Vec<_>>();
+                    let lines = input_form_lines(form);
                     tui::config_text(frame, inspector_area, &title, &lines, tui::TEAL);
                 }
                 InspectorState::Choice(choice) => {

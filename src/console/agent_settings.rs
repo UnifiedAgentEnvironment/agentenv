@@ -1,3 +1,4 @@
+use super::table_layout::aligned_rows;
 use super::text_editor::{render_text_panel, TextEditor};
 use super::tui;
 use crate::config::{agent_directory, read_agent_file};
@@ -349,12 +350,17 @@ impl AgentSettings {
         );
         let agent = &self.drafts[menu.selected];
         let field = Field::ALL[menu.field];
+        let fields = aligned_rows(&[
+            ("Activate", agent.active(yaml).to_string()),
+            ("Instructions", agent.documents[0].filename.to_string()),
+            ("Settings", agent.documents[1].filename.to_string()),
+        ]);
         let rows = [
-            format!("{:<16} {}", "Activate", agent.active(yaml)),
+            fields[0].clone(),
             String::new(),
-            format!("{:<16} {}", "Instructions", agent.documents[0].filename),
+            fields[1].clone(),
             String::new(),
-            format!("{:<16} {}", "Settings", agent.documents[1].filename),
+            fields[2].clone(),
         ];
         let areas = Layout::default()
             .direction(Direction::Vertical)
