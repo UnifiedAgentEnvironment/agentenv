@@ -1453,22 +1453,14 @@ pub fn columns(area: Rect) -> [Rect; 2] {
 }
 
 pub fn config_columns(area: Rect) -> [Rect; 2] {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(38),
-            Constraint::Length(2),
-            Constraint::Min(1),
-        ])
-        .split(area);
-    [panes[0], panes[2]]
+    config_navigation_columns(area)
 }
 
 pub fn config_navigation_columns(area: Rect) -> [Rect; 2] {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(50),
+            Constraint::Length(40),
             Constraint::Length(2),
             Constraint::Min(1),
         ])
@@ -1668,7 +1660,6 @@ pub fn config_table(
         row_count.saturating_sub(viewport) + 1,
         state.offset(),
         viewport,
-        focused,
     );
 }
 
@@ -1753,12 +1744,12 @@ pub fn config_activation_table(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn config_grid_table(
+pub fn config_grid_table<const N: usize>(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    headers: [&str; 3],
-    rows: &[[String; 3]],
+    headers: [&str; N],
+    rows: &[[String; N]],
     selected: usize,
     focused: bool,
     accent: Color,
@@ -1774,11 +1765,8 @@ pub fn config_grid_table(
         .try_into()
         .expect("two regions");
     config_heading(frame, heading, title);
-    let headers = [
-        format!("  {}", headers[0]),
-        headers[1].to_owned(),
-        headers[2].to_owned(),
-    ];
+    let mut headers = headers.map(str::to_owned);
+    headers[0] = format!("  {}", headers[0]);
     let cells = rows
         .iter()
         .enumerate()
@@ -2258,28 +2246,22 @@ pub fn config_scrollbar(
     length: usize,
     position: usize,
     viewport: usize,
-    focused: bool,
 ) {
     if panel.width == 0 || content.height < 3 {
         return;
     }
     let area = Rect::new(panel.right() - 1, content.y, 1, content.height);
-    let thumb = if focused {
-        LIME
-    } else {
-        theme::INSPECTOR_ACCENT
-    };
-    let track = if focused { LIME } else { theme::BORDER };
-    let arrows = if focused { LIME } else { DIM };
+    let thumb_style = Style::default().fg(Color::Rgb(128, 128, 128)).bg(PANEL);
+    let track_style = Style::default().fg(Color::Rgb(64, 64, 64)).bg(PANEL);
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
         .begin_symbol(Some("↑"))
         .end_symbol(Some("↓"))
         .track_symbol(Some("│"))
         .thumb_symbol("█")
-        .track_style(Style::default().fg(track).bg(PANEL))
-        .thumb_style(Style::default().fg(thumb).bg(PANEL))
-        .begin_style(Style::default().fg(arrows).bg(PANEL))
-        .end_style(Style::default().fg(arrows).bg(PANEL));
+        .track_style(track_style)
+        .thumb_style(thumb_style)
+        .begin_style(thumb_style)
+        .end_style(thumb_style);
     let mut state = ScrollbarState::new(length.max(1))
         .position(position.min(length.saturating_sub(1)))
         .viewport_content_length(viewport.max(1));
@@ -2679,7 +2661,7 @@ mod grid_alignment_tests {
     fn project_settings_navigation_has_fixed_width() {
         for width in [100, 140, 200] {
             let [navigation, _] = config_navigation_columns(Rect::new(0, 0, width, 20));
-            assert_eq!(navigation.width, 50);
+            assert_eq!(navigation.width, 40);
         }
     }
 
@@ -2687,8 +2669,8 @@ mod grid_alignment_tests {
     fn path_columns_have_fixed_widths() {
         for width in [100, 140, 200] {
             let [paths, details] = config_navigation_columns(Rect::new(0, 0, width, 20));
-            assert_eq!(paths.width, 50);
-            assert_eq!(details.width, width - 52);
+            assert_eq!(paths.width, 40);
+            assert_eq!(details.width, width - 42);
         }
     }
 
@@ -3055,7 +3037,7 @@ mod settings_layout_tests {
     }
 
     #[test]
-    fn scrollbars_follow_table_focus() {
+    fn scrollbars_are_neutral_gray_in_both_focus_states() {
         let rows = (0..30)
             .map(|index| (format!("p{index}"), "market".into(), "name".into()))
             .collect::<Vec<_>>();
@@ -3076,17 +3058,13 @@ mod settings_layout_tests {
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(79, 3)].fg, if focused { LIME } else { DIM });
-            assert_eq!(buffer[(79, 12)].fg, if focused { LIME } else { DIM });
+            let gray = Color::Rgb(128, 128, 128);
+            assert_eq!(buffer[(79, 3)].fg, gray);
+            assert_eq!(buffer[(79, 12)].fg, gray);
             let thumb = (4..12).find(|&y| buffer[(79, y)].symbol() == "█").unwrap();
-            assert_eq!(
-                buffer[(79, thumb)].fg,
-                if focused {
-                    LIME
-                } else {
-                    theme::INSPECTOR_ACCENT
-                }
-            );
+            assert_eq!(buffer[(79, thumb)].fg, gray);
+            let track = (4..12).find(|&y| buffer[(79, y)].symbol() == "│").unwrap();
+            assert_eq!(buffer[(79, track)].fg, Color::Rgb(64, 64, 64));
         }
     }
 

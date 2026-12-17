@@ -1605,7 +1605,7 @@ fn shorten_source(source: &str) -> String {
         .collect()
 }
 
-fn skill_grid_rows(yaml: &Value, skills: &[PathSkillEntry]) -> Vec<[String; 3]> {
+fn skill_grid_rows(yaml: &Value, skills: &[PathSkillEntry]) -> Vec<[String; 4]> {
     skills
         .iter()
         .map(|entry| {
@@ -1618,6 +1618,7 @@ fn skill_grid_rows(yaml: &Value, skills: &[PathSkillEntry]) -> Vec<[String; 3]> 
                     .unwrap_or_else(|| "—".into())
             };
             [
+                if entry.scope.is_none() { "[G]" } else { "[P]" }.into(),
                 entry.name.clone(),
                 field("type"),
                 shorten_source(&field("source")),
@@ -1881,9 +1882,15 @@ fn render_project_paths(
         return;
     }
 
-    let vertical_constraints = if field_cursor == 2 {
+    let vertical_constraints = if field_cursor == 1 {
         [
-            Constraint::Min(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(8),
+        ]
+    } else if field_cursor == 2 {
+        [
+            Constraint::Fill(1),
             Constraint::Length(1),
             Constraint::Length(13),
         ]
@@ -1965,18 +1972,51 @@ fn render_project_paths(
         return;
     }
     if field_cursor == 1 {
+        let selected = profiles.get(profile_cursor);
+        if focus == 3 {
+            let (hooks, _, _) =
+                scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
+            tui::config_activation_table(
+                frame,
+                rows[0],
+                "HOOKS / COMMAND RULES",
+                ["STATUS", "EVENT / RULE", "HOOK / COMMAND"],
+                &hooks,
+                hook_cursor.min(hooks.len().saturating_sub(1)),
+                matches!(inspector, InspectorState::View),
+                tui::TEAL,
+            );
+            let details =
+                hooks
+                    .get(hook_cursor)
+                    .map_or_else(Vec::new, |(active, locked, event, hook)| {
+                        vec![
+                            (
+                                "Profile".into(),
+                                selected.map_or_else(|| "—".into(), |profile| profile.name.clone()),
+                            ),
+                            ("Event / Rule".into(), event.clone()),
+                            ("Hook / Command".into(), hook.clone()),
+                            (
+                                "Status".into(),
+                                if *locked {
+                                    "Read-only"
+                                } else if *active {
+                                    "Enabled"
+                                } else {
+                                    "Disabled"
+                                }
+                                .into(),
+                            ),
+                        ]
+                    });
+            tui::config_detail_table(frame, rows[2], "HOOK DETAILS", &details);
+            return;
+        }
         let profile_rows = scoped_profiles(yaml, profiles, path_scope);
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage(50),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .split(right);
         tui::config_profile_table(
             frame,
-            sections[0],
+            rows[0],
             &format!("PROFILES  ·  {}", profile_rows.len()),
             &profile_rows,
             profile_cursor.min(profile_rows.len().saturating_sub(1)),
@@ -1987,7 +2027,6 @@ fn render_project_paths(
                 crate::ui::theme::INSPECTOR_ACCENT
             },
         );
-        let selected = profiles.get(profile_cursor);
         let mut details = Vec::new();
         if let Some(profile) = selected {
             details.extend([
@@ -2012,108 +2051,24 @@ fn render_project_paths(
                 ),
             ]);
         }
-        let detail_height = tui::config_detail_height(sections[2].width, &details)
-            .min(sections[2].height.saturating_sub(5));
-        let lower = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(detail_height),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .split(sections[2]);
-        tui::config_detail_table(frame, lower[0], "PROFILE DETAILS", &details);
-        let (hook_rows, _locked, _) =
-            scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
-        let hook_title = selected
-            .map(|profile| format!("HOOKS / COMMAND RULES  ·  {}", profile.name))
-            .unwrap_or_else(|| "PROFILE HOOKS / RULES".into());
-        tui::config_activation_table(
+        tui::config_detail_table(frame, rows[2], "PROFILE DETAILS", &details);
+    } else {
+        let skills = path_skill_entries(yaml, path_scope);
+        let skill_rows = skill_grid_rows(yaml, &skills);
+        tui::config_grid_table(
             frame,
-            lower[2],
-            &hook_title,
-            ["STATUS", "EVENT / RULE", "HOOK / COMMAND"],
-            &hook_rows,
-            hook_cursor.min(hook_rows.len().saturating_sub(1)),
-            focus == 3 && matches!(inspector, InspectorState::View),
-            if focus == 3 {
+            rows[0],
+            "SKILLS",
+            ["SCOPE", "NAME", "TYPE", "SOURCE"],
+            &skill_rows,
+            skill_cursor.min(skill_rows.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 {
                 tui::TEAL
             } else {
                 crate::ui::theme::INSPECTOR_ACCENT
             },
         );
-    } else {
-        let skills = path_skill_entries(yaml, path_scope);
-        let global_count = skills
-            .iter()
-            .take_while(|skill| skill.scope.is_none())
-            .count();
-        let global_rows = skill_grid_rows(yaml, &skills[..global_count]);
-        let path_rows = skill_grid_rows(yaml, &skills[global_count..]);
-        let global_selected = if skill_cursor < global_count {
-            skill_cursor
-        } else {
-            usize::MAX
-        };
-        let path_selected = skill_cursor.checked_sub(global_count).unwrap_or(usize::MAX);
-        if path_scope.is_none() {
-            tui::config_grid_table(
-                frame,
-                rows[0],
-                "SKILLS",
-                ["NAME", "TYPE", "SOURCE"],
-                &global_rows,
-                global_selected,
-                focus == 2 && matches!(inspector, InspectorState::View),
-                crate::ui::theme::INSPECTOR_ACCENT,
-            );
-        } else if global_rows.is_empty() {
-            let [_, path_area] = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .areas(rows[0]);
-            tui::config_grid_table(
-                frame,
-                path_area,
-                "PATH SKILLS",
-                ["NAME", "TYPE", "SOURCE"],
-                &path_rows,
-                path_selected,
-                focus == 2 && matches!(inspector, InspectorState::View),
-                crate::ui::theme::INSPECTOR_ACCENT,
-            );
-        } else {
-            let global_height = (global_rows.len().saturating_add(6) as u16)
-                .min((rows[0].height * 45 / 100).max(1));
-            let [global_area, _, path_area] = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(global_height),
-                    Constraint::Length(1),
-                    Constraint::Min(1),
-                ])
-                .areas(rows[0]);
-            tui::config_grid_table(
-                frame,
-                global_area,
-                "GLOBAL SKILLS",
-                ["NAME", "TYPE", "SOURCE"],
-                &global_rows,
-                global_selected,
-                focus == 2 && matches!(inspector, InspectorState::View),
-                crate::ui::theme::INSPECTOR_ACCENT,
-            );
-            tui::config_grid_table(
-                frame,
-                path_area,
-                "PATH SKILLS",
-                ["NAME", "TYPE", "SOURCE"],
-                &path_rows,
-                path_selected,
-                focus == 2 && matches!(inspector, InspectorState::View),
-                crate::ui::theme::INSPECTOR_ACCENT,
-            );
-        }
         if let InspectorState::Input(form) = inspector {
             if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
                 let lines = form
@@ -2557,22 +2512,20 @@ fn render_marketplace_config(
             ("AgentEnv profiles", ""),
         ]);
     }
-    property_rows.insert(4, String::new());
-    property_rows.push(String::new());
     property_rows.push(if selected_entry.is_some() {
-        format!("Browse Profiles  ·  {profile_count}")
+        format!("Browse Profiles   {profile_count}")
     } else {
         "Browse Profiles".into()
     });
     property_rows.push(if selected_entry.is_some() {
-        format!("Browse Artefacts  ·  {artifact_count}")
+        format!("Browse Artefacts  {artifact_count}")
     } else {
         "Browse Artefacts".into()
     });
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(14),
+            Constraint::Length(12),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -2599,8 +2552,12 @@ fn render_marketplace_config(
         &title,
         &property_rows,
         if selected_entry.is_some() {
-            (property_cursor + usize::from((4..=5).contains(&property_cursor)))
-                .min(property_rows.len().saturating_sub(1))
+            match property_cursor {
+                8 => 6,
+                9 => 7,
+                index => index,
+            }
+            .min(property_rows.len().saturating_sub(1))
         } else {
             usize::MAX
         },
@@ -3856,7 +3813,10 @@ pub fn run(
         } else {
             vec!["Tab Pages", "Enter Select", "F2 Save"]
         };
-        if active_tab == 0 && selected_section == 1 && column_focus == 1 && !agents.is_open() {
+        if active_tab == 0
+            && selected_section == 1
+            && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))
+        {
             legend.push("Space Toggle");
         }
         if can_new {
@@ -3938,7 +3898,7 @@ pub fn run(
 
             let areas = tui::config_navigation_columns(content);
             if agents.is_open() {
-                agents.render(frame, areas, &section_labels);
+                agents.render(frame, areas, &section_labels, &yaml);
                 return;
             }
             let [sections_area, inspector_area] = areas;
@@ -5548,6 +5508,11 @@ pub fn run(
             KeyCode::Down if column_focus == 1 && active_tab == 0 => {
                 field_cursor = (field_cursor + 1).min(field_rows.len().saturating_sub(1))
             }
+            KeyCode::Enter | KeyCode::Right
+                if column_focus == 0 && active_tab == 0 && selected_section == 1 =>
+            {
+                agents.open_at(0);
+            }
             KeyCode::Right if column_focus == 0 && active_tab == 0 => {
                 column_focus = 1;
                 field_cursor = 0;
@@ -7008,5 +6973,130 @@ mod agent_file_save_tests {
             fs::read_to_string(settings).unwrap(),
             "# written outside config\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod layout_design_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen(terminal: &Terminal<TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn marketplace_browse_counts_align_in_the_fixed_header() {
+        let yaml: Value =
+            serde_yaml::from_str("marketplaces: [{type: local, source: market}]").unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_marketplace_config(
+                    frame,
+                    frame.area(),
+                    &yaml,
+                    Path::new("."),
+                    &[],
+                    0,
+                    1,
+                    8,
+                    0,
+                    0,
+                    &InspectorState::View,
+                );
+            })
+            .unwrap();
+        let rendered = screen(&terminal);
+        let profiles = rendered
+            .lines()
+            .find(|line| line.contains("Browse Profiles"))
+            .unwrap();
+        let artefacts = rendered
+            .lines()
+            .find(|line| line.contains("Browse Artefacts"))
+            .unwrap();
+        assert!(profiles.contains("Browse Profiles   0"));
+        assert!(artefacts.contains("Browse Artefacts  0"));
+        assert_eq!(
+            profiles.chars().position(|ch| ch == '0'),
+            artefacts.chars().position(|ch| ch == '0')
+        );
+    }
+
+    #[test]
+    fn profiles_show_hooks_only_when_opened_and_skills_share_a_table() {
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  skills: [{name: global, type: local, source: skills}]\n  paths: [{path: src, skills: [{name: local, type: local, source: skills}]}]",
+        ).unwrap();
+        let profiles = [ProfileOption {
+            id: "review@market".into(),
+            name: "review".into(),
+            category: "quality".into(),
+            description: "Review changes".into(),
+            market: "market".into(),
+            source: "market".into(),
+            forced: false,
+            hooks: vec![("hook-id".into(), "BeforeEdit".into())],
+            rules: vec![],
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let hooks = BTreeMap::new();
+        let rules = BTreeMap::new();
+        for (focus, field, scope) in [(2, 1, 0), (3, 1, 0), (2, 2, 1)] {
+            terminal
+                .draw(|frame| {
+                    render_project_paths(
+                        frame,
+                        frame.area(),
+                        &yaml,
+                        Path::new("."),
+                        None,
+                        &profiles,
+                        &[],
+                        0,
+                        scope,
+                        focus,
+                        field,
+                        0,
+                        0,
+                        usize::from(field == 2),
+                        0,
+                        None,
+                        &hooks,
+                        &rules,
+                        &InspectorState::View,
+                    );
+                })
+                .unwrap();
+            let rendered = screen(&terminal);
+            match (focus, field) {
+                (2, 1) => {
+                    assert!(rendered.contains("PROFILES"));
+                    assert!(rendered.contains("PROFILE DETAILS"));
+                    assert!(!rendered.contains("HOOKS / COMMAND RULES"));
+                }
+                (3, 1) => {
+                    assert!(rendered.contains("HOOKS / COMMAND RULES"));
+                    assert!(rendered.contains("HOOK DETAILS"));
+                    assert!(!rendered.contains("PROFILE DETAILS"));
+                }
+                _ => {
+                    assert!(rendered.contains("[G]"));
+                    assert!(rendered.contains("[P]"));
+                    assert!(rendered.contains("SKILL DETAILS"));
+                    assert!(!rendered.contains("GLOBAL SKILLS"));
+                    assert!(!rendered.contains("PATH SKILLS"));
+                }
+            }
+        }
     }
 }

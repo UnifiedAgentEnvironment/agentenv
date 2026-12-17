@@ -10,9 +10,9 @@
 
 ### Requirement: Path settings and skill details
 
-Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
+Path Configuration SHALL use a 40-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
 
-Path Settings SHALL show the path relative to the target and display the absolute path of the selected directory as Resolved location below a blank line, wrapping long paths. The global scope SHALL resolve to the target root. The path browser SHALL display locations relative to the target root. Profile details and hooks SHALL be separated by a blank row. Profile details SHALL show ID and name together and leave a blank row after the heading. Path Skills SHALL have a blank row above the panel. Skill details SHALL leave a blank row between the name and the muted Description heading, with room for three wrapped description rows.
+Path Settings SHALL show the path relative to the target and display the absolute path of the selected directory as Resolved location below a blank line, wrapping long paths. The global scope SHALL resolve to the target root. The path browser SHALL display locations relative to the target root. Profiles and their details SHALL be separated by a blank row, with eight rows reserved for details. Enter or Right on a profile SHALL replace the profile list with hooks and command rules and show the selected hook's details below. Profile details SHALL show ID and name together and leave a blank row after the heading. Global and path skills SHALL share one table with a Scope column showing `[G]` or `[P]`. A blank row and 13 rows of skill details SHALL follow the table.
 
 #### Scenario: Expand path settings
 
@@ -21,7 +21,7 @@ Path Settings SHALL show the path relative to the target and display the absolut
 
 ### Requirement: Edit project settings
 
-Project Settings SHALL expose Information (ID, Name, Version, Project Layout), Repository, Specification, Agents, and Environment variables in that order. A blank row SHALL precede Project Layout and Target Directory. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
+Project Settings SHALL expose Information (ID, Name, Version, Project Layout), Repository, Specification, Agents, and Environment variables in that order. A blank row SHALL precede Project Layout and Target Directory. Single Repository SHALL omit Repository and show the derived target in Information. Tab navigation SHALL use 40 characters and the form SHALL occupy the remaining width.
 
 #### Scenario: Use the settings form
 
@@ -48,14 +48,17 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 
 #### Scenario: Configure a supported agent
 
-- **WHEN** the user opens Agents
-- **THEN** the overview lists all supported agents in an Agent and Activated table
-- **AND** Space toggles the selected agent's activation in the manifest
-- **AND** Enter opens the selected agent's submenu with Instructions and Settings in a compact upper panel
+- **WHEN** the user highlights Agents, the overview lists all supported agents in an Agent and Activated table
+- **AND** Enter or Right on Agents immediately expands the navigation tree with the first agent selected
+- **AND** Space on an agent toggles its activation in the manifest
+- **AND** Enter on an agent focuses its Activate, Instructions, and Settings controls in a compact upper panel
+- **AND** Activate shows the agent's current state and toggles with Space or Enter
 - **AND** the navigation tree omits activation checkboxes
-- **AND** the file rows have a blank row between them
+- **AND** Instructions and Settings appear on consecutive rows
+- **AND** one blank row separates the controls from the file preview
 - **AND** the lower panel previews the selected file, shows a vertical scrollbar with arrows, and scrolls with Shift+Up/Down without changing the menu selection
-- **AND** Enter on a file opens the multiline editor and Esc returns to the preview with the edited text held in memory
+- **AND** Enter on a file opens the multiline editor and marks only the editor panel as focused
+- **AND** Esc returns to the preview with the edited text held in memory
 
 #### Scenario: Save or discard agent files
 
@@ -73,7 +76,7 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 
 The Marketplaces tab SHALL show configured entries by marketplace name and source, without repeating the source type in the list. Users SHALL add entries with `a`, remove the selected entry with `x`, and edit it with Enter. Type SHALL be the first editable field, before Source, because the source editor depends on the type. For local entries, Source SHALL use the directory browser. Missing optional Ref or Sparse values SHALL display as unset and SHALL be omitted from YAML.
 
-The detail area SHALL reserve 14 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+The detail area SHALL reserve 12 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. Browse Profiles and Browse Artefacts SHALL align their counts using three and two spaces respectively. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
 
 The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Profile and artefact panels SHALL show vertical scrollbars with arrows. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
 
@@ -86,9 +89,9 @@ The Marketplace profile table SHALL show activation as `Req` or `Opt` and displa
 
 The Path Configuration tab SHALL include a persistent `global` scope representing the repository root; it SHALL not be removable. Other paths SHALL be stored relative to the target checkout, browsed and created within that target, and SHALL NOT escape it. Users SHALL add and remove non-global paths with `a` and `x`.
 
-The global scope SHALL be labeled `/ (global)`. Each scope SHALL expose its relative path, profiles, and skills. Only the global scope SHALL expose plugin activation. The detail pane SHALL display the relative path and the resolved target directory, wrapping long directory paths. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, and Name, with profile metadata and hooks below. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Name, Type, and Source columns; inherited skills SHALL be read-only. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
+The global scope SHALL be labeled `/ (global)`. Each scope SHALL expose its relative path, profiles, and skills. Only the global scope SHALL expose plugin activation. The detail pane SHALL display the relative path and the resolved target directory, wrapping long directory paths. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, and Name, with profile metadata below. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Scope, Name, Type, and Source columns; inherited skills SHALL be read-only. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
 
-Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license. Registered plugin hooks SHALL be displayed below the details as read-only information. Profile details SHALL show ID, name, description, tags, and activation, followed by Event and Hook columns. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
+Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license. Registered plugin hooks SHALL be displayed below the details as read-only information. Profile details SHALL show ID, name, description, tags, and activation. Hook details SHALL show the profile, event or rule, hook or command, and status. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
 
 The expanded path tree SHALL use short branches with a fixed left selection marker. Changing a parent selection SHALL reset its child selection to the first entry. Left and Right SHALL navigate between levels except while typing in an input field.
 
@@ -117,7 +120,7 @@ Config SHALL load the existing manifest or use framework defaults. On save it SH
 
 Config SHALL use the shared Deep Petrol & Electric Lime theme from `src/ui/theme.rs`. The header and footer SHALL retain the branded background, logo, command badge, tab navigation, workspace/config location, keyboard help, and current-view status. Content layouts MAY use multiple panels or subdivided panes as appropriate; a fixed two-column layout SHALL NOT constrain every editor or browser. Within a screen, Tab and Shift+Tab SHALL be reserved for top-level tab navigation. Enter and Esc SHALL move between selection, detail, edit, and browser states; Space SHALL toggle Boolean and multi-select values where applicable.
 
-The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges and scrollbars SHALL be green, with inactive scrollbars using muted colors. Selected rows SHALL retain the panel background and use bold, light labels or a selection marker. Checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
+The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges SHALL be green. Scrollbars, including their arrows, SHALL use subtle neutral gray in every focus state. The left navigation column SHALL remain green while a menu or its expanded submenu has focus and return to the inactive accent when focus moves to the details or editor. Selected rows SHALL retain the panel background and use bold, light labels or a selection marker. Checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
 
 The footer SHALL show the Config ID, falling back to the configuration directory name when absent. New configurations SHALL set the ID automatically. The legend SHALL show Tab, Enter, F2, context-dependent F7 and F8, and F10 in that order. Ctrl+C SHALL open the exit dialog, and a completed save SHALL validate before returning to editing or exiting.
 

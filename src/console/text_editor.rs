@@ -237,7 +237,6 @@ pub(super) fn render_text_panel(
             length.saturating_sub(body.height as usize) + 1,
             editor.row_offset,
             body.height as usize,
-            true,
         );
     } else {
         tui::config_heading(frame, heading, &format!("{filename} · Shift+↑/↓ scroll"));
@@ -250,7 +249,7 @@ pub(super) fn render_text_panel(
             Paragraph::new(visible).style(Style::default().fg(theme::CONFIG_MUTED).bg(tui::PANEL)),
             body,
         );
-        tui::config_scrollbar(frame, area, body, scroll_length, *offset, height, true);
+        tui::config_scrollbar(frame, area, body, scroll_length, *offset, height);
     }
 }
 

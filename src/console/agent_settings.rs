@@ -51,15 +51,20 @@ impl AgentHandler for ClaudeCode {
 
 #[derive(Clone, Copy)]
 enum Field {
+    Activate,
     Instructions,
     Settings,
 }
 
 impl Field {
-    const ALL: [Self; 2] = [Self::Instructions, Self::Settings];
+    const ALL: [Self; 3] = [Self::Activate, Self::Instructions, Self::Settings];
 
-    fn document(self) -> usize {
-        usize::from(matches!(self, Self::Settings))
+    fn document(self) -> Option<usize> {
+        match self {
+            Self::Activate => None,
+            Self::Instructions => Some(0),
+            Self::Settings => Some(1),
+        }
     }
 }
 
@@ -140,6 +145,7 @@ struct Menu {
     selected: usize,
     fields_focused: bool,
     field: usize,
+    document: usize,
     offset: usize,
     editor: Option<TextEditor>,
 }
@@ -179,6 +185,13 @@ impl AgentSettings {
         self.menu.as_ref().is_some_and(|menu| menu.editor.is_some())
     }
 
+    pub fn can_toggle(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| {
+            menu.editor.is_none()
+                && (!menu.fields_focused || matches!(Field::ALL[menu.field], Field::Activate))
+        })
+    }
+
     pub fn paste(&mut self, text: &str) {
         if let Some(editor) = self.menu.as_mut().and_then(|menu| menu.editor.as_mut()) {
             editor.paste(text);
@@ -215,14 +228,13 @@ impl AgentSettings {
     }
 
     fn preview(&self, menu: &Menu) -> &str {
-        &self.drafts[menu.selected].documents[Field::ALL[menu.field].document()].text
+        &self.drafts[menu.selected].documents[menu.document].text
     }
 
     pub fn finish_edit(&mut self) {
         if let Some(menu) = &mut self.menu {
             if let Some(editor) = menu.editor.take() {
-                let draft =
-                    &mut self.drafts[menu.selected].documents[Field::ALL[menu.field].document()];
+                let draft = &mut self.drafts[menu.selected].documents[menu.document];
                 draft.text = editor.text();
                 menu.offset = 0;
             }
@@ -288,21 +300,35 @@ impl AgentSettings {
                 };
                 if !menu.fields_focused {
                     menu.field = 0;
+                    menu.document = 0;
+                } else if let Some(document) = Field::ALL[menu.field].document() {
+                    menu.document = document;
                 }
                 menu.offset = 0;
             }
             KeyCode::Enter | KeyCode::Right if !menu.fields_focused => menu.fields_focused = true,
             KeyCode::Char(' ') if !menu.fields_focused => self.drafts[menu.selected].toggle(yaml),
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right
+                if matches!(field, Field::Activate) =>
+            {
+                self.drafts[menu.selected].toggle(yaml);
+            }
             KeyCode::Enter | KeyCode::Right if menu.fields_focused => {
                 menu.editor = Some(TextEditor::new(
-                    &self.drafts[menu.selected].documents[field.document()].text,
+                    &self.drafts[menu.selected].documents[menu.document].text,
                 ));
             }
             _ => {}
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame<'_>, areas: [Rect; 2], sections: &[&str]) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame<'_>,
+        areas: [Rect; 2],
+        sections: &[&str],
+        yaml: &Value,
+    ) {
         let Some(menu) = &mut self.menu else {
             return;
         };
@@ -333,33 +359,53 @@ impl AgentSettings {
             "PROJECT SETTINGS",
             &rows,
             agents_row + 1 + menu.selected,
-            !menu.fields_focused,
-            crate::ui::theme::INSPECTOR_ACCENT,
+            !menu.fields_focused && menu.editor.is_none(),
+            if !menu.fields_focused && menu.editor.is_none() {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
         );
         let agent = &self.drafts[menu.selected];
-        let field = Field::ALL[menu.field];
         let fields = aligned_rows(&[
+            (
+                "Activate",
+                if agent.active(yaml) { "[✓]" } else { "[ ]" }.to_owned(),
+            ),
             ("Instructions", agent.documents[0].filename.to_string()),
             ("Settings", agent.documents[1].filename.to_string()),
         ]);
-        let rows = [fields[0].clone(), String::new(), fields[1].clone()];
+        let rows = [
+            fields[0].clone(),
+            String::new(),
+            fields[1].clone(),
+            fields[2].clone(),
+        ];
         let areas = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(10), Constraint::Min(1)])
+            .constraints([
+                Constraint::Length(10),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
             .split(detail);
         tui::config_list(
             frame,
             areas[0],
             agent.label,
             &rows,
-            menu.field * 2,
+            menu.field + usize::from(menu.field > 0),
             menu.fields_focused && menu.editor.is_none(),
-            tui::TEAL,
+            if menu.fields_focused && menu.editor.is_none() {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
         );
-        let document = &agent.documents[field.document()];
+        let document = &agent.documents[menu.document];
         render_text_panel(
             frame,
-            areas[1],
+            areas[2],
             document.filename,
             &document.text,
             &mut menu.offset,
@@ -375,10 +421,34 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn agent_detail_tree_has_no_activation_checkbox_and_fields_are_spaced() {
+    fn opening_agents_selects_the_first_agent_and_allows_toggling() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = AgentSettings::load(root.path()).unwrap();
+        let mut yaml: Value = serde_yaml::from_str("agents: [codex]").unwrap();
+        settings.open_at(0);
+        let menu = settings.menu.as_ref().unwrap();
+        assert_eq!(menu.selected, 0);
+        assert!(!menu.fields_focused);
+        assert!(settings.can_toggle());
+        settings.key(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut yaml,
+        );
+        assert_eq!(settings.table_rows(&yaml)[0][1], "[ ]");
+        settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
+        assert!(settings.can_toggle());
+        settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
+        assert_eq!(settings.table_rows(&yaml)[0][1], "[✓]");
+        settings.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &mut yaml);
+        assert!(!settings.can_toggle());
+    }
+
+    #[test]
+    fn agent_detail_shows_activation_and_spaces_the_file_panel() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = AgentSettings::load(root.path()).unwrap();
         settings.open_at(0);
+        let yaml: Value = serde_yaml::from_str("agents: [codex]").unwrap();
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal
             .draw(|frame| {
@@ -386,6 +456,7 @@ mod tests {
                     frame,
                     [Rect::new(0, 0, 50, 25), Rect::new(50, 0, 70, 25)],
                     &["Information", "Agents", "Specification"],
+                    &yaml,
                 );
             })
             .unwrap();
@@ -405,11 +476,89 @@ mod tests {
             .iter()
             .position(|line| line.contains("Settings "))
             .unwrap();
-        assert_eq!(settings, instructions + 2);
+        assert_eq!(settings, instructions + 1);
         assert!(lines.iter().any(|line| line.contains("OpenAI Codex")));
-        assert!(!lines
+        assert!(lines
             .iter()
-            .any(|line| line.contains("[✓]") || line.contains("[ ]")));
+            .any(|line| line.contains("Activate") && line.contains("[✓]")));
+        assert_ne!(buffer[(50, 10)].bg, crate::ui::theme::PANEL);
+        assert_eq!(buffer[(50, 11)].bg, crate::ui::theme::INSPECTOR_ACCENT);
+    }
+
+    #[test]
+    fn file_editor_focus_leaves_the_upper_panel_inactive() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = AgentSettings::load(root.path()).unwrap();
+        let mut yaml: Value = serde_yaml::from_str("agents: [claude-code]").unwrap();
+        settings.open_at(1);
+        let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+        terminal
+            .draw(|frame| {
+                settings.render(
+                    frame,
+                    [Rect::new(0, 0, 50, 25), Rect::new(50, 0, 70, 25)],
+                    &["Agents"],
+                    &yaml,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(0, 0)].bg,
+            crate::ui::theme::LIME
+        );
+        for code in [KeyCode::Enter, KeyCode::Down] {
+            settings.key(KeyEvent::new(code, KeyModifiers::NONE), &mut yaml);
+        }
+        terminal
+            .draw(|frame| {
+                settings.render(
+                    frame,
+                    [Rect::new(0, 0, 50, 25), Rect::new(50, 0, 70, 25)],
+                    &["Agents"],
+                    &yaml,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(50, 0)].bg,
+            crate::ui::theme::LIME
+        );
+        assert_eq!(
+            terminal.backend().buffer()[(0, 0)].bg,
+            crate::ui::theme::INSPECTOR_ACCENT
+        );
+        settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
+        assert!(settings.editing());
+        terminal
+            .draw(|frame| {
+                settings.render(
+                    frame,
+                    [Rect::new(0, 0, 50, 25), Rect::new(50, 0, 70, 25)],
+                    &["Agents"],
+                    &yaml,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(50, 0)].bg, crate::ui::theme::INSPECTOR_ACCENT);
+        assert_eq!(buffer[(50, 11)].bg, crate::ui::theme::LIME);
+        settings.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut yaml);
+        assert!(!settings.editing());
+        settings.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut yaml);
+        terminal
+            .draw(|frame| {
+                settings.render(
+                    frame,
+                    [Rect::new(0, 0, 50, 25), Rect::new(50, 0, 70, 25)],
+                    &["Agents"],
+                    &yaml,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(0, 0)].bg,
+            crate::ui::theme::LIME
+        );
     }
 
     #[test]
@@ -440,7 +589,7 @@ mod tests {
         let mut yaml: Value = serde_yaml::from_str("agents: [codex, claude-code]").unwrap();
         settings.toggle_at(0, &mut yaml);
         settings.open_at(0);
-        for code in [KeyCode::Enter, KeyCode::Enter] {
+        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
             settings.key(KeyEvent::new(code, KeyModifiers::NONE), &mut yaml);
         }
         settings.paste("New heading\n\n");
