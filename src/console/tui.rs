@@ -15,7 +15,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
-    Row, Table, TableState, Wrap,
+    Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
@@ -1617,6 +1617,7 @@ pub fn config_table(
         .expect("two regions");
     config_heading(frame, heading, title);
 
+    let row_count = rows.len();
     let rows = rows
         .iter()
         .map(|(name, category, activation)| {
@@ -1663,6 +1664,15 @@ pub fn config_table(
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
     frame.render_stateful_widget(table, content, &mut state);
+    let viewport = content.height.saturating_sub(2) as usize;
+    config_scrollbar(
+        frame,
+        area,
+        content,
+        row_count.saturating_sub(viewport) + 1,
+        state.offset(),
+        viewport,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1905,7 +1915,9 @@ pub fn config_profile_table(
 }
 
 pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
-    let inner_width = width.saturating_sub(2) as usize;
+    let inner_width = theme::config_panel(theme::INSPECTOR_ACCENT)
+        .inner(Rect::new(0, 0, width, 10))
+        .width as usize;
     let label_width = 12usize.min(inner_width / 3);
     let value_width = inner_width.saturating_sub(label_width + 1).max(1);
     let lines: usize = rows
@@ -1914,7 +1926,7 @@ pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
             wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width).len()
         })
         .sum();
-    (lines + 3).min(u16::MAX as usize) as u16
+    (lines + 4).min(u16::MAX as usize) as u16
 }
 
 pub fn config_skill_details(
@@ -1926,31 +1938,58 @@ pub fn config_skill_details(
     focused: bool,
     description: Option<&str>,
 ) {
-    let mut lines = fields.to_vec();
+    let accent = if focused {
+        TEAL
+    } else {
+        theme::INSPECTOR_ACCENT
+    };
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(0)])
+        .areas(inner);
+    config_heading(frame, heading, title);
+    let mut lines = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let active = focused && index == selected;
+            Line::styled(
+                format!("{}{}", if active { "▸ " } else { "  " }, field),
+                Style::default()
+                    .fg(if active { TEXT } else { theme::CONFIG_MUTED })
+                    .bg(if active { FOCUS } else { PANEL })
+                    .add_modifier(if active {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            )
+        })
+        .collect::<Vec<_>>();
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        "  Description",
+        Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+    ));
     if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
-        lines.push("Description".into());
         lines.extend(
-            wrap_diagnostic(description, area.width.saturating_sub(7) as usize)
+            wrap_diagnostic(description, content.width.saturating_sub(2) as usize)
                 .into_iter()
-                .take(3),
+                .take(3)
+                .map(|line| {
+                    Line::styled(
+                        format!("  {line}"),
+                        Style::default().fg(theme::CONFIG_MUTED),
+                    )
+                }),
         );
     }
-    config_list(
-        frame,
-        area,
-        title,
-        &lines,
-        if focused {
-            selected.min(fields.len().saturating_sub(1))
-        } else {
-            usize::MAX
-        },
-        focused,
-        if focused {
-            TEAL
-        } else {
-            theme::INSPECTOR_ACCENT
-        },
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(PANEL)),
+        content,
     );
 }
 
@@ -2015,7 +2054,7 @@ pub fn config_detail_table(
     frame.render_widget(block, area);
     let [heading, content] = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
         .split(inner)
         .as_ref()
         .try_into()
@@ -2080,6 +2119,184 @@ pub fn config_key_value_table(
         .column_spacing(2)
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     frame.render_widget(table, content);
+}
+
+/// Render a settings form with an optional leading setting and an add action.
+#[allow(clippy::too_many_arguments)]
+pub fn config_settings_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; 2],
+    rows: &[[String; 2]],
+    leading: Option<(&str, &str)>,
+    add_action: Option<&str>,
+    selected: usize,
+    focused: bool,
+) {
+    let accent = if focused {
+        TEAL
+    } else {
+        theme::INSPECTOR_ACCENT
+    };
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(0)])
+        .areas(inner);
+    config_heading(frame, heading, title);
+    let leading_count = usize::from(leading.is_some());
+    let leading_height = if leading.is_some() { 2 } else { 0 };
+    let action_height = if add_action.is_some() { 2 } else { 0 };
+    let table_height = (rows.len() + 2).min(u16::MAX as usize) as u16;
+    let available = content
+        .height
+        .saturating_sub(leading_height + action_height);
+    let [lead, table_area, action_area] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(leading_height),
+            Constraint::Length(table_height.min(available)),
+            Constraint::Min(0),
+        ])
+        .areas(content);
+    let selected_style = Style::default()
+        .fg(TEXT)
+        .bg(FOCUS)
+        .add_modifier(Modifier::BOLD);
+    if let Some((label, value)) = leading {
+        let active = focused && selected == 0;
+        let line = Line::from(vec![
+            Span::raw(if active { "▸ " } else { "  " }),
+            Span::raw(format!("{label:<24} {value}")),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line).style(if active {
+                selected_style
+            } else {
+                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
+            }),
+            lead,
+        );
+    }
+    let row_index = selected.checked_sub(leading_count);
+    let table_rows = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let active = focused && row_index == Some(index);
+            Row::new([
+                format!("{}{}", if active { "▸ " } else { "  " }, row[0]),
+                row[1].clone(),
+            ])
+            .style(if active {
+                selected_style
+            } else {
+                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
+            })
+        })
+        .collect::<Vec<_>>();
+    let header = Row::new([format!("  {}", headers[0]), headers[1].into()])
+        .style(
+            Style::default()
+                .fg(TEXT)
+                .bg(PANEL)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
+    let first_width = if headers[0] == "Specification" {
+        if table_area.width >= 44 {
+            Constraint::Length(28)
+        } else {
+            Constraint::Percentage(60)
+        }
+    } else {
+        Constraint::Percentage(48)
+    };
+    let table = Table::new(table_rows, [first_width, Constraint::Min(8)])
+        .header(header)
+        .column_spacing(2)
+        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let visible = table_area.height.saturating_sub(2) as usize;
+    let offset = row_index.map_or(0, |index| {
+        index
+            .saturating_add(1)
+            .saturating_sub(visible.max(1))
+            .min(rows.len().saturating_sub(visible))
+    });
+    let mut state = TableState::default().with_offset(offset);
+    frame.render_stateful_widget(table, table_area, &mut state);
+    if let Some(action) = add_action {
+        if action_area.height > 1 {
+            let active = focused && selected == rows.len() + leading_count;
+            let line = format!("{}{}", if active { "▸ " } else { "  " }, action);
+            let line_area = Rect::new(action_area.x, action_area.y + 1, action_area.width, 1);
+            frame.render_widget(
+                Paragraph::new(line).style(if active {
+                    selected_style
+                } else {
+                    Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
+                }),
+                line_area,
+            );
+        }
+    }
+}
+
+/// Draw the scrollbar in the panel's right padding.
+pub fn config_scrollbar(
+    frame: &mut Frame<'_>,
+    panel: Rect,
+    content: Rect,
+    length: usize,
+    position: usize,
+    viewport: usize,
+) {
+    if panel.width == 0 || content.height < 3 {
+        return;
+    }
+    let area = Rect::new(panel.right() - 1, content.y, 1, content.height);
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(Some("↑"))
+        .end_symbol(Some("↓"))
+        .track_symbol(Some("│"))
+        .thumb_symbol("█")
+        .track_style(Style::default().fg(theme::BORDER).bg(PANEL))
+        .thumb_style(Style::default().fg(theme::INSPECTOR_ACCENT).bg(PANEL))
+        .begin_style(Style::default().fg(DIM).bg(PANEL))
+        .end_style(Style::default().fg(DIM).bg(PANEL));
+    let mut state = ScrollbarState::new(length.max(1))
+        .position(position.min(length.saturating_sub(1)))
+        .viewport_content_length(viewport.max(1));
+    frame.render_stateful_widget(scrollbar, area, &mut state);
+}
+
+pub fn config_path_settings(frame: &mut Frame<'_>, area: Rect, relative: &str, resolved: &str) {
+    let block = theme::config_panel(theme::INSPECTOR_ACCENT);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(0)])
+        .areas(inner);
+    config_heading(frame, heading, "PATH SETTINGS");
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("Relative Path  ", Style::default().fg(TEXT)),
+            Span::raw(relative.to_owned()),
+        ]),
+        Line::default(),
+        Line::styled("Resolved location", Style::default().fg(DIM)),
+        Line::raw(resolved.to_owned()),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)),
+        content,
+    );
 }
 
 pub fn config_text(
@@ -2424,6 +2641,131 @@ mod terminal_event_tests {
             )))
             .map(|key| key.code),
             Some(KeyCode::Enter)
+        );
+    }
+}
+
+#[cfg(test)]
+mod settings_layout_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn row_with(lines: &[String], text: &str) -> usize {
+        lines.iter().position(|line| line.contains(text)).unwrap()
+    }
+
+    #[test]
+    fn settings_tables_separate_location_and_add_action() {
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_settings_table(
+                    frame,
+                    frame.area(),
+                    "Specification",
+                    ["Specification", "Path"],
+                    &[
+                        ["Arc42".into(), "docs/arc42".into()],
+                        ["ADR".into(), "docs/adr".into()],
+                        ["Spec-Driven".into(), "specs".into()],
+                    ],
+                    Some(("Specification Location", "Code")),
+                    None,
+                    1,
+                    true,
+                );
+            })
+            .unwrap();
+        let screen = lines(&terminal);
+        let location = row_with(&screen, "Specification Location");
+        let header = screen
+            .iter()
+            .position(|line| line.contains("Path"))
+            .unwrap();
+        assert_eq!(header, location + 2);
+        assert!(row_with(&screen, "docs/arc42") < row_with(&screen, "specs"));
+
+        terminal
+            .draw(|frame| {
+                config_settings_table(
+                    frame,
+                    frame.area(),
+                    "Environment variables",
+                    ["Key", "Value"],
+                    &[["MODE".into(), "dev".into()]],
+                    None,
+                    Some("+ Add variable"),
+                    1,
+                    true,
+                );
+            })
+            .unwrap();
+        let screen = lines(&terminal);
+        assert!(row_with(&screen, "Key") < row_with(&screen, "MODE"));
+        assert!(row_with(&screen, "MODE") < row_with(&screen, "+ Add variable"));
+    }
+
+    #[test]
+    fn marketplace_tables_show_scroll_arrows() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        let rows = (0..30)
+            .map(|index| (format!("p{index}"), "market".into(), "name".into()))
+            .collect::<Vec<_>>();
+        terminal
+            .draw(|frame| {
+                config_table(
+                    frame,
+                    frame.area(),
+                    "Profiles",
+                    ["ACT", "PROFILE", "TAGS"],
+                    &rows,
+                    29,
+                    true,
+                    TEAL,
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(79, 3)].symbol(), "↑");
+        assert_eq!(buffer[(79, 12)].symbol(), "↓");
+        assert!(lines(&terminal).iter().any(|line| line.contains("p29")));
+    }
+
+    #[test]
+    fn skill_description_is_separated_from_fields() {
+        let mut terminal = Terminal::new(TestBackend::new(70, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_skill_details(
+                    frame,
+                    frame.area(),
+                    "Skill details",
+                    &["Name     review".into()],
+                    0,
+                    true,
+                    Some("Review changes."),
+                )
+            })
+            .unwrap();
+        let screen = lines(&terminal);
+        assert_eq!(
+            row_with(&screen, "Description"),
+            row_with(&screen, "review") + 2
+        );
+        assert_eq!(
+            row_with(&screen, "Review changes."),
+            row_with(&screen, "Description") + 1
         );
     }
 }

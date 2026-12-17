@@ -130,7 +130,7 @@ const SECTIONS: [&str; 10] = [
     "Profiles",
     "Skills",
 ];
-const PROJECT_SETTINGS: [usize; 5] = [0, 1, 2, 3, 6];
+const PROJECT_SETTINGS: [usize; 5] = [0, 6, 3, 1, 2];
 const ACTIVATION: [usize; 3] = [5, 8, 9];
 
 fn page_for(section: usize) -> usize {
@@ -1363,6 +1363,20 @@ fn current_scope_name(yaml: &Value, scope: Option<usize>) -> String {
         .unwrap_or_else(|| ".".into())
 }
 
+fn resolved_target_location(target: Option<&Path>) -> Option<PathBuf> {
+    let path = target?.to_path_buf();
+    Some(config::canonical(&path).unwrap_or_else(|_| std::path::absolute(&path).unwrap_or(path)))
+}
+
+fn project_browser_location(browser: &BrowserState) -> String {
+    browser
+        .root_limit
+        .as_deref()
+        .and_then(|root| browser.current.strip_prefix(root).ok())
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map_or_else(|| ".".into(), |relative| relative.display().to_string())
+}
+
 fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry> {
     let Some(project) = get(yaml, "project") else {
         return Vec::new();
@@ -1679,7 +1693,7 @@ fn render_project_paths(
                 name.insert(browser.directory_cursor, '▏');
                 format!("New directory: {}", name.iter().collect::<String>())
             } else {
-                browser.current.display().to_string()
+                project_browser_location(browser)
             };
             tui::config_browser(
                 frame,
@@ -1696,26 +1710,13 @@ fn render_project_paths(
 
     if field_cursor == 0 {
         let relative = if path_scope.is_none() {
-            "/".to_owned()
+            "."
         } else {
-            selected_path_name
+            selected_path_name.as_str()
         };
-        let target = target.map_or_else(
-            || "Not selected".to_owned(),
-            |path| path.display().to_string(),
-        );
-        tui::config_text(
-            frame,
-            right,
-            "PATH SETTINGS",
-            &[
-                format!("Relative Path  {relative}"),
-                String::new(),
-                "Target Directory".into(),
-                target,
-            ],
-            crate::ui::theme::INSPECTOR_ACCENT,
-        );
+        let resolved = resolved_target_location(target)
+            .map_or_else(|| "Not selected".into(), |path| path.display().to_string());
+        tui::config_path_settings(frame, right, relative, &resolved);
         return;
     }
 
@@ -1723,7 +1724,7 @@ fn render_project_paths(
         [
             Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(12),
+            Constraint::Length(13),
         ]
     } else {
         [
@@ -1806,7 +1807,11 @@ fn render_project_paths(
         let profile_rows = scoped_profiles(yaml, profiles, path_scope);
         let sections = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(50), Constraint::Min(1)])
+            .constraints([
+                Constraint::Percentage(50),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
             .split(right);
         tui::config_profile_table(
             frame,
@@ -1826,10 +1831,13 @@ fn render_project_paths(
         if let Some(profile) = selected {
             details.extend([
                 (
-                    "ID".into(),
-                    profile.id.split('@').next().unwrap_or_default().into(),
+                    "ID / Name".into(),
+                    format!(
+                        "{} / {}",
+                        profile.id.split('@').next().unwrap_or_default(),
+                        profile.name
+                    ),
                 ),
-                ("Name".into(), profile.name.clone()),
                 ("Description".into(), profile.description.clone()),
                 ("Tags".into(), profile.category.clone()),
                 (
@@ -1843,8 +1851,8 @@ fn render_project_paths(
                 ),
             ]);
         }
-        let detail_height = tui::config_detail_height(sections[1].width, &details)
-            .min(sections[1].height.saturating_sub(5));
+        let detail_height = tui::config_detail_height(sections[2].width, &details)
+            .min(sections[2].height.saturating_sub(5));
         let lower = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -1852,7 +1860,7 @@ fn render_project_paths(
                 Constraint::Length(1),
                 Constraint::Min(1),
             ])
-            .split(sections[1]);
+            .split(sections[2]);
         tui::config_detail_table(frame, lower[0], "PROFILE DETAILS", &details);
         let (hook_rows, _locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
         let hook_title = selected
@@ -1898,9 +1906,13 @@ fn render_project_paths(
                 crate::ui::theme::INSPECTOR_ACCENT,
             );
         } else if global_rows.is_empty() {
+            let [_, path_area] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
+                .areas(rows[0]);
             tui::config_grid_table(
                 frame,
-                rows[0],
+                path_area,
                 "PATH SKILLS",
                 ["NAME", "TYPE", "SOURCE"],
                 &path_rows,
@@ -1911,9 +1923,13 @@ fn render_project_paths(
         } else {
             let global_height = (global_rows.len().saturating_add(6) as u16)
                 .min((rows[0].height * 45 / 100).max(1));
-            let [global_area, path_area] = Layout::default()
+            let [global_area, _, path_area] = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(global_height), Constraint::Min(1)])
+                .constraints([
+                    Constraint::Length(global_height),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                ])
                 .areas(rows[0]);
             tui::config_grid_table(
                 frame,
@@ -2760,6 +2776,14 @@ const PROJECT_SETTING_SECTIONS: [&str; 5] = [
     "Repository",
 ];
 
+fn project_setting_sections(yaml: &Value) -> &'static [usize] {
+    if single_repository(yaml) {
+        &[0, 3, 1, 2]
+    } else {
+        &[0, 4, 3, 1, 2]
+    }
+}
+
 #[derive(Clone)]
 enum FormTarget {
     Information(String),
@@ -2779,6 +2803,92 @@ enum ChoiceTarget {
     SkillType(Option<usize>, usize),
     SkillMarketplace(Option<usize>, usize),
     MarketplaceSkill(Option<usize>, usize),
+}
+
+fn specification_framework(yaml: &Value) -> &str {
+    let spec = get(yaml, "project").and_then(|project| get(project, "specification"));
+    if spec
+        .and_then(|spec| get(spec, "enabled"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        "None"
+    } else if spec
+        .and_then(|spec| get(spec, "type"))
+        .and_then(Value::as_str)
+        == Some("speckit")
+    {
+        "spec-kit"
+    } else {
+        "openspec"
+    }
+}
+
+fn set_specification_framework(yaml: &mut Value, framework: &str) {
+    let Some(spec) = get_mut(yaml, "project")
+        .and_then(|project| get_mut(project, "specification"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return;
+    };
+    spec.insert(key("enabled"), Value::Bool(framework != "None"));
+    if framework != "None" {
+        let kit = framework == "spec-kit";
+        spec.insert(key("type"), key(if kit { "speckit" } else { "openspec" }));
+        // Spec Kit also needs its tool metadata in .specify alongside specs/.
+        spec.insert(key("path"), key(if kit { ".specify" } else { "openspec" }));
+    }
+}
+
+fn specification_table_rows(yaml: &Value) -> Vec<[String; 2]> {
+    let docs = get(yaml, "project").and_then(|project| get(project, "documentation"));
+    let mut rows = [("arc42", "Arc42", "docs/arc42"), ("adr", "ADR", "docs/adr")]
+        .into_iter()
+        .map(|(field, label, default_path)| {
+            let doc = docs.and_then(|docs| get(docs, field));
+            let enabled = doc
+                .and_then(|doc| get(doc, "enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let path = doc
+                .and_then(|doc| get(doc, "path"))
+                .and_then(Value::as_str)
+                .unwrap_or(default_path);
+            [
+                format!("[{}] {label}", if enabled { "✓" } else { " " }),
+                path.into(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let framework = specification_framework(yaml);
+    let path = match framework {
+        "None" => "—",
+        "spec-kit" => "specs",
+        _ => "openspec",
+    };
+    rows.push([
+        format!(
+            "[{}] Spec-Driven · {framework}",
+            if framework == "None" { " " } else { "✓" }
+        ),
+        path.into(),
+    ]);
+    rows
+}
+
+fn environment_table_rows(yaml: &Value) -> Vec<[String; 2]> {
+    get(yaml, "project")
+        .and_then(|project| get(project, "environmentVariables"))
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            [
+                get(entry, "key").map(string).unwrap_or_default(),
+                get(entry, "value").map(string).unwrap_or_default(),
+            ]
+        })
+        .collect()
 }
 
 struct MarketplaceToggleState {
@@ -2931,11 +3041,7 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                     .and_then(Value::as_bool)
                     .unwrap_or(true)
             };
-            let framework = project
-                .and_then(|value| get(value, "specification"))
-                .and_then(|value| get(value, "type"))
-                .and_then(Value::as_str)
-                .unwrap_or("openspec");
+            let framework = specification_framework(yaml);
             let spec_enabled = project
                 .and_then(|value| get(value, "specification"))
                 .and_then(|value| get(value, "enabled"))
@@ -2949,7 +3055,6 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                     if spec_enabled { "[✓]" } else { "[ ]" },
                     framework
                 ),
-                "Specification Path".into(),
             ];
             if !single_repository(yaml) {
                 rows.insert(0, "Specification Location".into());
@@ -3174,11 +3279,7 @@ fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path
                             .and_then(|doc| get(doc, "path"))
                             .map(string)
                             .unwrap_or_default(),
-                        Some(i) => project
-                            .and_then(|p| get(p, "specification"))
-                            .and_then(|spec| get(spec, if i == 2 { "type" } else { "path" }))
-                            .map(string)
-                            .unwrap_or_default(),
+                        Some(_) => specification_framework(yaml).into(),
                     };
                     let label = label.split(" · ").next().unwrap_or(label);
                     format!("{label:<26} {value}")
@@ -3484,11 +3585,7 @@ pub fn run(
     let mut path_skill_detail_cursor = 0usize;
     let mut skill_description_cache = BTreeMap::new();
     loop {
-        let section_order: &[usize] = if single_repository(&yaml) {
-            &[0, 1, 2, 3]
-        } else {
-            &[0, 4, 1, 2, 3]
-        };
+        let section_order = project_setting_sections(&yaml);
         let section_index = section_order
             .iter()
             .position(|section| *section == selected_section)
@@ -3686,6 +3783,46 @@ pub fn run(
             );
             match &inspector {
                 InspectorState::View => {
+                    if selected_section == 2 {
+                        tui::config_settings_table(
+                            frame,
+                            inspector_area,
+                            "ENVIRONMENT VARIABLES",
+                            ["Key", "Value"],
+                            &environment_table_rows(&yaml),
+                            None,
+                            Some("+ Add variable"),
+                            field_cursor,
+                            column_focus == 1,
+                        );
+                        return;
+                    }
+                    if selected_section == 3 {
+                        let location = if single_repository(&yaml) {
+                            None
+                        } else {
+                            Some((
+                                "Specification Location",
+                                if specification_in_code(&yaml) {
+                                    "Code"
+                                } else {
+                                    "Config"
+                                },
+                            ))
+                        };
+                        tui::config_settings_table(
+                            frame,
+                            inspector_area,
+                            "SPECIFICATION",
+                            ["Specification", "Path"],
+                            &specification_table_rows(&yaml),
+                            location,
+                            None,
+                            field_cursor,
+                            column_focus == 1,
+                        );
+                        return;
+                    }
                     let lines = if selected_section == 1 {
                         agents.active_labels(&yaml)
                     } else {
@@ -4154,22 +4291,10 @@ pub fn run(
                             sync_local_target(root, &yaml, &mut target);
                         }
                         ChoiceTarget::SpecificationFramework => {
-                            if let Some(spec) = get_mut(&mut yaml, "project")
-                                .and_then(|p| get_mut(p, "specification"))
-                            {
-                                if let Some(map) = spec.as_mapping_mut() {
-                                    let framework = &choice.options[choice.selected];
-                                    map.insert(key("type"), key(framework));
-                                    map.insert(
-                                        key("path"),
-                                        key(if framework == "speckit" {
-                                            ".specify"
-                                        } else {
-                                            "openspec"
-                                        }),
-                                    );
-                                }
-                            }
+                            set_specification_framework(
+                                &mut yaml,
+                                &choice.options[choice.selected],
+                            );
                         }
                         ChoiceTarget::MarketplaceType(index) => {
                             if let Some(entry) = get_mut(&mut yaml, "marketplaces")
@@ -5273,41 +5398,25 @@ pub fn run(
                                 });
                             }
                             Some(2) => {
-                                let framework = get(&yaml, "project")
-                                    .and_then(|p| get(p, "specification"))
-                                    .and_then(|spec| get(spec, "type"))
-                                    .and_then(Value::as_str);
+                                let framework = specification_framework(&yaml);
+                                let options =
+                                    vec!["None".into(), "openspec".into(), "spec-kit".into()];
                                 inspector = InspectorState::Choice(ChoiceState {
                                     target: ChoiceTarget::SpecificationFramework,
-                                    options: vec!["openspec".into(), "speckit".into()],
-                                    selected: usize::from(framework == Some("speckit")),
+                                    selected: options
+                                        .iter()
+                                        .position(|option: &String| option == framework)
+                                        .unwrap_or(0),
+                                    options,
                                 });
                             }
-                            Some(index) => {
+                            Some(index @ 0..=1) => {
                                 let project = get(&yaml, "project");
-                                let (group, current) = if index < 2 {
-                                    let group = if index == 0 { "arc42" } else { "adr" };
-                                    (
-                                        group,
-                                        project
-                                            .and_then(|p| get(p, "documentation"))
-                                            .and_then(|docs| get(docs, group))
-                                            .and_then(|doc| get(doc, "path")),
-                                    )
-                                } else {
-                                    let spec = project.and_then(|p| get(p, "specification"));
-                                    if spec
-                                        .and_then(|spec| get(spec, "type"))
-                                        .and_then(Value::as_str)
-                                        == Some("speckit")
-                                    {
-                                        notice =
-                                            "Spec Kit uses .specify in the specification root."
-                                                .into();
-                                        continue;
-                                    }
-                                    ("specification", spec.and_then(|spec| get(spec, "path")))
-                                };
+                                let group = if index == 0 { "arc42" } else { "adr" };
+                                let current = project
+                                    .and_then(|p| get(p, "documentation"))
+                                    .and_then(|docs| get(docs, group))
+                                    .and_then(|doc| get(doc, "path"));
                                 let owner = match specification_root_for_editor(
                                     root,
                                     &yaml,
@@ -5338,6 +5447,7 @@ pub fn run(
                                     directory_cursor: 0,
                                 });
                             }
+                            _ => {}
                         }
                     }
                     _ => match field_cursor.min(3) {
@@ -6277,6 +6387,88 @@ mod project_settings_form_tests {
         assert!(specification[1].contains("docs/arc42"));
         assert!(specification[2].contains("docs/adr"));
         assert!(specification[3].contains("openspec"));
+    }
+
+    #[test]
+    fn specification_choices_have_fixed_display_paths_and_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let mut yaml: Value = serde_yaml::from_str(
+            "apiVersion: uae@v2\nid: demo\nname: Demo\nversion: 0.1.0\nprojectLayout: single\nagents: [codex]\nproject:\n  specification: {enabled: true, type: openspec, path: openspec}\n  documentation:\n    arc42: {enabled: true, path: docs/architecture}\n    adr: {enabled: false, path: docs/decisions}\n",
+        ).unwrap();
+        for (framework, display_path, system, internal_path) in [
+            (
+                "openspec",
+                "openspec",
+                config::SpecSystem::Openspec,
+                "openspec",
+            ),
+            ("spec-kit", "specs", config::SpecSystem::Speckit, ".specify"),
+            ("None", "—", config::SpecSystem::Openspec, "openspec"),
+        ] {
+            set_specification_framework(&mut yaml, framework);
+            assert_eq!(specification_framework(&yaml), framework);
+            let rows = specification_table_rows(&yaml);
+            assert_eq!(rows[0][1], "docs/architecture");
+            assert_eq!(rows[1][1], "docs/decisions");
+            assert_eq!(rows[2][1], display_path);
+            let text = serialize_project_config(&yaml, &[]).unwrap();
+            let parsed = config::validate_text(root.path(), &text).unwrap();
+            let spec = &parsed.manifest.project.specification;
+            assert_eq!(spec.system, system);
+            assert_eq!(spec.path, internal_path);
+            assert_eq!(spec.enabled, framework != "None");
+            if framework == "None" {
+                assert!(!text.contains("framework:"));
+                assert!(specification_table_rows(&config::normalize_manifest(
+                    serde_yaml::from_str(&text).unwrap()
+                ))[2][0]
+                    .contains("None"));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_order_and_environment_columns_follow_layout() {
+        let mut yaml: Value = serde_yaml::from_str(
+            "projectLayout: dual\nproject:\n  environmentVariables: [{key: MODE, value: dev}]\n",
+        )
+        .unwrap();
+        assert_eq!(project_setting_sections(&yaml), &[0, 4, 3, 1, 2]);
+        assert_eq!(
+            environment_table_rows(&yaml),
+            [["MODE".to_owned(), "dev".to_owned()]]
+        );
+        yaml[key("projectLayout")] = key("single");
+        assert_eq!(project_setting_sections(&yaml), &[0, 3, 1, 2]);
+        assert_eq!(setting_section_rows(&yaml, 3, None).len(), 3);
+    }
+
+    #[test]
+    fn project_browser_displays_paths_relative_to_target() {
+        let target = tempfile::tempdir().unwrap();
+        let nested = target.path().join("src").join("api");
+        fs::create_dir_all(&nested).unwrap();
+        let browser = BrowserState {
+            target: BrowserTarget::ProjectPath(0),
+            current: nested.clone(),
+            root_limit: Some(target.path().to_path_buf()),
+            selected: 0,
+            creating_directory: false,
+            directory_name: Vec::new(),
+            directory_cursor: 0,
+        };
+        assert_eq!(
+            project_browser_location(&browser),
+            Path::new("src/api").display().to_string()
+        );
+        assert_eq!(
+            resolved_target_location(Some(target.path())),
+            Some(config::canonical(target.path()).unwrap())
+        );
+        assert_eq!(resolved_target_location(None), None);
+        assert!(resolved_target_location(Some(Path::new("missing-target")))
+            .unwrap()
+            .is_absolute());
     }
 }
 

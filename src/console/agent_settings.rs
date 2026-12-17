@@ -66,7 +66,7 @@ impl Field {
         match self {
             Self::Activate => 0,
             Self::Instructions => 2,
-            Self::Settings => 3,
+            Self::Settings => 4,
         }
     }
 }
@@ -353,11 +353,12 @@ impl AgentSettings {
             format!("{:<16} {}", "Activate", agent.active(yaml)),
             String::new(),
             format!("{:<16} {}", "Instructions", agent.documents[0].filename),
+            String::new(),
             format!("{:<16} {}", "Settings", agent.documents[1].filename),
         ];
         let areas = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(9), Constraint::Min(1)])
+            .constraints([Constraint::Length(10), Constraint::Min(1)])
             .split(detail);
         tui::config_list(
             frame,
@@ -384,6 +385,23 @@ impl AgentSettings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn shifted_arrows_scroll_the_preview_without_changing_the_menu() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = AgentSettings::load(root.path()).unwrap();
+        let mut yaml: Value = serde_yaml::from_str("agents: [codex, claude-code]").unwrap();
+        settings.open();
+        settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
+        settings.key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT), &mut yaml);
+        let menu = settings.menu.as_ref().unwrap();
+        assert_eq!((menu.selected, menu.field, menu.offset), (0, 0, 1));
+        settings.key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT), &mut yaml);
+        assert_eq!(settings.menu.as_ref().unwrap().offset, 0);
+        settings.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &mut yaml);
+        let menu = settings.menu.as_ref().unwrap();
+        assert_eq!((menu.selected, menu.field), (0, 1));
+    }
 
     #[test]
     fn native_file_edits_remain_drafts_and_agent_activation_uses_manifest_ids() {

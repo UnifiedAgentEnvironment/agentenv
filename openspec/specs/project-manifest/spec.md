@@ -143,3 +143,12 @@ Specification, Arc42, and ADR paths SHALL resolve from the config root in Dual w
 
 - **WHEN** a documentation directory uses a traversal path or a symlink ancestor would resolve it outside the owner root
 - **THEN** AgentEnv reports the field and owner root and leaves the external directory untouched
+
+### Requirement: Serialize the selected specification framework
+
+The public specification list SHALL omit `framework` when `spec-driven` is false. When enabled, it SHALL record the selected framework as `openspec` or `speckit`. OpenSpec uses `openspec/` and Spec Kit uses `specs/` together with its `.specify/` metadata directory.
+
+#### Scenario: Disable Spec-Driven
+
+- **WHEN** the editor saves None for Spec-Driven
+- **THEN** the public manifest contains `spec-driven: false` without a framework or path

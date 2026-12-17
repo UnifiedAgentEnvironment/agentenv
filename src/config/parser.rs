@@ -199,14 +199,16 @@ pub fn public_manifest(value: Value) -> Value {
             .cloned()
             .unwrap_or(Value::Bool(true)),
     );
-    item.insert(
-        yaml_key("framework"),
-        specification
-            .as_ref()
-            .and_then(|s| s.get("type"))
-            .cloned()
-            .unwrap_or_else(|| yaml_key("openspec")),
-    );
+    if item.get(yaml_key("spec-driven")).and_then(Value::as_bool) != Some(false) {
+        item.insert(
+            yaml_key("framework"),
+            specification
+                .as_ref()
+                .and_then(|s| s.get("type"))
+                .cloned()
+                .unwrap_or_else(|| yaml_key("openspec")),
+        );
+    }
     sections.push(Value::Mapping(item));
     root.insert(
         yaml_key("environmentVariables"),

@@ -12,7 +12,7 @@
 
 Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
 
-Path Settings SHALL show the relative path and display the resolved target directory below a blank line, wrapping long paths. Profile details and hooks SHALL be separated by a blank row. Skill details SHALL use a content-sized lower panel with aligned fields and an optional description below them. Three rows SHALL be reserved for the wrapped description even when it is absent.
+Path Settings SHALL show the path relative to the target and display the absolute target root as Resolved location below a blank line, wrapping long paths. The path browser SHALL display locations relative to the target root. Profile details and hooks SHALL be separated by a blank row. Profile details SHALL show ID and name together and leave a blank row after the heading. Path Skills SHALL have a blank row above the panel. Skill details SHALL leave a blank row between the name and the muted Description heading, with room for three wrapped description rows.
 
 #### Scenario: Expand path settings
 
@@ -21,14 +21,22 @@ Path Settings SHALL show the relative path and display the resolved target direc
 
 ### Requirement: Edit project settings
 
-Project Settings SHALL expose Information (ID, Name, Project Layout, Version), Repository, Agents, Environment variables, and Specification in that order. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
+Project Settings SHALL expose Information (ID, Name, Project Layout, Version), Repository, Specification, Agents, and Environment variables in that order. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
 
 #### Scenario: Use the settings form
 
 - **WHEN** the user opens a Project Settings section
 - **THEN** the detail pane aligns settings and values, edits Information fields, toggles Boolean values with Space, and allows environment variables to be added, removed, and edited by key and value
 - **AND** value editors and directory browsers temporarily occupy the form column and return to it after selection or cancellation
-- **AND** Specification exposes Arc42 and ADR enablement and paths plus Spec-Driven enablement and framework, with Space toggling enablement and Enter opening the relevant path or framework editor
+- **AND** Environment variables appear in a Key and Value table with Add variable below it
+- **AND** Specification leaves a blank row after Specification Location and displays Arc42, ADR, and Spec-Driven in a table with a Path column
+- **AND** Space toggles enablement and Enter opens a documentation path or the Spec-Driven selection
+
+#### Scenario: Select a specification framework
+
+- **WHEN** the user selects None, openspec, or spec-kit for Spec-Driven
+- **THEN** the Path column displays no path, `openspec`, or `specs` respectively
+- **AND** the framework path cannot be edited independently
 
 #### Scenario: Configure a split repository source or target
 
@@ -43,7 +51,8 @@ Project Settings SHALL expose Information (ID, Name, Project Layout, Version), R
 - **WHEN** the user opens Agents
 - **THEN** the overview lists active agents, and Enter opens a submenu for each supported agent with Activate, Instructions, and Settings in a compact upper panel
 - **AND** toggling Activate adds or removes the manifest agent ID
-- **AND** the lower panel previews the selected file and scrolls with Shift+Up/Down
+- **AND** the file rows have a blank row between them
+- **AND** the lower panel previews the selected file, shows a vertical scrollbar with arrows, and scrolls with Shift+Up/Down without changing the menu selection
 - **AND** Enter on a file opens the multiline editor and Esc returns to the preview with the edited text held in memory
 
 #### Scenario: Save or discard agent files
@@ -64,7 +73,7 @@ The Marketplaces tab SHALL show configured entries by marketplace name and sourc
 
 The detail area SHALL reserve 14 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
 
-The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
+The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Profile and artefact panels SHALL show vertical scrollbars with arrows. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
 
 #### Scenario: Add a local Marketplace
 
