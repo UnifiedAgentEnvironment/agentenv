@@ -37,7 +37,7 @@ Apply SHALL refresh each already registered Git Marketplace without a `ref` thro
 
 ### Requirement: Install plugins once per project and agent
 
-Apply SHALL invoke `codex plugin add` or `claude plugin install` for plugins in top-level `plugins`, using one managed home per code repository and agent. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
+Apply SHALL invoke `codex plugin add` or `claude plugin install` for plugins in top-level `plugins`, using one managed home per configuration directory and agent under `.agents/<agent>/`. Native Marketplace and plugin registration records SHALL live in the corresponding agent home. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
 
 AgentEnv SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to apply the plugin or Marketplace, pin a compatible Marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
 

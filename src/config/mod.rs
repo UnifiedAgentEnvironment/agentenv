@@ -5,13 +5,16 @@ mod source;
 mod types;
 mod version;
 
+pub const API_VERSION: &str = "uae@v2";
+pub const PROJECT_MANIFEST: &str = ".agentenv/project.yaml";
+
 pub(crate) use diagnostics::ConfigSource;
 pub use directories::prepare_private_directories;
 pub use parser::load_for_apply;
 pub use parser::{
     load, normalize_manifest, public_manifest, serialize_manifest, valid_identifier, validate_text,
 };
-pub(crate) use source::local_repository_path;
+pub(crate) use source::{agent_directory, local_repository_path, read_agent_file};
 pub use source::{
     canonical, git_source, inside, local_repository, marketplace_source, repository_source,
     safe_relative,

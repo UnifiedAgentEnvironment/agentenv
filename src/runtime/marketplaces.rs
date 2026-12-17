@@ -1,6 +1,6 @@
-use super::home::{agent_home, dir_hash, ensure_home};
+use super::home::{agent_home, ensure_home};
 use crate::config::{marketplace_source, Config, Marketplace, MarketplaceType};
-use crate::{err, home, Result};
+use crate::{err, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -54,11 +54,8 @@ pub(super) struct AppliedMarketplace {
     pub(super) native_name: String,
 }
 
-pub(super) fn marketplace_marker(agent: &str, directory: &Path) -> Result<PathBuf> {
-    Ok(home()?
-        .join(".agentenv/state/marketplaces")
-        .join(dir_hash(directory)?)
-        .join(format!("{agent}.json")))
+pub(super) fn marketplace_marker(agent: &str, config_root: &Path) -> PathBuf {
+    agent_home(agent, config_root).join(".agentenv/marketplaces.json")
 }
 
 pub(super) fn read_marketplace_marker(path: &Path) -> Result<Vec<AppliedMarketplace>> {
@@ -136,9 +133,7 @@ fn native_name(output: &[u8], source: &str, agent: &str) -> Result<String> {
 }
 
 pub fn marketplaces_current(agent: &str, directory: &Path, config: &Config) -> bool {
-    let Ok(marker) = marketplace_marker(agent, directory) else {
-        return false;
-    };
+    let marker = marketplace_marker(agent, &config.root);
     let Ok(applied) = read_marketplace_marker(&marker) else {
         return false;
     };
@@ -155,9 +150,7 @@ pub fn marketplaces_current(agent: &str, directory: &Path, config: &Config) -> b
     let Some(executable) = crate::find_executable(agent) else {
         return false;
     };
-    let Ok(agent_path) = agent_home(agent, directory) else {
-        return false;
-    };
+    let agent_path = agent_home(agent, &config.root);
     let mut command = Command::new(executable);
     command
         .args(["plugin", "marketplace", "list", "--json"])
@@ -205,15 +198,15 @@ pub fn sync_marketplaces(
     refresh: bool,
 ) -> Result<(BTreeSet<String>, Vec<String>)> {
     let entries = marketplaces(config, agent);
-    let marker = marketplace_marker(agent, directory)?;
+    let marker = marketplace_marker(agent, &config.root);
     let mut applied = read_marketplace_marker(&marker)?;
     let expected: Vec<_> = entries.iter().map(|m| marketplace_key(m)).collect();
     if !expected.starts_with(&applied.iter().map(|m| m.key.clone()).collect::<Vec<_>>()) {
         return Err(err(12, format!("Marketplace declarations changed for {agent} in {}. Remove managed home {} and state {} before running agentenv apply, or restore the previous source order.",
-            directory.display(), agent_home(agent, directory)?.display(), marker.display())));
+            directory.display(), agent_home(agent, &config.root).display(), marker.display())));
     }
     if applied.len() == entries.len() && !marketplaces_current(agent, directory, config) {
-        return Err(err(12, format!("A registered {agent} marketplace is missing from native home {}. Remove state {} after reviewing the home, then rerun agentenv apply.", agent_home(agent, directory)?.display(), marker.display())));
+        return Err(err(12, format!("A registered {agent} marketplace is missing from native home {}. Remove state {} after reviewing the home, then rerun agentenv apply.", agent_home(agent, &config.root).display(), marker.display())));
     }
     let mut changes = Vec::new();
     if refresh {
@@ -222,7 +215,7 @@ pub fn sync_marketplaces(
             if !refreshable(entry) {
                 continue;
             }
-            let agent_path = agent_home(agent, directory)?;
+            let agent_path = agent_home(agent, &config.root);
             let executable = crate::find_executable(agent).ok_or_else(|| {
                 err(
                     12,
@@ -278,7 +271,7 @@ pub fn sync_marketplaces(
         }
     }
     if applied.len() < entries.len() {
-        let agent_path = ensure_home(agent, directory)?;
+        let agent_path = ensure_home(agent, &config.root)?;
         let executable = crate::find_executable(agent).ok_or_else(|| err(12, format!("Native {agent} CLI is missing. Install it and ensure it is on PATH before running agentenv apply.")))?;
         for entry in entries.iter().skip(applied.len()) {
             let source = marketplace_source(config, entry)?;

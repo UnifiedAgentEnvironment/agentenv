@@ -1,6 +1,6 @@
 # Marketplace conformance profiles
 
-**Contract version:** 1.0.0
+**Contract version:** 2.0.0
 
 ## Purpose
 
@@ -10,7 +10,7 @@ An explicitly opted-in Marketplace may publish conformance profiles containing t
 
 ### Requirement: Load an opted-in Marketplace catalog
 
-AgentEnv SHALL load `.agentenv/config.yaml` only when the Marketplace entry opts into profile catalog loading with `agentenv: true`. The catalog SHALL include `apiVersion: uae@v1`, a valid stable Marketplace `id`, and `profiles`; its optional `name` SHALL default to the ID when absent or empty. AgentEnv SHALL validate these fields, resolve catalog paths relative to `.agentenv/`, require each declared profile ID to match the referenced profile, and reject catalog files, profile files, or assets that escape the Marketplace root. Marketplace profile selections SHALL continue to use the project manifest's Marketplace source identity. It SHALL accept `local`, `github`, and `remote` Marketplace sources.
+AgentEnv SHALL load `.agentenv/config.yaml` only when the Marketplace entry opts into profile catalog loading with `agentenv: true`. The catalog SHALL include `apiVersion: uae@v2`, a valid stable Marketplace `id`, and `profiles`; its optional `name` SHALL default to the ID when absent or empty. AgentEnv SHALL validate these fields, resolve catalog paths relative to `.agentenv/`, require each declared profile ID to match the referenced profile, and reject catalog files, profile files, or assets that escape the Marketplace root. Marketplace profile selections SHALL continue to use the project manifest's Marketplace source identity. It SHALL accept `local`, `github`, and `remote` Marketplace sources.
 
 Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY set `plugins: false`. A Marketplace entry SHALL enable at least one of plugin registration or profile loading. Organization-wide settings SHALL be provided through a Marketplace with `agentenv: true` and forced profiles, without a separate `organization` manifest field.
 
@@ -18,13 +18,15 @@ Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY 
 
 An opted-in Marketplace MAY provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. During apply, AgentEnv SHALL merge each applicable file into the corresponding isolated local agent home. Marketplace values SHALL be added when missing and SHALL override matching local values; unrelated local values SHALL remain. JSON objects SHALL merge recursively. Marketplace files SHALL remain inside the Marketplace source. Later declared Marketplaces SHALL take precedence over earlier ones. The placeholders `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` SHALL resolve to the canonical project configuration and repository directories before merging. `--target` chooses the project repository directory.
 
+AgentEnv SHALL apply optional project settings in `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json` after Marketplace defaults, using the same placeholder expansion. Every apply SHALL load the existing native settings, overlay Marketplace and project values in order, and persist the merged result. JSON objects and TOML tables SHALL merge recursively. Scalars and arrays at matching keys SHALL be replaced, and keys absent from the source SHALL be preserved.
+
 ### Requirement: Resolve profile activation
 
 A profile SHALL declare a matching `id`, a nonempty `name`, and `activation: forced|optional`. Forced profiles SHALL apply at the repository root without a private selection entry. Optional profiles MAY be chosen for the root or a declared `project.paths[].path`. Git hooks SHALL be selectable only at the root; a path selection MAY still use the same profile's snippet and AI hooks.
 
 ### Requirement: Persist the project lead's choices
 
-Interactive config SHALL offer optional profiles at the repository-wide `global` scope and each configured project path, and SHALL allow hook selection where supported. It SHALL write `.agentenv/selections.yaml` in the private project, using `apiVersion: agentenv.uae/v1`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Apply SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until config records its ID. Forced profile hooks SHALL be applied on apply. Selections made globally SHALL be inherited by project paths.
+Interactive config SHALL offer optional profiles at the repository-wide `global` scope and each configured project path, and SHALL allow hook selection where supported. It SHALL write `.agentenv/selections.yaml` in the private project, using `apiVersion: uae@v2`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Apply SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until config records its ID. Forced profile hooks SHALL be applied on apply. Selections made globally SHALL be inherited by project paths.
 
 ### Requirement: Compose instructions and assets
 

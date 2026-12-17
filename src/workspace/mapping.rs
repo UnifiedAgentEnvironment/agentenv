@@ -328,6 +328,67 @@ pub(super) fn excluded(path: &Path, entry: &str) -> Result<bool> {
     Ok(text.lines().any(|line| line == entry))
 }
 
+pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(config_root)
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        if detail.starts_with("fatal: not a git repository") {
+            return Ok(());
+        }
+        return Err(err(
+            11,
+            format!(
+                "Cannot find the Git worktree for {}: {}",
+                config_root.display(),
+                detail.trim()
+            ),
+        ));
+    }
+    let root = canonical(Path::new(
+        String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']),
+    ))?;
+    let relative = config_root.strip_prefix(&root).map_err(|_| {
+        err(
+            11,
+            format!(
+                "{} is outside Git worktree {}",
+                config_root.display(),
+                root.display()
+            ),
+        )
+    })?;
+    let entry = format!("{}/", exclusion(&relative.join(".agents"))?);
+    let exclude = exclude_path(&root)?;
+    let (edit, _) = updated_exclusions(
+        &exclude,
+        &BTreeSet::from([entry.clone()]),
+        &BTreeSet::new(),
+        false,
+        &mut Vec::new(),
+    )?;
+    if let Some(next) = edit
+        .next
+        .filter(|next| Some(next) != edit.previous.as_ref())
+    {
+        if let Err(error) = write_copy(
+            &exclude,
+            next.as_bytes(),
+            edit.previous.as_deref().map(str::as_bytes),
+        ) {
+            if !excluded(&exclude, &entry)? {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn shared_exclusions(target: &Path) -> bool {
     let output = Command::new("git")
         .arg("-C")
@@ -446,7 +507,7 @@ fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-pub(super) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
+pub(crate) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
     let relative = path.strip_prefix(root).map_err(|_| {
         err(
             14,
@@ -519,7 +580,7 @@ fn create_link(link: &Link) -> Result<()> {
     })
 }
 
-pub(super) fn read_copy(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_copy(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => fs::read(path)
             .map(Some)
@@ -536,7 +597,7 @@ pub(super) fn read_copy(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> Result<()> {
+pub(crate) fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> Result<()> {
     ensure_parent(path)?;
     let error = |e| err(14, format!("Cannot update {}: {e}", path.display()));
     let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("destination parent"))

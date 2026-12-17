@@ -576,7 +576,7 @@ fn load_with_missing_spec_directory(root: &Path, allow_missing: bool) -> Result<
         err(11, error.message)
             .titled("Project configuration error")
             .with_context(ErrorContext {
-                file: Some(root.join("project.yaml")),
+                file: Some(root.join(super::PROJECT_MANIFEST)),
                 line: None,
                 field: None,
                 expected: Some("an existing project configuration directory".into()),
@@ -584,7 +584,7 @@ fn load_with_missing_spec_directory(root: &Path, allow_missing: bool) -> Result<
                 help: Some("Create the directory and run agentenv config to create a project configuration, or pass the correct project configuration path.".into()),
             })
     })?;
-    let path = root.join("project.yaml");
+    let path = root.join(super::PROJECT_MANIFEST);
     let bytes = fs::read(&path).map_err(|e| {
         err(11, format!("Cannot read project.yaml: {e}."))
             .titled("Project configuration error")
@@ -609,7 +609,7 @@ pub fn validate_text(root: &Path, text: &str) -> Result<Config> {
 }
 
 fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> Result<Config> {
-    let path = root.join("project.yaml");
+    let path = root.join(super::PROJECT_MANIFEST);
     let text = String::from_utf8_lossy(bytes);
     let diagnostic = ConfigSource::new(&path, &text);
     let direct = serde_yaml::from_slice::<Manifest>(bytes);
@@ -637,13 +637,17 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
             "Set kind: project in project.yaml.",
         ));
     }
-    if manifest.api_version != "uae@v1" {
+    if manifest.api_version != super::API_VERSION {
         return Err(diagnostic.issue(
             "apiVersion",
             &manifest.api_version,
-            "uae@v1",
+            super::API_VERSION,
             "project.yaml has an unsupported apiVersion",
-            "Set apiVersion: uae@v1 in project.yaml.",
+            format!(
+                "Set apiVersion: {} in {}.",
+                super::API_VERSION,
+                super::PROJECT_MANIFEST
+            ),
         ));
     }
     if manifest.id.trim().is_empty() {

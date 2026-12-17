@@ -40,14 +40,16 @@ Before a non-preview apply reconciles the checkout, it SHALL recreate missing di
 
 ### Requirement: Copy private instruction templates
 
-Apply SHALL use `instructions/AGENTS.md` at the private root and `instructions/<path>/AGENTS.md` for each configured path. It SHALL preserve the template bytes and append required, English skill-scope instructions to the checkout copy. The instructions SHALL direct the agent to use only skills from configured root plugins, root standalone skills, and standalone skills selected for the affected path, even if other skills are visible. They SHALL list root plugin IDs and selected standalone skills in allowed tables, and list path-specific skills from other scopes that are not selected here in an excluded table. Plugin-bundled skill names SHALL not be invented when AgentEnv knows only the plugin ID. A scope without an AGENTS template SHALL receive an `AGENTS.md` if it has active standalone skills; the repository root SHALL also receive one if it has configured plugins. Other Markdown templates from each corresponding directory SHALL be copied byte for byte. `CLAUDE.md` is reserved for an import containing only `@AGENTS.md`, generated where Claude Code is configured and AgentEnv writes an `AGENTS.md`. Private templates SHALL remain unchanged.
+Apply SHALL read optional root templates from `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md`. For a configured project path, it SHALL read templates with the same filenames under each agent's `paths/<project-path>/` directory. For each enabled agent with a template, apply SHALL preserve the template bytes at the beginning of that agent's generated file in the matching checkout scope. Apply SHALL include selected profile guidance and generated skill-scope instructions. A standalone `@AGENTS.md` instruction in a Claude template SHALL import the generated guidance in that scope. Where both agent-specific templates are absent, apply SHALL generate the usual Claude import wherever it generates an `AGENTS.md`.
 
-For OpenSpec, apply SHALL link the private specification directory at `specification.path` at the root and configured paths. Git-local `info/exclude` SHALL use one exact anchored entry for each specification link and each managed skill directory, rather than one entry per skill file. Other managed instruction copies SHALL retain exact file entries. Directory entries SHALL be as narrow as possible so unrelated files under `.agents` or `.claude` are not hidden. Apply SHALL preserve tracked and unowned checkout files, as well as local modifications to managed copies.
+The generated English skill-scope instructions SHALL direct the agent to use only skills from configured root plugins, root standalone skills, and standalone skills selected for the affected path, even if other skills are visible. They SHALL list root plugin IDs and selected standalone skills in allowed tables, and list path-specific skills from other scopes that are excluded here. Plugin-bundled skill names SHALL only be listed when AgentEnv knows them. A scope with active standalone skills SHALL receive generated instructions. The repository root SHALL also receive them if it has configured plugins. Additional Markdown files beside an enabled agent's template SHALL be copied byte for byte. Conflicting copies for the same destination SHALL fail apply. Private templates SHALL remain unchanged.
 
-#### Scenario: Apply an instruction template
+For OpenSpec, apply SHALL link the private specification directory at `specification.path` at the root and configured paths. Git-local `info/exclude` SHALL use one exact anchored entry for each specification link and each managed skill directory. Other managed instruction copies SHALL retain exact file entries. Directory entries SHALL be as narrow as possible to keep unrelated checkout files visible to Git. Apply SHALL preserve tracked and unowned checkout files, as well as local modifications to managed copies.
 
-- **WHEN** private `instructions/frontend/AGENTS.md` changes after apply
-- **THEN** doctor reports drift and apply refreshes the unchanged managed checkout copy
+#### Scenario: An instruction template changes
+
+- **WHEN** private `.agentenv/agents/codex/paths/frontend/AGENTS.md` changes after apply
+- **THEN** doctor reports drift and apply refreshes the unchanged managed `frontend/AGENTS.md` in the checkout
 
 #### Scenario: Public project owns the destination
 
@@ -70,7 +72,7 @@ Apply SHALL store canonical absolute private and code paths, the manifest digest
 #### Scenario: Two developers use one private manifest
 
 - **WHEN** they run apply into different local checkout paths
-- **THEN** each machine records its own absolute path without changing `project.yaml`
+- **THEN** each machine records its own absolute path without changing `.agentenv/project.yaml`
 
 ### Requirement: Preview existing checkout changes
 

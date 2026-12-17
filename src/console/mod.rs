@@ -1,8 +1,10 @@
+mod agent_settings;
 mod browser;
 pub mod catalog;
 pub mod config_screen;
 pub mod format;
 mod input;
+mod text_editor;
 pub mod tui;
 
 pub use browser::{browse_private, browse_target};

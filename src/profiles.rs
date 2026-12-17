@@ -1,6 +1,6 @@
 use crate::config::{
     canonical, git_source, marketplace_source, valid_identifier, Config, Marketplace,
-    MarketplaceType,
+    MarketplaceType, API_VERSION,
 };
 use crate::{err, Result};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "uae@v1";
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -274,10 +273,13 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
         let config_file = base.join("config.yaml");
         regular_file(&config_file, &root)?;
         let index: CatalogFile = yaml(&config_file)?;
-        if index.api_version != VERSION {
+        if index.api_version != API_VERSION {
             return Err(err(
                 11,
-                format!("{} requires apiVersion: {VERSION}", config_file.display()),
+                format!(
+                    "{} requires apiVersion: {API_VERSION}",
+                    config_file.display()
+                ),
             ));
         }
         if !valid_identifier(&index.id) {
@@ -314,10 +316,10 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 .expect("profile file path has a parent directory")
                 .to_path_buf();
             let profile: ProfileFile = yaml(&file)?;
-            if profile.api_version != VERSION {
+            if profile.api_version != API_VERSION {
                 return Err(err(
                     11,
-                    format!("{} requires apiVersion: {VERSION}", file.display()),
+                    format!("{} requires apiVersion: {API_VERSION}", file.display()),
                 ));
             }
             if profile.id != id || profile.name.trim().is_empty() {
@@ -422,10 +424,10 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
     let path = selection_path(config);
     let file = if path.exists() {
         let file: SelectionFile = yaml(&path)?;
-        if file.api_version != VERSION {
+        if file.api_version != API_VERSION {
             return Err(err(
                 11,
-                format!("{} requires apiVersion: {VERSION}", path.display()),
+                format!("{} requires apiVersion: {API_VERSION}", path.display()),
             ));
         }
         file.selections
@@ -510,7 +512,7 @@ pub fn save_selections(config: &Config, selections: &[Selection]) -> Result<()> 
         Err(e) => return Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
     }
     let bytes = serde_yaml::to_string(&SelectionFile {
-        api_version: VERSION.into(),
+        api_version: API_VERSION.into(),
         selections: selections.to_vec(),
     })
     .map_err(|e| err(11, e.to_string()))?;

@@ -209,13 +209,13 @@ fn check_workspace(
         ));
         checks.push(Check::new(
             format!("plugins.{native}"),
-            crate::runtime::plugins_current(native, target, target, &config),
+            crate::runtime::plugins_current(native, target, &config),
             format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
         ));
         if native == "claude" {
             checks.push(Check::new(
                 "claude.settings",
-                crate::runtime::claude_home_clean(target, &config),
+                crate::runtime::claude_home_clean(&config),
                 format!("Managed Claude settings are clean for {}. Remove unexpected settings if this fails.", target.display()),
             ));
         }

@@ -1,9 +1,9 @@
 use super::mapping::validate_parent;
 use super::skills::{Resolved, Selection};
-use crate::config::Config;
+use crate::config::{agent_directory, Config};
 use crate::profiles;
 use crate::{err, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -149,6 +149,80 @@ fn documentation_guidance(config: &Config) -> String {
     text
 }
 
+fn with_base(base: Option<&str>, instructions: &[u8]) -> Vec<u8> {
+    let mut result = base.unwrap_or_default().as_bytes().to_vec();
+    if !result.is_empty() && !instructions.is_empty() {
+        if !result.ends_with(b"\n") {
+            result.push(b'\n');
+        }
+        if !result.ends_with(b"\n\n") {
+            result.push(b'\n');
+        }
+    }
+    result.extend_from_slice(instructions);
+    result
+}
+
+fn load_templates(
+    config_root: &Path,
+    target: &Path,
+    scope: &str,
+    agent_id: &str,
+    filename: &str,
+    artifacts: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<Option<String>> {
+    let directory = agent_directory(config_root, agent_id);
+    let directory = if scope == "." {
+        directory
+    } else {
+        directory.join("paths").join(scope)
+    };
+    let template = directory.join(filename);
+    validate_parent(&template, config_root)?;
+    let base = read_optional(&template)?;
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(base),
+        Err(e) => {
+            return Err(err(
+                14,
+                format!(
+                    "Cannot read template directory {}: {e}",
+                    directory.display()
+                ),
+            ))
+        }
+    };
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| err(14, format!("Cannot read {}: {e}", directory.display())))?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == "AGENTS.md"
+            || name == "CLAUDE.md"
+            || path.extension().is_none_or(|ext| ext != "md")
+        {
+            continue;
+        }
+        let Some(bytes) = contents(&path)? else {
+            continue;
+        };
+        match artifacts.entry(target.join(name)) {
+            Entry::Vacant(entry) => {
+                entry.insert(bytes);
+            }
+            Entry::Occupied(entry) if entry.get() == &bytes => {}
+            Entry::Occupied(entry) => {
+                return Err(err(
+                    14,
+                    format!("Agent templates differ for {}.", entry.key().display()),
+                ));
+            }
+        }
+    }
+    Ok(base)
+}
+
 pub(super) fn plan(
     config: &Config,
     roots: &[PathBuf],
@@ -165,24 +239,46 @@ pub(super) fn plan(
         .agents
         .iter()
         .any(|agent| agent == "claude-code");
+    let documentation = documentation_guidance(config);
     for (root, selection) in roots.iter().zip(&resolved.selections) {
-        let directory = config.root.join("instructions").join(&selection.path);
-        let agents_template = directory.join("AGENTS.md");
-        validate_parent(&agents_template, &config.root)?;
-        let base = contents(&agents_template)?;
+        let codex_base = if codex {
+            load_templates(
+                &config.root,
+                root,
+                &selection.path,
+                "codex",
+                "AGENTS.md",
+                &mut artifacts,
+            )?
+        } else {
+            None
+        };
+        let claude_base = if claude {
+            load_templates(
+                &config.root,
+                root,
+                &selection.path,
+                "claude-code",
+                "CLAUDE.md",
+                &mut artifacts,
+            )?
+        } else {
+            None
+        };
         let snippets = active_profiles
             .iter()
             .filter(|profile| profile.scope == selection.path && profile.profile.snippet.is_some())
             .collect::<Vec<_>>();
-        let has_documentation_guidance =
-            selection.path == "." && !documentation_guidance(config).is_empty();
-        if base.is_some()
-            || !selection.skills.is_empty()
-            || (selection.path == "." && !config.manifest.project.plugins.is_empty())
+        let is_root = selection.path == ".";
+        let codex_base = codex_base.as_deref();
+        let claude_base = claude_base.as_deref();
+        let has_documentation_guidance = is_root && !documentation.is_empty();
+        let has_shared_instructions = !selection.skills.is_empty()
+            || (is_root && !config.manifest.project.plugins.is_empty())
             || !snippets.is_empty()
-            || has_documentation_guidance
-        {
-            let mut instructions = base.unwrap_or_default();
+            || has_documentation_guidance;
+        if has_shared_instructions || codex_base.is_some() || claude_base.is_some() {
+            let mut instructions = Vec::new();
             for profile in snippets {
                 if !instructions.is_empty() && !instructions.ends_with(b"\n") {
                     instructions.push(b'\n');
@@ -204,49 +300,24 @@ pub(super) fn plan(
                 }
                 instructions.push(b'\n');
             }
-            if selection.path == "." {
-                instructions.extend(documentation_guidance(config).into_bytes());
+            if is_root {
+                instructions.extend_from_slice(documentation.as_bytes());
             }
             instructions.extend(guidance(config, selection, resolved).into_bytes());
-            artifacts.insert(root.join("AGENTS.md"), instructions);
+            let claude_imports_agents = claude_base.is_some_and(|text| {
+                text.lines()
+                    .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
+            });
+            if has_shared_instructions || codex_base.is_some() || claude_imports_agents {
+                artifacts.insert(root.join("AGENTS.md"), with_base(codex_base, &instructions));
+            }
             if claude {
-                artifacts.insert(root.join("CLAUDE.md"), b"@AGENTS.md\n".to_vec());
-            }
-        }
-        let templates = match fs::read_dir(&directory) {
-            Ok(templates) => Some(templates),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                return Err(err(
-                    14,
-                    format!(
-                        "Cannot read instruction directory {}: {e}",
-                        directory.display()
-                    ),
-                ))
-            }
-        };
-        if let Some(templates) = templates {
-            for template in templates {
-                let template = template.map_err(|e| {
-                    err(
-                        14,
-                        format!(
-                            "Cannot read instruction directory {}: {e}",
-                            directory.display()
-                        ),
-                    )
-                })?;
-                let name = template.file_name();
-                if name == "AGENTS.md"
-                    || name == "CLAUDE.md"
-                    || template.path().extension().is_none_or(|ext| ext != "md")
-                {
-                    continue;
-                }
-                if let Some(bytes) = contents(&template.path())? {
-                    artifacts.insert(root.join(name), bytes);
-                }
+                let instructions = match claude_base {
+                    Some(text) if claude_imports_agents => text.as_bytes().to_vec(),
+                    None if codex_base.is_none() => b"@AGENTS.md\n".to_vec(),
+                    _ => with_base(claude_base, &instructions),
+                };
+                artifacts.insert(root.join("CLAUDE.md"), instructions);
             }
         }
         for skill in selection

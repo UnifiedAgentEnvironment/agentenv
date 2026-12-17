@@ -1,3 +1,4 @@
+use super::agent_settings::{AgentFileEdit, AgentSettings};
 use super::catalog::{self, MarketplaceInfo, PluginDetails};
 use super::tui::{self, Tui};
 use crate::config;
@@ -18,6 +19,75 @@ pub struct ConfigResult {
     pub checkout: bool,
     pub configure_profiles: bool,
     pub profile_hooks: Vec<ProfileHookUpdate>,
+    agent_files: Vec<AgentFileEdit>,
+}
+
+impl ConfigResult {
+    pub fn save(&self, root: &Path) -> Result<()> {
+        use crate::workspace::{read_copy, validate_parent, write_copy};
+        let manifest = root.join(config::PROJECT_MANIFEST);
+        let mut files: Vec<_> = self
+            .agent_files
+            .iter()
+            .map(|edit| {
+                (
+                    edit.path.clone(),
+                    edit.original.as_ref().map(|text| text.as_bytes().to_vec()),
+                    edit.text.as_bytes(),
+                )
+            })
+            .collect();
+        validate_parent(&manifest, root)?;
+        let original_manifest = read_copy(&manifest)?;
+        if original_manifest.as_deref() != Some(self.yaml.as_bytes()) {
+            files.push((manifest, original_manifest, self.yaml.as_bytes()));
+        }
+        for (path, original, _) in &files {
+            validate_parent(path, root)?;
+            if read_copy(path)? != *original {
+                return Err(err(
+                    14,
+                    format!(
+                        "{} changed during editing. Reopen config and retry.",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+
+        let mut applied = 0;
+        let result: Result<()> = (|| {
+            for (path, original, content) in &files {
+                write_copy(path, content, original.as_deref())?;
+                applied += 1;
+            }
+            config::load(root)?;
+            Ok(())
+        })();
+        if let Err(mut error) = result {
+            for (path, original, content) in files[..applied].iter().rev() {
+                let rollback = if let Some(original) = original {
+                    validate_parent(path, root)
+                        .and_then(|()| write_copy(path, original, Some(content)))
+                } else {
+                    (|| {
+                        validate_parent(path, root)?;
+                        if read_copy(path)?.as_deref() != Some(*content) {
+                            return Err(err(14, "The file changed after it was written"));
+                        }
+                        fs::remove_file(path).map_err(|error| err(14, error.to_string()))
+                    })()
+                };
+                if let Err(rollback) = rollback {
+                    error
+                        .message
+                        .push_str(&format!(" Cannot restore {}: {rollback}.", path.display()));
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -105,7 +175,7 @@ fn default_manifest(root: &Path) -> String {
             }
         })
         .collect::<String>();
-    format!("kind: project\napiVersion: uae@v1\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n")
+    format!("kind: project\napiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
 }
 
 fn key(name: &str) -> Value {
@@ -2756,20 +2826,7 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
             .iter()
             .map(|field| (*field).to_owned())
             .collect(),
-        1 => ["codex", "claude-code"]
-            .iter()
-            .map(|agent| {
-                let active = get(yaml, "agents")
-                    .and_then(Value::as_sequence)
-                    .is_some_and(|agents| agents.iter().any(|entry| entry.as_str() == Some(agent)));
-                let name = if *agent == "codex" {
-                    "OpenAI Codex"
-                } else {
-                    "Claude Code"
-                };
-                format!("{}  {name} ({agent})", if active { "[✓]" } else { "[ ]" })
-            })
-            .collect(),
+        1 => Vec::new(),
         2 => {
             let mut rows = project
                 .and_then(|value| get(value, "environmentVariables"))
@@ -3035,19 +3092,6 @@ fn environment_entries_mut(yaml: &mut Value) -> Option<&mut Vec<Value>> {
 
 fn toggle_setting(yaml: &mut Value, section: usize, row: usize) {
     match section {
-        1 => {
-            let Some(agents) = get_mut(yaml, "agents").and_then(Value::as_sequence_mut) else {
-                return;
-            };
-            let agent = ["codex", "claude-code"][row.min(1)];
-            if agents.iter().any(|value| value.as_str() == Some(agent)) {
-                if agents.len() > 1 {
-                    agents.retain(|value| value.as_str() != Some(agent));
-                }
-            } else {
-                agents.push(key(agent));
-            }
-        }
         3 if row < 2 => {
             let group = if row == 0 { "arc42" } else { "adr" };
             let Some(doc) = get_mut(yaml, "project")
@@ -3219,7 +3263,7 @@ pub fn run(
     initial_target: Option<PathBuf>,
     initial_tab: usize,
 ) -> Result<Option<ConfigResult>> {
-    let path = root.join("project.yaml");
+    let path = root.join(config::PROJECT_MANIFEST);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_manifest(root),
@@ -3287,6 +3331,7 @@ pub fn run(
     let initial_yaml = yaml.clone();
     let initial_hooks = hook_states.clone();
     let initial_target_snapshot = target.clone();
+    let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
     let mut market_selected = 0usize;
     let mut market_focus = 0usize;
@@ -3315,7 +3360,9 @@ pub fn run(
         {
             path_field_cursor = 0;
         }
-        let status = if !notice.is_empty() {
+        let status = if agents.editing() {
+            "Editing agent file".into()
+        } else if !notice.is_empty() {
             notice.clone()
         } else if active_tab == 1 {
             let count = get(&yaml, "marketplaces")
@@ -3342,7 +3389,8 @@ pub fn run(
         let modified = yaml != initial_yaml
             || hook_states != initial_hooks
             || target != initial_target_snapshot
-            || pending_input;
+            || pending_input
+            || agents.changed();
         let status = format!(
             "{} · {status}",
             if modified {
@@ -3386,7 +3434,11 @@ pub fn run(
             }
             _ => (false, false),
         };
-        let mut legend = vec!["Tab Pages", "Enter Select", "F2 Save"];
+        let mut legend = if agents.editing() {
+            vec!["Esc Preview", "Ctrl+U Clear", "F2 Save"]
+        } else {
+            vec!["Tab Pages", "Enter Select", "F2 Save"]
+        };
         if can_new {
             legend.push("F7 New (a)");
         }
@@ -3461,7 +3513,12 @@ pub fn run(
                 return;
             }
 
-            let [sections_area, inspector_area] = tui::config_navigation_columns(content);
+            let areas = tui::config_navigation_columns(content);
+            if agents.is_open() {
+                agents.render(frame, areas, &PROJECT_SETTING_SECTIONS, &yaml);
+                return;
+            }
+            let [sections_area, inspector_area] = areas;
             tui::config_list(
                 frame,
                 sections_area,
@@ -3477,8 +3534,11 @@ pub fn run(
             );
             match &inspector {
                 InspectorState::View => {
-                    let lines =
-                        project_settings_form_rows(&yaml, selected_section, target.as_deref());
+                    let lines = if selected_section == 1 {
+                        agents.active_labels(&yaml)
+                    } else {
+                        project_settings_form_rows(&yaml, selected_section, target.as_deref())
+                    };
                     tui::config_list(
                         frame,
                         inspector_area,
@@ -3584,7 +3644,13 @@ pub fn run(
             }
         })?;
 
-        let mut key_event = tui.key()?;
+        let mut key_event = match tui.input()? {
+            tui::Input::Key(key) => key,
+            tui::Input::Paste(text) => {
+                agents.paste(&text);
+                continue;
+            }
+        };
         if key_event.code == KeyCode::Null {
             continue;
         }
@@ -3604,6 +3670,16 @@ pub fn run(
         } else if can_new && key_event.code == KeyCode::F(7) {
             key_event.code = KeyCode::Char('n');
         }
+        if agents.editing() {
+            if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
+                agents.finish_edit();
+                tui.bracketed_paste(false)?;
+            } else {
+                agents.key(key_event, &mut yaml);
+                tui.bracketed_paste(agents.editing())?;
+                continue;
+            }
+        }
         if key_event.code == KeyCode::F(2) {
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
@@ -3617,8 +3693,16 @@ pub fn run(
                 notice.clear();
                 continue;
             }
+            let agent_files = match agents.edits() {
+                Ok(edits) => edits,
+                Err(error) => {
+                    tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
+                    continue;
+                }
+            };
             return Ok(Some(ConfigResult {
                 yaml: serialized,
+                agent_files,
                 target,
                 apply: false,
                 resume_tab: Some(active_tab),
@@ -3634,6 +3718,7 @@ pub fn run(
                 (active_tab + tabs.len() - 1) % tabs.len()
             };
             column_focus = 0;
+            agents.close();
             market_focus = 0;
             path_focus = 0;
             inspector = InspectorState::View;
@@ -3703,8 +3788,16 @@ pub fn run(
                     notice = "Choose a target directory before applying".into();
                     continue;
                 }
+                let agent_files = match agents.edits() {
+                    Ok(edits) => edits,
+                    Err(error) => {
+                        tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
+                        continue;
+                    }
+                };
                 return Ok(Some(ConfigResult {
                     yaml: serialized,
+                    agent_files,
                     target,
                     apply: choice == 1,
                     resume_tab: None,
@@ -3713,6 +3806,20 @@ pub fn run(
                     profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
                 }));
             }
+            continue;
+        }
+        if agents.is_open() {
+            agents.key(key_event, &mut yaml);
+            tui.bracketed_paste(agents.editing())?;
+            continue;
+        }
+        if active_tab == 0
+            && selected_section == 1
+            && column_focus == 0
+            && matches!(inspector, InspectorState::View)
+            && matches!(key_event.code, KeyCode::Enter | KeyCode::Right)
+        {
+            agents.open();
             continue;
         }
         if let InspectorState::Input(form) = &mut inspector {
@@ -4887,7 +4994,7 @@ pub fn run(
                             initial,
                         ));
                     }
-                    1 => toggle_setting(&mut yaml, selected_section, field_cursor),
+                    1 => {}
                     2 => {
                         let count = get(&yaml, "project")
                             .and_then(|project| get(project, "environmentVariables"))
@@ -5028,9 +5135,7 @@ pub fn run(
                     },
                 }
             }
-            KeyCode::Char(' ')
-                if column_focus == 1 && active_tab == 0 && matches!(selected_section, 1 | 3) =>
-            {
+            KeyCode::Char(' ') if column_focus == 1 && active_tab == 0 && selected_section == 3 => {
                 toggle_setting(&mut yaml, selected_section, field_cursor);
             }
             KeyCode::Char('a') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
@@ -5059,7 +5164,7 @@ pub fn run(
 
 #[allow(dead_code)]
 fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<ConfigResult>> {
-    let path = root.join("project.yaml");
+    let path = root.join(config::PROJECT_MANIFEST);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_manifest(root),
@@ -5453,6 +5558,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         continue;
                     }
                     return Ok(Some(ConfigResult {
+                        agent_files: Vec::new(),
                         yaml: serialized,
                         target,
                         apply: choice == 0,
@@ -5973,5 +6079,64 @@ mod local_repository_target_tests {
 
         set_repository_source(&mut yaml, "./missing".into(), root.path(), &mut target);
         assert!(target.is_none());
+    }
+}
+
+#[cfg(test)]
+mod agent_file_save_tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_restores_existing_files_and_removes_new_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = config::canonical(temp.path()).unwrap();
+        let manifest = root.join(config::PROJECT_MANIFEST);
+        let instructions = root.join(".agentenv/agents/codex/AGENTS.md");
+        let settings = root.join(".agentenv/agents/codex/config.toml");
+        fs::create_dir_all(instructions.parent().unwrap()).unwrap();
+        fs::write(&manifest, "initial manifest\n").unwrap();
+        fs::write(&instructions, "original rules\n").unwrap();
+        let result = ConfigResult {
+            yaml: "kind: [".into(),
+            target: None,
+            apply: false,
+            resume_tab: None,
+            checkout: false,
+            configure_profiles: false,
+            profile_hooks: vec![],
+            agent_files: vec![
+                AgentFileEdit {
+                    path: instructions.clone(),
+                    original: Some("original rules\n".into()),
+                    text: "edited rules\n".into(),
+                },
+                AgentFileEdit {
+                    path: settings.clone(),
+                    original: None,
+                    text: "[features]\ndaemon_auto_start = false\n".into(),
+                },
+            ],
+        };
+
+        assert!(result.save(&root).is_err());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "initial manifest\n");
+        assert_eq!(
+            fs::read_to_string(&instructions).unwrap(),
+            "original rules\n"
+        );
+        assert!(!settings.exists());
+
+        fs::write(&settings, "# written outside config\n").unwrap();
+        let error = result.save(&root).unwrap_err();
+        assert!(error.message.contains("changed during editing"));
+        assert_eq!(fs::read_to_string(manifest).unwrap(), "initial manifest\n");
+        assert_eq!(
+            fs::read_to_string(instructions).unwrap(),
+            "original rules\n"
+        );
+        assert_eq!(
+            fs::read_to_string(settings).unwrap(),
+            "# written outside config\n"
+        );
     }
 }

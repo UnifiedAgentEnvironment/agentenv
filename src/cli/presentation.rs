@@ -144,7 +144,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
                 fields.push(field(
                     "Manifest",
                     std::path::Path::new(&directory)
-                        .join("project.yaml")
+                        .join(agentenv::config::PROJECT_MANIFEST)
                         .display(),
                 ));
             }

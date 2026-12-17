@@ -19,7 +19,7 @@ pub fn prepare_workspace(
             "Workspace has no code checkout. Run agentenv apply first.",
         )
     })?;
-    let _guard = lock_project_home(root)?;
+    let _guard = lock_project_home(&config.root)?;
     let mut changes = Vec::new();
     for agent in &config.manifest.agents {
         let native = if agent == "claude-code" {
@@ -33,10 +33,10 @@ pub fn prepare_workspace(
             ));
             continue;
         }
-        ensure_home(native, root)?;
+        ensure_home(native, &config.root)?;
         let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
         changes.extend(market_changes);
-        changes.extend(sync_plugins(native, root, root, config, &names)?);
+        changes.extend(sync_plugins(native, root, config, &names)?);
         changes.extend(sync_defaults(native, root, config)?);
     }
     Ok(changes)
@@ -100,24 +100,26 @@ pub fn launch_with_report(
         {
             return Err(err(15, format!("Agent {native} is not declared in {}. Add it to agents in project.yaml and run 'agentenv apply'.", loaded.root.display())));
         }
+        config = Some(loaded);
+    }
+    let executable = crate::find_executable(native).ok_or_else(|| err(15, format!("Native {native} executable not found on PATH. Install it before running 'agentenv start {native}'.")))?;
+    let config_root = config
+        .as_ref()
+        .map_or(root.as_path(), |config| &config.root);
+    let guard = lock_project_home(config_root)?;
+    if let Some(workspace) = workspace {
         let code = workspace::check_installed(workspace)?;
         if code != 0 {
             return Err(err(code, "Managed workspace has drift. Run 'agentenv doctor' for failing checks, then 'agentenv apply'."));
         }
-        config = Some(loaded);
     }
-    let managed_home = ensure_home(native, &root)?;
+    let managed_home = ensure_home(native, config_root)?;
     if native == "claude" && config.is_none() && managed_home.join("settings.json").exists() {
         return Err(err(15, format!("Unregistered Claude home {} contains settings.json. Remove it or register a private project that declares the required marketplace/plugins.", managed_home.display())));
     }
-    if native == "claude"
-        && config
-            .as_ref()
-            .is_some_and(|c| !claude_home_clean(&root, c))
-    {
+    if native == "claude" && config.as_ref().is_some_and(|c| !claude_home_clean(c)) {
         return Err(err(15, "Managed Claude home contains unexpected settings. Remove settings.json from the managed home and retry."));
     }
-    let executable = crate::find_executable(native).ok_or_else(|| err(15, format!("Native {native} executable not found on PATH. Install it before running 'agentenv start {native}'.")))?;
     if verbose {
         crate::console::format::info(format!("Project root: {}", root.display()));
         crate::console::format::info(format!("Invocation directory: {}", invocation.display()));
@@ -176,6 +178,7 @@ pub fn launch_with_report(
             .args(["--strict-mcp-config", "--setting-sources", "user"])
             .args(args);
     }
+    drop(guard);
     before_launch();
     #[cfg(unix)]
     {

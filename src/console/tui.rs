@@ -1,7 +1,10 @@
 //! Shared terminal surface for interactive AgentEnv commands.
 use crate::ui::theme;
 use crate::{err, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -76,6 +79,12 @@ pub fn available() -> bool {
 pub struct Tui {
     terminal: Terminal<Backend>,
     pinned_navigation: Option<(Vec<String>, usize)>,
+    bracketed_paste: bool,
+}
+
+pub(super) enum Input {
+    Key(KeyEvent),
+    Paste(String),
 }
 
 // A resize wakes the caller's render loop without changing its input state.
@@ -106,6 +115,7 @@ impl Tui {
         Ok(Self {
             terminal,
             pinned_navigation: None,
+            bracketed_paste: false,
         })
     }
 
@@ -123,12 +133,36 @@ impl Tui {
 
     pub fn key(&self) -> Result<KeyEvent> {
         loop {
-            let event =
-                event::read().map_err(|e| err(2, format!("Cannot read terminal key: {e}")))?;
-            if let Some(key) = actionable_key(event) {
+            if let Input::Key(key) = self.input()? {
                 return Ok(key);
             }
         }
+    }
+
+    pub(super) fn input(&self) -> Result<Input> {
+        loop {
+            let event =
+                event::read().map_err(|e| err(2, format!("Cannot read terminal key: {e}")))?;
+            if let Event::Paste(text) = event {
+                return Ok(Input::Paste(text));
+            }
+            if let Some(key) = actionable_key(event) {
+                return Ok(Input::Key(key));
+            }
+        }
+    }
+
+    pub(super) fn bracketed_paste(&mut self, enabled: bool) -> Result<()> {
+        if self.bracketed_paste != enabled {
+            if enabled {
+                execute!(io::stderr(), EnableBracketedPaste)
+            } else {
+                execute!(io::stderr(), DisableBracketedPaste)
+            }
+            .map_err(|e| err(2, format!("Cannot change terminal paste mode: {e}")))?;
+            self.bracketed_paste = enabled;
+        }
+        Ok(())
     }
 
     pub fn edit_field(
@@ -715,6 +749,7 @@ impl Tui {
 
 impl Drop for Tui {
     fn drop(&mut self) {
+        let _ = self.bracketed_paste(false);
         let _ = self.terminal.show_cursor();
         let _ = execute!(io::stderr(), LeaveAlternateScreen, cursor::Show);
         let _ = disable_raw_mode();
@@ -1368,7 +1403,7 @@ pub fn config_navigation_columns(area: Rect) -> [Rect; 2] {
     [columns[0], columns[2]]
 }
 
-fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
+pub(super) fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             title.to_uppercase(),

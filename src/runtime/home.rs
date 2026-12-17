@@ -1,35 +1,53 @@
 use super::marketplaces::{applies, marketplace_marker, marketplaces, read_marketplace_marker};
 use super::plugins::{plugin_marker, AppliedPlugin};
 use crate::config::{canonical, Config};
-use crate::{err, home, Result};
+use crate::{err, Result};
 use fs2::FileExt;
-use md5::{Digest, Md5};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-pub fn dir_hash(directory: &Path) -> Result<String> {
-    let path = canonical(directory)?;
-    let text = path
-        .to_str()
-        .ok_or_else(|| err(10, "Working directory is not UTF-8"))?;
-    Ok(format!("{:x}", Md5::digest(text.as_bytes())))
+pub fn agent_home(agent: &str, config_root: &Path) -> PathBuf {
+    config_root.join(".agents").join(agent)
 }
 
-pub fn agent_home(agent: &str, directory: &Path) -> Result<PathBuf> {
-    Ok(home()?
-        .join(".agentenv")
-        .join(agent)
-        .join(dir_hash(directory)?))
+fn create_runtime_directory(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+                return Ok(());
+            }
+            Err(err(
+                15,
+                format!(
+                    "Managed runtime path {} must be a directory.",
+                    path.display()
+                ),
+            ))
+        }
+        Err(e) => Err(err(
+            15,
+            format!(
+                "Cannot create managed runtime directory {}: {e}",
+                path.display()
+            ),
+        )),
+    }
 }
 
-pub(super) fn lock_project_home(directory: &Path) -> Result<File> {
-    let locks = home()?.join(".agentenv/state/runtime-locks");
-    let path = locks.join(dir_hash(directory)?);
+fn prepare_runtime_directory(config_root: &Path) -> Result<PathBuf> {
+    crate::workspace::exclude_agent_homes(config_root)?;
+    let runtime = config_root.join(".agents");
+    create_runtime_directory(&runtime)?;
+    Ok(runtime)
+}
+
+pub(super) fn lock_project_home(config_root: &Path) -> Result<File> {
+    let path = prepare_runtime_directory(config_root)?.join(".runtime.lock");
     let error = |e| {
-        err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other AgentEnv operation finishes.", directory.display()))
+        err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other AgentEnv operation finishes.", config_root.display()))
     };
-    fs::create_dir_all(&locks).map_err(error)?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -53,27 +71,19 @@ fn ensure_claude_settings(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_home(agent: &str, directory: &Path) -> Result<PathBuf> {
-    let path = agent_home(agent, directory)?;
-    fs::create_dir_all(&path).map_err(|e| {
-        err(
-            15,
-            format!(
-                "Cannot create managed {agent} home {}: {e}. Check directory permissions.",
-                path.display()
-            ),
-        )
-    })?;
+pub fn ensure_home(agent: &str, config_root: &Path) -> Result<PathBuf> {
+    let config_root = canonical(config_root)?;
+    prepare_runtime_directory(&config_root)?;
+    let path = agent_home(agent, &config_root);
+    create_runtime_directory(&path)?;
     if agent == "claude" {
         ensure_claude_settings(&path)?;
     }
     Ok(path)
 }
 
-pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
-    let Ok(path) = agent_home("claude", directory) else {
-        return false;
-    };
+pub fn claude_home_clean(config: &Config) -> bool {
+    let path = agent_home("claude", &config.root);
     let Some(default_keys) = super::defaults::allowed_claude_keys(&path) else {
         return false;
     };
@@ -119,17 +129,13 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
         else {
             return false;
         };
-        let Ok(market_marker) = marketplace_marker("claude", directory) else {
-            return false;
-        };
+        let market_marker = marketplace_marker("claude", &config.root);
         let Ok(markets) = read_marketplace_marker(&market_marker) else {
             return false;
         };
         let allowed_markets: std::collections::BTreeSet<_> =
             markets.iter().map(|m| m.native_name.as_str()).collect();
-        let Ok(plugin_marker) = plugin_marker("claude", directory) else {
-            return false;
-        };
+        let plugin_marker = plugin_marker("claude", &config.root);
         let installed: Vec<AppliedPlugin> = if plugin_marker.exists() {
             let Ok(bytes) = fs::read(&plugin_marker) else {
                 return false;

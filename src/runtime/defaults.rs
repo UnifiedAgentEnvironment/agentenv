@@ -1,6 +1,6 @@
 use super::home::agent_home;
 use super::marketplaces::{applies, atomic_json};
-use crate::config::{canonical, marketplace_source, Config, MarketplaceType};
+use crate::config::{canonical, marketplace_source, read_agent_file, Config, MarketplaceType};
 use crate::{err, profiles, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -56,22 +56,7 @@ fn expanded(text: &str, config: &Config, repository: &Path) -> String {
         .replace("<PROJECT REPOSITORY DIR>", &path(repository))
 }
 
-fn merge_json(destination: &Path, source: &str) -> Result<BTreeSet<String>> {
-    regular_destination(destination)?;
-    let incoming: Value = serde_json::from_str(source)
-        .map_err(|e| err(11, format!("Invalid Marketplace settings JSON: {e}")))?;
-    let mut current: Value = if destination.exists() {
-        serde_json::from_slice(&fs::read(destination).map_err(|e| err(11, e.to_string()))?)
-            .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?
-    } else {
-        Value::Object(Default::default())
-    };
-    let keys = incoming
-        .as_object()
-        .ok_or_else(|| err(11, "Marketplace settings.json must be an object"))?
-        .keys()
-        .cloned()
-        .collect();
+fn merge_json(destination: &Path, sources: &[(PathBuf, String)], key_marker: &Path) -> Result<()> {
     fn overlay(current: &mut Value, incoming: Value) {
         match (current, incoming) {
             (Value::Object(current), Value::Object(incoming)) => {
@@ -82,37 +67,49 @@ fn merge_json(destination: &Path, source: &str) -> Result<BTreeSet<String>> {
             (current, incoming) => *current = incoming,
         }
     }
-    if !current.is_object() {
-        return Err(err(
+
+    regular_destination(destination)?;
+    let mut current: Value = if destination.exists() {
+        serde_json::from_slice(&fs::read(destination).map_err(|e| err(11, e.to_string()))?)
+            .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?
+    } else {
+        Value::Object(Default::default())
+    };
+    let object = current.as_object().ok_or_else(|| {
+        err(
             11,
             format!("{} must contain a JSON object", destination.display()),
-        ));
-    }
+        )
+    })?;
+    let mut keys = if key_marker.exists() {
+        serde_json::from_slice(&fs::read(key_marker).map_err(|e| err(11, e.to_string()))?)
+            .map_err(|e| err(11, format!("Invalid {}: {e}", key_marker.display())))?
+    } else {
+        object.keys().cloned().collect::<BTreeSet<_>>()
+    };
     let before = current.clone();
-    overlay(&mut current, incoming);
+    for (path, text) in sources {
+        let incoming: Value = serde_json::from_str(text)
+            .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+        let object = incoming
+            .as_object()
+            .ok_or_else(|| err(11, format!("{} must contain a JSON object", path.display())))?;
+        keys.extend(object.keys().cloned());
+        overlay(&mut current, incoming);
+    }
     if current != before || !destination.exists() {
         write_settings(
             destination,
             &serde_json::to_vec_pretty(&current).map_err(|e| err(11, e.to_string()))?,
         )?;
     }
-    Ok(keys)
+    if !keys.is_empty() || key_marker.exists() {
+        atomic_json(key_marker, &keys)?;
+    }
+    Ok(())
 }
 
-fn merge_toml(destination: &Path, source: &str) -> Result<()> {
-    regular_destination(destination)?;
-    let original = if destination.exists() {
-        fs::read_to_string(destination)
-            .map_err(|e| err(11, format!("Cannot read {}: {e}", destination.display())))?
-    } else {
-        String::new()
-    };
-    let mut current: DocumentMut = original
-        .parse()
-        .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?;
-    let incoming: DocumentMut = source
-        .parse()
-        .map_err(|e| err(11, format!("Invalid Marketplace config.toml: {e}")))?;
+fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<()> {
     fn overlay(current: &mut Item, incoming: &Item) {
         match (current.as_table_like_mut(), incoming.as_table_like()) {
             (Some(current), Some(incoming)) => {
@@ -127,12 +124,51 @@ fn merge_toml(destination: &Path, source: &str) -> Result<()> {
             _ => *current = incoming.clone(),
         }
     }
-    overlay(current.as_item_mut(), incoming.as_item());
+
+    regular_destination(destination)?;
+    let original = if destination.exists() {
+        fs::read_to_string(destination)
+            .map_err(|e| err(11, format!("Cannot read {}: {e}", destination.display())))?
+    } else {
+        String::new()
+    };
+    let mut current: DocumentMut = original
+        .parse()
+        .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?;
+    for (path, text) in sources {
+        let incoming: DocumentMut = text
+            .parse()
+            .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+        overlay(current.as_item_mut(), incoming.as_item());
+    }
     let merged = current.to_string();
-    if merged != original {
+    if merged != original || !destination.exists() {
         write_settings(destination, merged.as_bytes())?;
     }
     Ok(())
+}
+
+fn settings_filename(agent_id: &str) -> &'static str {
+    if agent_id == "claude-code" {
+        "settings.json"
+    } else {
+        "config.toml"
+    }
+}
+
+pub fn preview_project_settings(config: &Config) -> Result<Vec<String>> {
+    let mut changes = Vec::new();
+    for agent_id in &config.manifest.agents {
+        if let Some((path, _)) =
+            read_agent_file(&config.root, agent_id, settings_filename(agent_id))?
+        {
+            changes.push(format!(
+                "Would merge {agent_id} project settings from {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(changes)
 }
 
 pub(super) fn sync_defaults(
@@ -140,25 +176,16 @@ pub(super) fn sync_defaults(
     repository: &Path,
     config: &Config,
 ) -> Result<Vec<String>> {
-    let agent_name = if agent == "claude" {
+    let agent_id = if agent == "claude" {
         "claude-code"
     } else {
         "codex"
     };
-    let filename = if agent == "claude" {
-        "settings.json"
-    } else {
-        "config.toml"
-    };
-    let home = agent_home(agent, repository)?;
+    let filename = settings_filename(agent_id);
+    let home = agent_home(agent, &config.root);
+    let destination = home.join(filename);
+    let mut sources = Vec::new();
     let mut changes = Vec::new();
-    let key_marker = home.join(".agentenv/default-settings-keys.json");
-    let mut keys: BTreeSet<String> = if key_marker.exists() {
-        serde_json::from_slice(&fs::read(&key_marker).map_err(|e| err(11, e.to_string()))?)
-            .map_err(|e| err(11, format!("Invalid {}: {e}", key_marker.display())))?
-    } else {
-        BTreeSet::new()
-    };
     for entry in config
         .manifest
         .marketplaces
@@ -170,61 +197,35 @@ pub(super) fn sync_defaults(
         } else {
             Some(profiles::git_root(entry)?)
         };
-        let root: PathBuf = if let Some(staging) = &staging {
+        let root = if let Some(staging) = &staging {
             canonical(staging.path())?
         } else {
             canonical(Path::new(&marketplace_source(config, entry)?))?
         };
-        let source_path = root
-            .join(".agentenv/agents")
-            .join(agent_name)
-            .join(filename);
-        if !source_path.exists() {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(&source_path).map_err(|e| err(11, e.to_string()))?;
-        if !metadata.is_file()
-            || metadata.file_type().is_symlink()
-            || !canonical(&source_path)?.starts_with(&root)
-        {
-            return Err(err(
-                11,
-                format!(
-                    "Marketplace default {} must be a regular file within the Marketplace",
-                    source_path.display()
-                ),
+        if let Some((path, source)) = read_agent_file(&root, agent_id, filename)? {
+            sources.push((path, expanded(&source, config, repository)));
+            changes.push(format!(
+                "Applied {agent_id} defaults from Marketplace '{}' to {}",
+                entry.source,
+                destination.display()
             ));
         }
-        let source = fs::read_to_string(&source_path)
-            .map_err(|e| err(11, format!("Cannot read {}: {e}", source_path.display())))?;
-        let source = expanded(&source, config, repository);
-        let destination = home.join(filename);
-        if agent == "claude" {
-            if !key_marker.exists() && destination.exists() {
-                let existing: Value = serde_json::from_slice(
-                    &fs::read(&destination).map_err(|e| err(11, e.to_string()))?,
-                )
-                .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?;
-                let object = existing.as_object().ok_or_else(|| {
-                    err(
-                        11,
-                        format!("{} must contain a JSON object", destination.display()),
-                    )
-                })?;
-                keys.extend(object.keys().cloned());
-            }
-            keys.extend(merge_json(&destination, &source)?);
-        } else {
-            merge_toml(&destination, &source)?;
-        }
+    }
+    if let Some((path, source)) = read_agent_file(&config.root, agent_id, filename)? {
         changes.push(format!(
-            "Applied {agent_name} defaults from Marketplace '{}' to {}",
-            entry.source,
+            "Applied {agent_id} project settings from {} to {}",
+            path.display(),
             destination.display()
         ));
+        sources.push((path, expanded(&source, config, repository)));
     }
-    if agent == "claude" && (!keys.is_empty() || key_marker.exists()) {
-        atomic_json(&key_marker, &keys)?;
+    if !sources.is_empty() {
+        if agent == "claude" {
+            let key_marker = home.join(".agentenv/default-settings-keys.json");
+            merge_json(&destination, &sources, &key_marker)?;
+        } else {
+            merge_toml(&destination, &sources)?;
+        }
     }
     Ok(changes)
 }

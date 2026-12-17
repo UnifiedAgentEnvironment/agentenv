@@ -52,6 +52,35 @@ pub fn inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
+pub(crate) fn agent_directory(root: &Path, agent_id: &str) -> PathBuf {
+    root.join(".agentenv/agents").join(agent_id)
+}
+
+pub(crate) fn read_agent_file(
+    root: &Path,
+    agent_id: &str,
+    filename: &str,
+) -> Result<Option<(PathBuf, String)>> {
+    let path = agent_directory(root, agent_id).join(filename);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && inside(&canonical(&path)?, root) => {
+            let contents = fs::read_to_string(&path)
+                .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?;
+            Ok(Some((path, contents)))
+        }
+        Ok(_) => Err(err(
+            11,
+            format!(
+                "Agent file {} must be a regular file inside {}",
+                path.display(),
+                root.display()
+            ),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(11, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+}
+
 pub(super) fn private_path(root: &Path, relative: &str, is_dir: bool) -> Result<PathBuf> {
     let path = canonical(&root.join(safe_relative(relative, "specification.path")?))?;
     if !inside(&path, root)

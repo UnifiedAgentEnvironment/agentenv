@@ -16,11 +16,15 @@ Path Settings SHALL show the relative path and display the resolved target direc
 
 ### Requirement: Edit project settings
 
-Project Settings SHALL expose Information (ID, name, version), Agents, Environment variables, Specification, and Repository. Information values SHALL be edited through the detail pane. Agents and Boolean settings SHALL toggle with Space. Environment variables SHALL be addable and removable; selecting an entry SHALL allow its key and value to be edited. Specification SHALL expose Arc42 and ADR enablement and paths, plus Spec-Driven enablement and framework. Path-valued settings SHALL use the directory browser, which SHALL allow directory creation. Repository type SHALL offer GitHub, remote Git, and local sources. Repository Source SHALL use text input for GitHub/remote and a directory browser for local; Target Directory SHALL use the directory browser and allow directory creation. Optional empty values such as `ref` SHALL be omitted from saved YAML, not emitted as null.
+Project Settings SHALL expose Information (ID, name, version), Agents, Environment variables, Specification, and Repository. Information values SHALL be edited through the detail pane. Boolean settings SHALL toggle with Space. Environment variables SHALL be addable and removable; selecting an entry SHALL allow its key and value to be edited. Specification SHALL expose Arc42 and ADR enablement and paths, plus Spec-Driven enablement and framework. Path-valued settings SHALL use the directory browser, which SHALL allow directory creation. Repository type SHALL offer GitHub, remote Git, and local sources. Repository Source SHALL use text input for GitHub/remote and a directory browser for local; Target Directory SHALL use the directory browser and allow directory creation. Optional empty values such as `ref` SHALL be omitted from saved YAML, not emitted as null.
+
+The Agents overview SHALL list active agents. Enter SHALL open a submenu for each supported agent. Selecting an agent SHALL show **Activate**, **Instructions**, and **Settings** in a compact upper panel. Activation SHALL add or remove that agent's ID in the manifest's `agents` sequence. A lower panel SHALL preview the selected file and scroll with Shift+Up/Down. Enter on a file SHALL open the multiline editor. Esc SHALL return to the preview with the edited text held in memory.
+
+Agent file edits SHALL target the agent's root files under `.agentenv/agents/<agent-id>/`. Codex uses `AGENTS.md` and `config.toml`, and Claude Code uses `CLAUDE.md` and `settings.json`. Config SHALL validate edited settings in the agent's native format before saving. F2, Save & Exit, and Save & Apply SHALL persist the changed files with the manifest. Exit without Saving SHALL discard pending agent file changes.
 
 Project Settings SHALL use a 50-character section navigation column and a form column occupying the remaining width. The form SHALL align settings and values. Editors and directory browsers SHALL temporarily occupy the form column and return to it after selection or cancellation. Specification rows SHALL toggle enablement with Space and open the relevant path or framework editor with Enter.
 
-The target directory SHALL be machine-local and SHALL NOT be serialized into `project.yaml`. For a local repository, the target SHALL immediately follow the selected Source directory, including when switching to the local type. The derived target SHALL be displayed read-only and no checkout SHALL be performed. For other repository types, changing repository or target settings SHALL offer to prepare the checkout. Project path selection SHALL be constrained to the target.
+The target directory SHALL be machine-local and SHALL NOT be serialized into `.agentenv/project.yaml`. For a local repository, the target SHALL immediately follow the selected Source directory, including when switching to the local type. The derived target SHALL be displayed read-only and no checkout SHALL be performed. For other repository types, changing repository or target settings SHALL offer to prepare the checkout. Project path selection SHALL be constrained to the target.
 
 ### Requirement: Manage Marketplaces
 
@@ -42,7 +46,7 @@ The expanded path tree SHALL use short branches with a fixed left selection mark
 
 ### Requirement: Save and apply configuration
 
-Config SHALL load existing values into the editor; if `project.yaml` is absent, it SHALL start from framework defaults. On save it SHALL validate and serialize the current public manifest shape, create required private project directories, and synchronize profile/hook selections. F2 SHALL save directly. The F10 exit dialog SHALL offer **Save & Exit**, **Save & Apply**, **Exit without Saving**, and **Continue Editing**. Save & Apply SHALL run the same reconciliation as `agentenv apply`. Invalid configuration SHALL keep the editor open and show the validation error. Saved sequences SHALL use two additional spaces of indentation, and `artefacts` SHALL contain only discovered catalog kinds.
+Config SHALL load existing values into the editor; if `.agentenv/project.yaml` is absent, it SHALL start from framework defaults. On save it SHALL validate and serialize the current public manifest shape, create required private project directories, and synchronize profile/hook selections. F2 SHALL save directly. The F10 exit dialog SHALL offer **Save & Exit**, **Save & Apply**, **Exit without Saving**, and **Continue Editing**. Save & Apply SHALL run the same reconciliation as `agentenv apply`. Invalid configuration SHALL keep the editor open and show the validation error. Saved sequences SHALL use two additional spaces of indentation, and `artefacts` SHALL contain only discovered catalog kinds.
 
 ### Requirement: Keep the TUI presentation consistent
 
@@ -61,7 +65,7 @@ Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use 
 ### Create a project in an empty directory
 
 - **WHEN** `agentenv config` starts in an empty directory
-- **THEN** it presents the three tabs with default settings, allows a target checkout to be prepared, and saves a valid `project.yaml` plus the required private project structure
+- **THEN** it presents the three tabs with default settings, allows a target checkout to be prepared, and saves a valid `.agentenv/project.yaml` plus the required private project structure
 
 ### Add a local Marketplace
 

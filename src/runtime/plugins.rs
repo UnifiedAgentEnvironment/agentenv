@@ -1,9 +1,9 @@
-use super::home::{agent_home, dir_hash, ensure_home};
+use super::home::{agent_home, ensure_home};
 use super::marketplaces::{
     applies, atomic_json, marketplace_marker, parse_native_json, read_marketplace_marker,
 };
 use crate::config::{version_matches, Config, Plugin, ProjectPath};
-use crate::{err, home, Result};
+use crate::{err, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -96,11 +96,8 @@ pub(super) struct AppliedPlugin {
     pub(super) version: Option<String>,
 }
 
-pub(super) fn plugin_marker(agent: &str, directory: &Path) -> Result<PathBuf> {
-    Ok(home()?
-        .join(".agentenv/state/plugins")
-        .join(dir_hash(directory)?)
-        .join(format!("{agent}.json")))
+pub(super) fn plugin_marker(agent: &str, config_root: &Path) -> PathBuf {
+    agent_home(agent, config_root).join(".agentenv/plugins.json")
 }
 
 fn plugin_key(plugin: &Plugin) -> String {
@@ -110,7 +107,6 @@ fn plugin_key(plugin: &Plugin) -> String {
 pub fn sync_plugins(
     agent: &str,
     directory: &Path,
-    project_root: &Path,
     config: &Config,
     names: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
@@ -131,7 +127,7 @@ pub fn sync_plugins(
             return Err(err(12, format!("Plugin '{}' requires native {agent} marketplace '{market}', but the configured sources registered [{}]. Check the marketplace manifest's name or plugin id, then rerun agentenv apply.", plugin.id, names.iter().cloned().collect::<Vec<_>>().join(", "))));
         }
     }
-    let marker = plugin_marker(agent, directory)?;
+    let marker = plugin_marker(agent, &config.root);
     let mut applied: Vec<AppliedPlugin> = if marker.exists() {
         serde_json::from_slice(&fs::read(&marker).map_err(|e| err(12, e.to_string()))?).map_err(
             |e| {
@@ -146,15 +142,15 @@ pub fn sync_plugins(
     };
     let keys: Vec<String> = desired.iter().map(|p| plugin_key(p)).collect();
     if !keys.starts_with(&applied.iter().map(|p| p.key.clone()).collect::<Vec<_>>()) {
-        return Err(err(12, format!("Plugin declarations changed for {agent} in {}. Remove managed home {} and plugin state {} before running agentenv apply.", directory.display(), agent_home(agent, directory)?.display(), marker.display())));
+        return Err(err(12, format!("Plugin declarations changed for {agent} in {}. Remove managed home {} and plugin state {} before running agentenv apply.", directory.display(), agent_home(agent, &config.root).display(), marker.display())));
     }
     if applied.len() == desired.len() {
-        if !plugins_current(agent, directory, project_root, config) {
-            return Err(err(12, format!("A recorded {agent} plugin is missing or has a different version in native home {}. Remove state {} after reviewing the home, then rerun agentenv apply.", agent_home(agent, directory)?.display(), marker.display())));
+        if !plugins_current(agent, directory, config) {
+            return Err(err(12, format!("A recorded {agent} plugin is missing or has a different version in native home {}. Remove state {} after reviewing the home, then rerun agentenv apply.", agent_home(agent, &config.root).display(), marker.display())));
         }
         return Ok(Vec::new());
     }
-    let agent_path = ensure_home(agent, directory)?;
+    let agent_path = ensure_home(agent, &config.root)?;
     let executable = crate::find_executable(agent).ok_or_else(|| {
         err(
             12,
@@ -170,7 +166,7 @@ pub fn sync_plugins(
             vec!["plugin", "add", &selector, "--json"]
         };
         let mut command = Command::new(&executable);
-        command.args(&args).current_dir(project_root).env(
+        command.args(&args).current_dir(directory).env(
             if agent == "claude" {
                 "CLAUDE_CONFIG_DIR"
             } else {
@@ -198,7 +194,7 @@ pub fn sync_plugins(
                 agent,
                 selector,
                 &agent_path,
-                project_root,
+                directory,
             )?)
         } else {
             parse_native_json(&output.stdout)
@@ -231,18 +227,9 @@ pub fn sync_plugins(
     Ok(changes)
 }
 
-pub fn plugins_current(
-    agent: &str,
-    directory: &Path,
-    project_root: &Path,
-    config: &Config,
-) -> bool {
-    let Ok(marker) = plugin_marker(agent, directory) else {
-        return false;
-    };
-    let Ok(market_marker) = marketplace_marker(agent, directory) else {
-        return false;
-    };
+pub fn plugins_current(agent: &str, directory: &Path, config: &Config) -> bool {
+    let marker = plugin_marker(agent, &config.root);
+    let market_marker = marketplace_marker(agent, &config.root);
     let Ok(markets) = read_marketplace_marker(&market_marker) else {
         return false;
     };
@@ -292,13 +279,11 @@ pub fn plugins_current(
     let Some(executable) = crate::find_executable(agent) else {
         return false;
     };
-    let Ok(agent_path) = agent_home(agent, directory) else {
-        return false;
-    };
+    let agent_path = agent_home(agent, &config.root);
     let mut command = Command::new(executable);
     command
         .args(["plugin", "list", "--json"])
-        .current_dir(project_root)
+        .current_dir(directory)
         .env(
             if agent == "claude" {
                 "CLAUDE_CONFIG_DIR"

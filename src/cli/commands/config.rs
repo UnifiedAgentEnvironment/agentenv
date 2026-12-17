@@ -124,15 +124,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .map_err(|e| err(11, format!("Cannot create {}: {e}", root.display())))?;
     }
     let root = config::canonical(&root)?;
-    for relative in ["instructions", "skills"] {
-        fs::create_dir_all(root.join(relative))
-            .map_err(|e| err(11, format!("Cannot create default {relative}: {e}")))?;
-    }
-    let instructions = root.join("instructions/AGENTS.md");
-    if !instructions.exists() {
-        fs::write(&instructions, "# Project instructions\n")
-            .map_err(|e| err(11, format!("Cannot create {}: {e}", instructions.display())))?;
-    }
+    let skills = root.join("skills");
+    fs::create_dir_all(&skills)
+        .map_err(|e| err(11, format!("Cannot create {}: {e}", skills.display())))?;
     let mut target = target.or_else(|| {
         workspace::get(&root)
             .ok()
@@ -149,29 +143,8 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         if let Some(documentation) = &proposed.manifest.project.documentation {
             prepare_documentation(&root, documentation)?;
         }
-        let manifest = root.join("project.yaml");
-        let original = fs::read(&manifest).ok();
-        let tmp = manifest.with_extension("yaml.agentenv-new");
-        fs::write(&tmp, &result.yaml)
-            .map_err(|e| err(11, format!("Cannot write {}: {e}", tmp.display())))?;
-        if let Err(error) = fs::rename(&tmp, &manifest) {
-            // Windows cannot replace an existing file with rename.
-            fs::write(&manifest, &result.yaml).map_err(|e| {
-                err(
-                    11,
-                    format!("Cannot save {}: {e} ({error})", manifest.display()),
-                )
-            })?;
-            let _ = fs::remove_file(&tmp);
-        }
-        if let Err(error) = config::load(&root) {
-            if let Some(original) = original {
-                let _ = fs::write(&manifest, original);
-            } else {
-                let _ = fs::remove_file(&manifest);
-            }
-            return Err(error);
-        }
+        let manifest = root.join(config::PROJECT_MANIFEST);
+        result.save(&root)?;
         if result.configure_profiles || !result.profile_hooks.is_empty() {
             let current = config::load(&root)?;
             if result.configure_profiles {

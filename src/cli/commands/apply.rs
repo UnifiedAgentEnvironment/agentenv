@@ -139,6 +139,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 marketplace.source
             ));
         }
+        changes.extend(runtime::preview_project_settings(&config)?);
         for plugin in &config.manifest.project.plugins {
             changes.push(format!(
                 "Would install or verify project-wide plugin '{}'",

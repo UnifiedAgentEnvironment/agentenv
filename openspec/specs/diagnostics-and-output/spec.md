@@ -81,12 +81,12 @@ Interactive `agentenv apply`, `agentenv doctor`, and `agentenv workspace cleanup
 
 ### Requirement: Explain project configuration errors first
 
-A human-readable configuration error SHALL show `Project configuration error` in the summary after the operation header. It SHALL include its details and, where available, the `project.yaml` path and line, field, expected value or form, actual value, and a corrective action. YAML parser errors SHALL use the parser's source location. Semantic validation errors SHALL use the corresponding manifest field and list item.
+A human-readable configuration error SHALL show `Project configuration error` in the summary after the operation header. It SHALL include its details and, where available, the `.agentenv/project.yaml` path and line, field, expected value or form, actual value, and a corrective action. YAML parser errors SHALL use the parser's source location. Semantic validation errors SHALL use the corresponding manifest field and list item.
 
 #### Scenario: Invalid repository value
 
 - **WHEN** `project.repository.source` contains `git@https://host/path`
-- **THEN** the error names `project.repository.source`, its line in `project.yaml`, a valid Git source form, the invalid value, and a fix
+- **THEN** the error names `project.repository.source`, its line in `.agentenv/project.yaml`, a valid Git source form, the invalid value, and a fix
 
 ### Requirement: Diagnose workspace drift
 
@@ -122,7 +122,7 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 #### Scenario: Inspect a configuration error in automation
 
-- **WHEN** `agentenv --json apply` rejects `project.yaml`
+- **WHEN** `agentenv --json apply` rejects `.agentenv/project.yaml`
 - **THEN** the JSON error contains a title, message, and structured context without ANSI formatting
 
 ### Requirement: Prune stale workspace registrations

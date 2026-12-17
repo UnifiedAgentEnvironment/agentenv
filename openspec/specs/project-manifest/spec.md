@@ -1,16 +1,16 @@
 # Private project manifest
 
-**Contract version:** 1.0.0
+**Contract version:** 2.0.0
 
 ## Purpose
 
-Define this implementation's parsing, validation, and serialization behavior for the framework's `project.yaml` contract. The normative manifest shape, field meanings, and configuration repository layout are maintained in the [Framework Project configuration contract](https://github.com/UnifiedAgentEnvironment/framework/blob/main/docs/PROJECT-CONFIGURATION.md).
+Define this implementation's parsing, validation, and serialization behavior for the framework's `.agentenv/project.yaml` contract. The normative manifest shape, field meanings, and configuration repository layout are maintained in the [Framework Project configuration contract](https://github.com/UnifiedAgentEnvironment/framework/blob/main/docs/PROJECT-CONFIGURATION.md).
 
 ## Requirements
 
 ### Requirement: Parse and emit the current project shape
 
-AgentEnv SHALL read and emit manifests conforming to the framework's `project.yaml` contract. This implementation SHALL default a newly created manifest's `version` to `0.1.0` and SHALL use the supported agent IDs `codex` and `claude-code`.
+AgentEnv SHALL read and emit manifests at `.agentenv/project.yaml` using the framework contract `uae@v2`. Relative local repository, Marketplace, skill, specification, and documentation paths SHALL resolve from the configuration directory root. This implementation SHALL default a newly created manifest's `version` to `0.1.0` and SHALL use the supported agent IDs `codex` and `claude-code`.
 
 The runtime MAY normalize this public structure internally. Existing manifests with string agents or `project.environmentVariables`, `project.specification`, `project.documentation`, and `project.plugins` SHALL remain readable. The config editor SHALL save the current public structure.
 
@@ -46,7 +46,7 @@ The parser SHALL accept the repository and Marketplace source forms defined by t
 
 ### Requirement: Omit unset optional source values
 
-Config SHALL omit unset optional fields such as `ref` and `sparse` when serializing `project.yaml`. It SHALL NOT write YAML `null` values for these optional fields. This applies consistently to repository, Marketplace, and standalone skill declarations.
+Config SHALL omit unset optional fields such as `ref` and `sparse` when serializing `.agentenv/project.yaml`. It SHALL NOT write YAML `null` values for these optional fields. This applies consistently to repository, Marketplace, and standalone skill declarations.
 
 #### Scenario: Save a local repository without a ref
 

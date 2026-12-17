@@ -1,5 +1,5 @@
 kind: project
-apiVersion: uae@v1
+apiVersion: uae@v2
 id: demo
 name: Demo Project
 version: 1.0.0

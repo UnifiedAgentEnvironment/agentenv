@@ -16,7 +16,7 @@
   <g filter="url(#shadow)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
     <rect x="52" y="184" width="286" height="222" rx="16" fill="#102b34" stroke="#2da8b3" stroke-width="2"/>
     <text x="76" y="218" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="1.5">PRIVATE PROJECT CONFIG</text>
-    <text x="76" y="257" fill="#e2f1f4" font-size="18" font-weight="700">project.yaml</text>
+    <text x="76" y="257" fill="#e2f1f4" font-size="18" font-weight="700">.agentenv/project.yaml</text>
     <text x="76" y="288" fill="#a9c5cb" font-size="14">Marketplaces · profiles</text>
     <text x="76" y="312" fill="#a9c5cb" font-size="14">Plugins · skills · project paths</text>
     <text x="76" y="336" fill="#a9c5cb" font-size="14">Agents · environment · specs</text>
@@ -45,5 +45,5 @@
     <path d="M354 294h86"/><path d="m428 284 12 10-12 10"/>
     <path d="M759 294h86"/><path d="m833 284 12 10-12 10"/>
   </g>
-  <text x="52" y="446" fill="#7c9ea8" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">Configuration contract: UAC manifest · uae@v1</text>
+  <text x="52" y="446" fill="#7c9ea8" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13">Configuration contract: UAC manifest · uae@v2</text>
 </svg>
