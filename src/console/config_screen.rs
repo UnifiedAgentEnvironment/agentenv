@@ -6688,7 +6688,7 @@ mod project_settings_form_tests {
         };
         assert_eq!(
             project_browser_location(&browser),
-            Path::new("src/api").display().to_string()
+            Path::new("src").join("api").display().to_string()
         );
         assert_eq!(
             resolved_target_location(Some(target.path())),
