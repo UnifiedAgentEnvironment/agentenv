@@ -1,5 +1,7 @@
 use super::home::agent_home;
 use super::marketplaces::{applies, atomic_json};
+use super::native_rules::{self, OwnedPermissions};
+use crate::command_rules::CommandRule;
 use crate::config::{canonical, marketplace_source, read_agent_file, Config, MarketplaceType};
 use crate::{err, profiles, Result};
 use serde_json::Value;
@@ -9,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item};
 
-fn regular_destination(path: &Path) -> Result<()> {
+pub(super) fn regular_destination(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -30,7 +32,7 @@ fn regular_destination(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_settings(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_settings(path: &Path, bytes: &[u8]) -> Result<()> {
     regular_destination(path)?;
     let parent = path.parent().expect("agent home path");
     let mut staged = tempfile::NamedTempFile::new_in(parent)
@@ -56,7 +58,12 @@ fn expanded(text: &str, config: &Config, repository: &Path) -> String {
         .replace("<PROJECT REPOSITORY DIR>", &path(repository))
 }
 
-fn merge_json(destination: &Path, sources: &[(PathBuf, String)], key_marker: &Path) -> Result<()> {
+fn merge_json(
+    destination: &Path,
+    sources: &[(PathBuf, String)],
+    key_marker: &Path,
+    rules: &[CommandRule],
+) -> Result<()> {
     fn overlay(current: &mut Value, incoming: Value) {
         match (current, incoming) {
             (Value::Object(current), Value::Object(incoming)) => {
@@ -75,19 +82,28 @@ fn merge_json(destination: &Path, sources: &[(PathBuf, String)], key_marker: &Pa
     } else {
         Value::Object(Default::default())
     };
-    let object = current.as_object().ok_or_else(|| {
+    current.as_object().ok_or_else(|| {
         err(
             11,
             format!("{} must contain a JSON object", destination.display()),
         )
     })?;
+    let before = current.clone();
+    let marker = native_rules::claude_marker(destination.parent().expect("Claude home"));
+    let prior = native_rules::read_owned(&marker)?;
+    native_rules::remove_owned(&mut current, &prior)?;
+    native_rules::has_marker(key_marker)?;
     let mut keys = if key_marker.exists() {
         serde_json::from_slice(&fs::read(key_marker).map_err(|e| err(11, e.to_string()))?)
             .map_err(|e| err(11, format!("Invalid {}: {e}", key_marker.display())))?
     } else {
-        object.keys().cloned().collect::<BTreeSet<_>>()
+        current
+            .as_object()
+            .expect("settings object")
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
     };
-    let before = current.clone();
     for (path, text) in sources {
         let incoming: Value = serde_json::from_str(text)
             .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
@@ -97,13 +113,38 @@ fn merge_json(destination: &Path, sources: &[(PathBuf, String)], key_marker: &Pa
         keys.extend(object.keys().cloned());
         overlay(&mut current, incoming);
     }
-    if current != before || !destination.exists() {
+    let owned = native_rules::add_claude(&mut current, rules, native_rules::claude_tool())?;
+    if current != before {
         write_settings(
             destination,
             &serde_json::to_vec_pretty(&current).map_err(|e| err(11, e.to_string()))?,
         )?;
     }
-    if !keys.is_empty() || key_marker.exists() {
+    if owned != prior || (!rules.is_empty() && !marker.exists()) {
+        if let Err(error) = native_rules::write_owned(&marker, &owned) {
+            let rollback = if before == current {
+                Ok(())
+            } else {
+                write_settings(
+                    destination,
+                    &serde_json::to_vec_pretty(&before).expect("JSON value"),
+                )
+            };
+            return Err(if let Err(rollback_error) = rollback {
+                err(
+                    11,
+                    format!(
+                        "{}; rollback failed: {}",
+                        error.message, rollback_error.message
+                    ),
+                )
+            } else {
+                error
+            });
+        }
+    }
+    if !sources.is_empty() && (!keys.is_empty() || key_marker.exists()) {
+        regular_destination(key_marker)?;
         atomic_json(key_marker, &keys)?;
     }
     Ok(())
@@ -175,6 +216,7 @@ pub(super) fn sync_defaults(
     agent: &str,
     repository: &Path,
     config: &Config,
+    rules: &[CommandRule],
 ) -> Result<Vec<String>> {
     let agent_id = if agent == "claude" {
         "claude-code"
@@ -219,21 +261,160 @@ pub(super) fn sync_defaults(
         ));
         sources.push((path, expanded(&source, config, repository)));
     }
-    if !sources.is_empty() {
-        if agent == "claude" {
-            let key_marker = home.join(".agentenv/default-settings-keys.json");
-            merge_json(&destination, &sources, &key_marker)?;
-        } else {
+    if agent == "claude" {
+        let key_marker = home.join(".agentenv/default-settings-keys.json");
+        if !sources.is_empty()
+            || !rules.is_empty()
+            || native_rules::has_marker(&native_rules::claude_marker(&home))?
+        {
+            merge_json(&destination, &sources, &key_marker, rules)?;
+        }
+    } else {
+        if !sources.is_empty() {
             merge_toml(&destination, &sources)?;
         }
+        native_rules::sync_codex(&home, rules)?;
     }
     Ok(changes)
 }
 
 pub(super) fn allowed_claude_keys(home: &Path) -> Option<BTreeSet<String>> {
     let marker = home.join(".agentenv/default-settings-keys.json");
-    if !marker.exists() {
-        return Some(BTreeSet::new());
+    regular_destination(&marker).ok()?;
+    let mut keys: BTreeSet<String> = if marker.exists() {
+        serde_json::from_slice(&fs::read(marker).ok()?).ok()?
+    } else {
+        BTreeSet::new()
+    };
+    let command_marker = native_rules::claude_marker(home);
+    let owned: OwnedPermissions = native_rules::read_owned(&command_marker).ok()?;
+    if !owned.is_empty() || native_rules::has_marker(&command_marker).ok()? {
+        keys.insert("permissions".into());
     }
-    serde_json::from_slice(&fs::read(marker).ok()?).ok()
+    Some(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command_rules::Decision;
+    use serde_json::json;
+
+    fn rule(command: &str, decision: Decision) -> CommandRule {
+        CommandRule {
+            command: command.into(),
+            decision,
+            agents: None,
+            justification: None,
+        }
+    }
+
+    fn settings(home: &Path) -> Value {
+        serde_json::from_slice(&fs::read(home.join("settings.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reconciles_only_owned_permissions_and_preserves_native_collisions() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("settings.json");
+        let marker = home.path().join(".agentenv/default-settings-keys.json");
+        let tool = native_rules::claude_tool();
+        fs::write(
+            &destination,
+            serde_json::to_vec(&json!({
+                "theme": "dark",
+                "permissions": {"allow": [format!("{tool}(git add *)")], "deny": ["Read(secret)"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let rules = [
+            rule("git add *", Decision::Allow),
+            rule("git push", Decision::Deny),
+            rule("cargo test", Decision::Ask),
+        ];
+        merge_json(&destination, &[], &marker, &rules).unwrap();
+        let first = settings(home.path());
+        assert_eq!(
+            first["permissions"]["allow"],
+            json!([format!("{tool}(git add *)")])
+        );
+        assert_eq!(
+            first["permissions"]["deny"],
+            json!(["Read(secret)", format!("{tool}(git push *)")])
+        );
+        assert_eq!(
+            first["permissions"]["ask"],
+            json!([format!("{tool}(cargo test *)")])
+        );
+        merge_json(&destination, &[], &marker, &rules).unwrap();
+        assert_eq!(settings(home.path()), first);
+
+        let native =
+            json!({"permissions": {"deny": [format!("{tool}(git push *)"), "Write(secret)"]}});
+        merge_json(
+            &destination,
+            &[(PathBuf::from("native.json"), native.to_string())],
+            &marker,
+            &rules,
+        )
+        .unwrap();
+        merge_json(&destination, &[], &marker, &[]).unwrap();
+        let final_settings = settings(home.path());
+        assert_eq!(final_settings["theme"], "dark");
+        assert_eq!(
+            final_settings["permissions"]["allow"],
+            json!([format!("{tool}(git add *)")])
+        );
+        assert_eq!(
+            final_settings["permissions"]["deny"],
+            json!([format!("{tool}(git push *)"), "Write(secret)"])
+        );
+        assert!(final_settings["permissions"].get("ask").is_none());
+    }
+
+    #[test]
+    fn invalid_inputs_leave_settings_and_state_unchanged() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("settings.json");
+        let marker = home.path().join(".agentenv/default-settings-keys.json");
+        let rules = [rule("git add", Decision::Allow)];
+        fs::write(&destination, br#"{"permissions":{"allow":42}}"#).unwrap();
+        let original = fs::read(&destination).unwrap();
+        assert!(merge_json(&destination, &[], &marker, &rules).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), original);
+        assert!(!native_rules::claude_marker(home.path()).exists());
+
+        fs::write(&destination, br#"{"theme":"dark"}"#).unwrap();
+        fs::create_dir(home.path().join(".agentenv")).unwrap();
+        let ownership = native_rules::claude_marker(home.path());
+        fs::write(
+            &ownership,
+            br#"{"allow":["Read(secret)"],"ask":[],"deny":[]}"#,
+        )
+        .unwrap();
+        let original = fs::read(&destination).unwrap();
+        let state = fs::read(&ownership).unwrap();
+        assert!(merge_json(&destination, &[], &marker, &rules).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), original);
+        assert_eq!(fs::read(&ownership).unwrap(), state);
+    }
+
+    #[test]
+    fn invalid_native_overlay_does_not_change_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("settings.json");
+        let marker = home.path().join(".agentenv/default-settings-keys.json");
+        fs::write(&destination, br#"{"theme":"dark"}"#).unwrap();
+        let original = fs::read(&destination).unwrap();
+        assert!(merge_json(
+            &destination,
+            &[(PathBuf::from("bad.json"), "[]".into())],
+            &marker,
+            &[rule("git add", Decision::Allow)]
+        )
+        .is_err());
+        assert_eq!(fs::read(&destination).unwrap(), original);
+        assert!(!native_rules::claude_marker(home.path()).exists());
+    }
 }

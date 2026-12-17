@@ -17,10 +17,10 @@
 
 ## 3. Native rendering and reconciliation
 
-- [ ] Add Claude permission rendering for the host tool and union it with merged native settings.
-- [ ] Track only entries added by AgentEnv under `.agents/`, remove stale owned entries before native overlays, and preserve pre-existing permissions.
-- [ ] Generate the managed Codex rules file with a header, escaped literals and justification. Preserve `default.rules` and reject an unowned destination.
-- [ ] Handle empty rule sets, repeated apply, removed agents, malformed state, and write failures without overwriting user files.
+- [x] Add Claude permission rendering for the host tool and union it with merged native settings.
+- [x] Track only entries added by AgentEnv under `.agents/`, remove stale owned entries before native overlays, and preserve pre-existing permissions.
+- [x] Generate the managed Codex rules file with a header, escaped literals and justification. Preserve `default.rules` and reject an unowned destination.
+- [x] Handle empty rule sets, repeated apply, removed agents, malformed state, and write failures without overwriting user files.
 - [ ] Update managed-home validation and doctor checks to recognize generated permissions and detect rule-output drift.
 - [ ] Include rule changes and skipped rules in dry-run and diagnostics without modifying files.
 - [ ] Test both native formats, ownership collisions, deletion, idempotency, disabled agents, and failure recovery using isolated homes.

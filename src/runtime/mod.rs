@@ -2,6 +2,7 @@ mod defaults;
 mod home;
 mod launch;
 mod marketplaces;
+mod native_rules;
 mod plugins;
 
 pub use defaults::preview_project_settings;

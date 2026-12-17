@@ -25,8 +25,8 @@ pub struct CommandRule {
 
 impl CommandRule {
     pub fn validate(&self) -> Result<(), String> {
-        if self.command.contains(['\n', '\r']) {
-            return Err("command must be a single line".into());
+        if self.command.chars().any(|ch| ch.is_control() && ch != '\t') {
+            return Err("command must be a single line without control characters".into());
         }
         let tokens: Vec<_> = self.command.split_whitespace().collect();
         let literals = tokens.strip_suffix(&["*"]).unwrap_or(&tokens);

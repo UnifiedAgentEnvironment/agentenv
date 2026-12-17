@@ -2,6 +2,7 @@ use super::defaults::sync_defaults;
 use super::home::{claude_home_clean, ensure_home, lock_project_home};
 use super::marketplaces::sync_marketplaces;
 use super::plugins::{path_for, sync_plugins};
+use crate::command_rules;
 use crate::config::{canonical, Config, SpecSystem};
 use crate::workspace::{self, Workspace};
 use crate::{err, Result};
@@ -37,7 +38,14 @@ pub fn prepare_workspace(
         let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
         changes.extend(market_changes);
         changes.extend(sync_plugins(native, root, config, &names)?);
-        changes.extend(sync_defaults(native, root, config)?);
+        let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
+        changes.extend(
+            resolution
+                .skipped
+                .into_iter()
+                .map(|message| format!("Skipped {agent}: {message}")),
+        );
+        changes.extend(sync_defaults(native, root, config, &resolution.rules)?);
     }
     Ok(changes)
 }
