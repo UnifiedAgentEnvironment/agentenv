@@ -1900,21 +1900,6 @@ pub fn config_profile_table(
     frame.render_stateful_widget(table, content, &mut state);
 }
 
-pub fn config_detail_height(width: u16, rows: &[(String, String)]) -> u16 {
-    let inner_width = theme::config_panel(theme::INSPECTOR_ACCENT)
-        .inner(Rect::new(0, 0, width, 10))
-        .width as usize;
-    let label_width = detail_label_width(rows, inner_width);
-    let value_width = inner_width.saturating_sub(label_width + 1).max(1);
-    let lines: usize = rows
-        .iter()
-        .map(|(_, value)| {
-            wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width).len()
-        })
-        .sum();
-    (lines + 4).min(u16::MAX as usize) as u16
-}
-
 fn detail_label_width(rows: &[(String, String)], width: usize) -> usize {
     key_column_width(rows).min(width.saturating_sub(2))
 }
@@ -2004,7 +1989,7 @@ pub fn config_readonly_hooks(
         .as_ref()
         .try_into()
         .expect("two regions");
-    config_heading(frame, heading, "AI HOOKS");
+    config_heading(frame, heading, "PLUGIN HOOKS");
     let widths = column_widths(
         &["EVENT", "HOOK"],
         rows.iter()

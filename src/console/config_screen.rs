@@ -1,5 +1,6 @@
 use super::agent_settings::{AgentFileEdit, AgentSettings};
 use super::catalog::{self, MarketplaceInfo, PluginDetails};
+use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
 use super::table_layout::aligned_rows;
 use super::tui::{self, Tui};
 use crate::command_rules::{CommandRule, Decision};
@@ -1562,12 +1563,80 @@ fn scope_fields(global: bool) -> &'static [(usize, &'static str)] {
     if global {
         &[
             (0, "Relative Path"),
+            (4, "Command Rules"),
             (3, "Plugins"),
             (1, "Profiles"),
             (2, "Skills"),
         ]
     } else {
         &[(0, "Relative Path"), (1, "Profiles"), (2, "Skills")]
+    }
+}
+
+fn project_command_rules(yaml: &Value) -> Vec<CommandRule> {
+    get(yaml, "project")
+        .and_then(|project| get(project, "commandRules"))
+        .map(|rules| serde_yaml::from_value(rules.clone()).expect("validated command rules"))
+        .unwrap_or_default()
+}
+
+fn save_command_rule(
+    editor: &mut Option<CommandRuleEditor>,
+    yaml: &mut Value,
+    cursor: &mut usize,
+) -> bool {
+    let Some(active) = editor.as_mut() else {
+        return true;
+    };
+    let result = active.finish().and_then(|rule| {
+        let value = serde_yaml::to_value(rule).map_err(|error| error.to_string())?;
+        let project = get_mut(yaml, "project")
+            .and_then(Value::as_mapping_mut)
+            .ok_or("Project settings are unavailable")?;
+        let rules = project
+            .entry(key("commandRules"))
+            .or_insert_with(|| Value::Sequence(Vec::new()))
+            .as_sequence_mut()
+            .ok_or("Command rules must be a list")?;
+        let index = if let Some(index) = active.index {
+            *rules
+                .get_mut(index)
+                .ok_or("Command rule no longer exists")? = value;
+            index
+        } else {
+            rules.push(value);
+            rules.len() - 1
+        };
+        Ok(index)
+    });
+    match result {
+        Ok(index) => {
+            *cursor = index;
+            *editor = None;
+            true
+        }
+        Err(error) => {
+            active.set_error(error);
+            false
+        }
+    }
+}
+
+fn remove_command_rule(yaml: &mut Value, index: usize) {
+    let Some(project) = get_mut(yaml, "project").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let Some(rules) = project
+        .get_mut(key("commandRules"))
+        .and_then(Value::as_sequence_mut)
+    else {
+        return;
+    };
+    if index < rules.len() {
+        rules.remove(index);
+    }
+    if rules.is_empty() {
+        project.remove(key("commandRules"));
     }
 }
 
@@ -1826,12 +1895,14 @@ fn render_project_paths(
     field_cursor: usize,
     profile_cursor: usize,
     hook_cursor: usize,
+    rule_cursor: usize,
     skill_cursor: usize,
     skill_detail_cursor: usize,
     skill_description: Option<&str>,
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
     rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
     inspector: &InspectorState,
+    rule_editor: Option<&CommandRuleEditor>,
 ) {
     let [left, right] = tui::config_navigation_columns(area);
     let (path_rows, selected_row) =
@@ -1849,6 +1920,11 @@ fn render_project_paths(
             crate::ui::theme::INSPECTOR_ACCENT
         },
     );
+
+    if let Some(editor) = rule_editor {
+        editor.render(frame, right);
+        return;
+    }
 
     let path_scope = selected_path.checked_sub(1);
     let selected_path_name = current_scope_name(yaml, path_scope);
@@ -1882,7 +1958,13 @@ fn render_project_paths(
         return;
     }
 
-    let vertical_constraints = if field_cursor == 1 {
+    let vertical_constraints = if field_cursor == 3 || field_cursor == 4 {
+        [
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(9),
+        ]
+    } else if field_cursor == 1 {
         [
             Constraint::Fill(1),
             Constraint::Length(1),
@@ -1905,9 +1987,72 @@ fn render_project_paths(
         .direction(Direction::Vertical)
         .constraints(vertical_constraints)
         .split(right);
+    if field_cursor == 4 {
+        let rules = project_command_rules(yaml);
+        let table = rules
+            .iter()
+            .map(|rule| {
+                [
+                    decision_label(rule.decision).to_owned(),
+                    agents_label(rule.agents.as_deref()),
+                    rule.command.clone(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        tui::config_grid_table(
+            frame,
+            rows[0],
+            "COMMAND RULES",
+            ["DECISION", "AGENTS", "COMMAND"],
+            &table,
+            rule_cursor.min(table.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+        let details = rules.get(rule_cursor).map_or_else(Vec::new, |rule| {
+            vec![
+                ("Command".into(), rule.command.clone()),
+                ("Decision".into(), decision_label(rule.decision).into()),
+                ("Agents".into(), agents_label(rule.agents.as_deref())),
+                (
+                    "Justification".into(),
+                    rule.justification.clone().unwrap_or_default(),
+                ),
+            ]
+        });
+        tui::config_detail_table(frame, rows[2], "RULE DETAILS", &details);
+        return;
+    }
     if field_cursor == 3 {
         let selected = plugins.get(plugin_cursor);
         let hooks = selected.map_or(&[][..], |plugin| plugin.details.hooks.as_slice());
+        if focus == 3 {
+            tui::config_readonly_hooks(
+                frame,
+                rows[0],
+                hooks,
+                hook_cursor.min(hooks.len().saturating_sub(1)),
+                matches!(inspector, InspectorState::View),
+            );
+            let details = hooks
+                .get(hook_cursor)
+                .map_or_else(Vec::new, |(event, hook)| {
+                    vec![
+                        (
+                            "Plugin".into(),
+                            selected.map_or_else(|| "—".into(), |plugin| plugin.name.clone()),
+                        ),
+                        ("Event".into(), event.clone()),
+                        ("Hook".into(), hook.clone()),
+                    ]
+                });
+            tui::config_detail_table(frame, rows[2], "HOOK DETAILS", &details);
+            return;
+        }
         let plugin_rows: Vec<_> = plugins
             .iter()
             .map(|plugin| {
@@ -1919,16 +2064,9 @@ fn render_project_paths(
                 )
             })
             .collect();
-        let sections = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage(if hooks.is_empty() { 70 } else { 50 }),
-                Constraint::Min(1),
-            ])
-            .split(right);
         tui::config_profile_table(
             frame,
-            sections[0],
+            rows[0],
             "PLUGINS",
             &plugin_rows,
             plugin_cursor.min(plugin_rows.len().saturating_sub(1)),
@@ -1951,24 +2089,7 @@ fn render_project_paths(
                 details.push(("License".into(), plugin.details.license.clone()));
             }
         }
-        if hooks.is_empty() {
-            tui::config_detail_table(frame, sections[1], "PLUGIN DETAILS", &details);
-        } else {
-            let detail_height = tui::config_detail_height(sections[1].width, &details)
-                .min(sections[1].height.saturating_sub(5));
-            let lower = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(detail_height), Constraint::Min(1)])
-                .split(sections[1]);
-            tui::config_detail_table(frame, lower[0], "PLUGIN DETAILS", &details);
-            tui::config_readonly_hooks(
-                frame,
-                lower[1],
-                hooks,
-                hook_cursor.min(hooks.len().saturating_sub(1)),
-                focus == 3 && matches!(inspector, InspectorState::View),
-            );
-        }
+        tui::config_detail_table(frame, rows[2], "PLUGIN DETAILS", &details);
         return;
     }
     if field_cursor == 1 {
@@ -3630,6 +3751,10 @@ pub fn run(
     let existing_manifest = path.is_file();
     let mut dual_target = initial_target.clone();
     let mut yaml = config::normalize_manifest(parsed);
+    if let Some(rules) = get(&yaml, "project").and_then(|project| get(project, "commandRules")) {
+        serde_yaml::from_value::<Vec<CommandRule>>(rules.clone())
+            .map_err(|error| err(11, format!("Invalid project.commandRules: {error}")))?;
+    }
     let single = single_repository(&yaml);
     if let Some(map) = yaml.as_mapping_mut() {
         map.entry(key("version")).or_insert(key("0.1.0"));
@@ -3708,9 +3833,11 @@ pub fn run(
     let mut path_profile_cursor = 0usize;
     let mut path_plugin_cursor = 0usize;
     let mut path_hook_cursor = 0usize;
+    let mut path_rule_cursor = 0usize;
     let mut path_skill_cursor = 0usize;
     let mut path_skill_detail_cursor = 0usize;
     let mut skill_description_cache = BTreeMap::new();
+    let mut rule_editor: Option<CommandRuleEditor> = None;
     loop {
         let section_order = project_setting_sections(&yaml);
         let section_index = section_order
@@ -3741,7 +3868,11 @@ pub fn run(
         {
             path_field_cursor = 0;
         }
-        let status = if agents.editing() {
+        path_rule_cursor =
+            path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
+        let status = if rule_editor.is_some() {
+            "Editing command rule".into()
+        } else if agents.editing() {
             "Editing agent file".into()
         } else if !notice.is_empty() {
             notice.clone()
@@ -3797,18 +3928,29 @@ pub fn run(
             }
             InspectorState::View if active_tab == 2 => (
                 (path_focus == 0 && target.as_deref().is_some_and(Path::is_dir))
-                    || (path_field_cursor == 2 && path_focus >= 2),
+                    || (path_field_cursor == 2 && path_focus >= 2)
+                    || (path_field_cursor == 4 && path_focus == 2),
                 (path_focus == 0 && path_selected > 0)
                     || (path_field_cursor == 2
                         && path_focus >= 2
                         && path_skill_entries(&yaml, path_selected.checked_sub(1))
                             .get(path_skill_cursor)
-                            .is_some_and(|s| !s.inherited)),
+                            .is_some_and(|s| !s.inherited))
+                    || (path_field_cursor == 4
+                        && path_focus == 2
+                        && !project_command_rules(&yaml).is_empty()),
             ),
             InspectorState::Browser(browser) if !browser.creating_directory => (true, false),
             _ => (false, false),
         };
-        let mut legend = if agents.editing() {
+        let (can_new, can_delete) = if rule_editor.is_some() {
+            (false, false)
+        } else {
+            (can_new, can_delete)
+        };
+        let mut legend = if rule_editor.is_some() {
+            vec!["Enter Edit/Select", "Esc Back", "F2 Save"]
+        } else if agents.editing() {
             vec!["Esc Preview", "Ctrl+U Clear", "F2 Save"]
         } else {
             vec!["Tab Pages", "Enter Select", "F2 Save"]
@@ -3876,12 +4018,14 @@ pub fn run(
                     path_field_cursor,
                     path_profile_cursor,
                     path_hook_cursor,
+                    path_rule_cursor,
                     path_skill_cursor,
                     path_skill_detail_cursor,
                     skill_description.as_deref(),
                     &hook_states,
                     &rule_states,
                     &inspector,
+                    rule_editor.as_ref(),
                 );
                 return;
             }
@@ -4063,7 +4207,11 @@ pub fn run(
         let mut key_event = match tui.input()? {
             tui::Input::Key(key) => key,
             tui::Input::Paste(text) => {
-                agents.paste(&text);
+                if let Some(editor) = &mut rule_editor {
+                    editor.paste(&text);
+                } else {
+                    agents.paste(&text);
+                }
                 continue;
             }
         };
@@ -4075,6 +4223,32 @@ pub fn run(
         {
             key_event.code = KeyCode::F(10);
             key_event.modifiers = KeyModifiers::NONE;
+        }
+        if rule_editor.is_some() {
+            if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
+                if !save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
+                    continue;
+                }
+                tui.bracketed_paste(false)?;
+            } else {
+                let action = rule_editor
+                    .as_mut()
+                    .expect("active rule editor")
+                    .key(key_event);
+                match action {
+                    EditorAction::Stay => {}
+                    EditorAction::Cancel => {
+                        rule_editor = None;
+                        tui.bracketed_paste(false)?;
+                    }
+                    EditorAction::Save => {
+                        if save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
+                            tui.bracketed_paste(false)?;
+                        }
+                    }
+                }
+                continue;
+            }
         }
         if matches!(inspector, InspectorState::View) {
             if key_event.code == KeyCode::F(7) && can_new {
@@ -5083,6 +5257,7 @@ pub fn run(
                         path_profile_cursor = 0;
                         path_plugin_cursor = 0;
                         path_hook_cursor = 0;
+                        path_rule_cursor = 0;
                         path_skill_cursor = 0;
                         path_skill_detail_cursor = 0;
                     }
@@ -5096,6 +5271,7 @@ pub fn run(
                         path_profile_cursor = 0;
                         path_plugin_cursor = 0;
                         path_hook_cursor = 0;
+                        path_rule_cursor = 0;
                         path_skill_cursor = 0;
                         path_skill_detail_cursor = 0;
                     }
@@ -5108,6 +5284,13 @@ pub fn run(
                     ) {
                         path_hook_cursor = 0;
                     }
+                }
+                KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 4 => {
+                    move_selection(
+                        &mut path_rule_cursor,
+                        key_event.code == KeyCode::Down,
+                        project_command_rules(&yaml).len(),
+                    );
                 }
                 KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 3 => {
                     if scope.is_some() {
@@ -5195,6 +5378,14 @@ pub fn run(
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor > 0 => {
                     path_focus = 2
+                }
+                KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 4 => {
+                    if let Some(rule) = project_command_rules(&yaml).get(path_rule_cursor).cloned()
+                    {
+                        rule_editor =
+                            Some(CommandRuleEditor::new(Some(path_rule_cursor), Some(rule)));
+                        tui.bracketed_paste(true)?;
+                    }
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 1 => {
                     path_focus = 3
@@ -5329,6 +5520,15 @@ pub fn run(
                         ],
                         selected: 2,
                     });
+                }
+                KeyCode::Char('a') if path_field_cursor == 4 && path_focus == 2 => {
+                    rule_editor = Some(CommandRuleEditor::new(None, None));
+                    tui.bracketed_paste(true)?;
+                }
+                KeyCode::Char('x') if path_field_cursor == 4 && path_focus == 2 => {
+                    remove_command_rule(&mut yaml, path_rule_cursor);
+                    path_rule_cursor =
+                        path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
                 }
                 KeyCode::Char('x') if path_field_cursor == 2 && path_focus >= 2 => {
                     if let Some(skill) = skills
@@ -6539,13 +6739,16 @@ mod scope_menu_tests {
     }
 
     #[test]
-    fn plugins_are_global_and_follow_relative_path() {
+    fn command_rules_and_plugins_are_global_and_follow_relative_path() {
         let mut selected = 0;
+        assert!(move_scope_selection(&mut selected, true, true));
+        assert_eq!(selected, 4);
         assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 3);
         assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 1);
         assert!(scope_fields(false).iter().all(|(id, _)| *id != 3));
+        assert!(scope_fields(false).iter().all(|(id, _)| *id != 4));
         selected = 0;
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
@@ -6994,6 +7197,95 @@ mod layout_design_tests {
     }
 
     #[test]
+    fn project_rules_can_be_saved_edited_removed_and_serialized() {
+        let mut yaml: Value =
+            serde_yaml::from_str(&default_manifest(Path::new("example"))).unwrap();
+        yaml = config::normalize_manifest(yaml);
+        let rule = CommandRule {
+            command: "git status *".into(),
+            decision: Decision::Allow,
+            agents: Some(vec!["codex".into()]),
+            justification: Some("Read-only".into()),
+        };
+        let mut cursor = 0;
+        let mut editor = Some(CommandRuleEditor::new(None, Some(rule.clone())));
+        assert!(save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        assert!(editor.is_none());
+        assert_eq!(project_command_rules(&yaml), vec![rule.clone()]);
+
+        let serialized = serialize_project_config(&yaml, &[]).unwrap();
+        let reloaded = config::normalize_manifest(serde_yaml::from_str(&serialized).unwrap());
+        assert_eq!(project_command_rules(&reloaded), vec![rule.clone()]);
+
+        let mut replacement = rule;
+        replacement.decision = Decision::Deny;
+        editor = Some(CommandRuleEditor::new(Some(0), Some(replacement.clone())));
+        assert!(save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        assert_eq!(project_command_rules(&yaml), vec![replacement]);
+
+        let before = yaml.clone();
+        editor = Some(CommandRuleEditor::new(None, None));
+        assert!(!save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        assert_eq!(yaml, before);
+        assert!(editor.is_some());
+        remove_command_rule(&mut yaml, 0);
+        assert!(project_command_rules(&yaml).is_empty());
+        assert!(get(&yaml, "project")
+            .and_then(|project| get(project, "commandRules"))
+            .is_none());
+    }
+
+    #[test]
+    fn global_command_rules_show_the_list_and_editor() {
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  commandRules: [{command: 'git status *', decision: allow}]\n  paths: [{path: src}]\n",
+        ).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let hooks = BTreeMap::new();
+        let rules = BTreeMap::new();
+        let editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
+        for editing in [false, true] {
+            terminal
+                .draw(|frame| {
+                    render_project_paths(
+                        frame,
+                        frame.area(),
+                        &yaml,
+                        Path::new("."),
+                        None,
+                        &[],
+                        &[],
+                        0,
+                        0,
+                        2,
+                        4,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        &hooks,
+                        &rules,
+                        &InspectorState::View,
+                        editing.then_some(&editor),
+                    );
+                })
+                .unwrap();
+            let rendered = screen(&terminal);
+            assert!(rendered.contains("Command Rules"));
+            if editing {
+                assert!(rendered.contains("Save rule"));
+                assert!(rendered.contains("RULE EDITOR"));
+            } else {
+                assert!(rendered.contains("COMMAND RULES"));
+                assert!(rendered.contains("RULE DETAILS"));
+                assert!(rendered.contains("git status *"));
+            }
+        }
+    }
+
+    #[test]
     fn marketplace_browse_counts_align_in_the_fixed_header() {
         let yaml: Value =
             serde_yaml::from_str("marketplaces: [{type: local, source: market}]").unwrap();
@@ -7033,6 +7325,76 @@ mod layout_design_tests {
     }
 
     #[test]
+    fn plugin_hooks_replace_the_list_only_when_opened() {
+        let yaml: Value = serde_yaml::from_str("project: {}\n").unwrap();
+        let plugins = [PluginOption {
+            id: "review@market".into(),
+            market: "market".into(),
+            name: "review".into(),
+            details: PluginDetails {
+                description: "Review changes".into(),
+                version: "1.0".into(),
+                hooks: vec![("BeforeEdit".into(), "check".into())],
+                ..PluginDetails::default()
+            },
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let hooks = BTreeMap::new();
+        let rules = BTreeMap::new();
+        for focus in [2, 3] {
+            terminal
+                .draw(|frame| {
+                    render_project_paths(
+                        frame,
+                        frame.area(),
+                        &yaml,
+                        Path::new("."),
+                        None,
+                        &[],
+                        &plugins,
+                        0,
+                        0,
+                        focus,
+                        3,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        &hooks,
+                        &rules,
+                        &InspectorState::View,
+                        None,
+                    );
+                })
+                .unwrap();
+            let rendered = screen(&terminal);
+            if focus == 2 {
+                assert!(rendered.contains("PLUGINS"));
+                assert!(!rendered.contains("PLUGIN HOOKS"));
+                assert_eq!(
+                    rendered
+                        .lines()
+                        .position(|line| line.contains("PLUGIN DETAILS")),
+                    Some(24)
+                );
+            } else {
+                assert!(rendered.contains("PLUGIN HOOKS"));
+                assert!(!rendered.contains("PLUGIN DETAILS"));
+                assert_eq!(
+                    rendered
+                        .lines()
+                        .position(|line| line.contains("HOOK DETAILS")),
+                    Some(24)
+                );
+                assert!(rendered.contains("BeforeEdit"));
+                assert!(rendered.contains("check"));
+            }
+        }
+    }
+
+    #[test]
     fn profiles_show_hooks_only_when_opened_and_skills_share_a_table() {
         let yaml: Value = serde_yaml::from_str(
             "project:\n  skills: [{name: global, type: local, source: skills}]\n  paths: [{path: src, skills: [{name: local, type: local, source: skills}]}]",
@@ -7068,12 +7430,14 @@ mod layout_design_tests {
                         field,
                         0,
                         0,
+                        0,
                         usize::from(field == 2),
                         0,
                         None,
                         &hooks,
                         &rules,
                         &InspectorState::View,
+                        None,
                     );
                 })
                 .unwrap();

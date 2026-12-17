@@ -194,6 +194,11 @@ When saving from the configuration UI, `artefacts` records the catalog kinds fou
 ## Command rules
 
 Declare portable shell-command prefixes under `project.commandRules` or in a Marketplace profile.
+In `agentenv config`, open **Path Configuration → / (global) → Command Rules**.
+Use `a` to add, Enter to edit, and `x` to remove a project rule. The editor
+offers the command, decision, agents, and optional justification. Save the rule
+to return to the list, then save the configuration with F2. Profile rules
+remain under **Profiles → Hooks / Command Rules** for approval.
 
 ```yaml
 project:

@@ -10,7 +10,7 @@
 
 ### Requirement: Path settings and skill details
 
-Path Configuration SHALL use a 40-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
+Path Configuration SHALL use a 40-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list. The global scope SHALL show Command Rules immediately above Plugins. Child paths SHALL omit both fields.
 
 Path Settings SHALL show the path relative to the target and display the absolute path of the selected directory as Resolved location below a blank line, wrapping long paths. The global scope SHALL resolve to the target root. The path browser SHALL display locations relative to the target root. Profiles and their details SHALL be separated by a blank row, with eight rows reserved for details. Enter or Right on a profile SHALL replace the profile list with hooks and command rules and show the selected hook's details below. Profile details SHALL show ID and name together and leave a blank row after the heading. Global and path skills SHALL share one table with a Scope column showing `[G]` or `[P]`. A blank row and 13 rows of skill details SHALL follow the table.
 
@@ -91,9 +91,24 @@ The Path Configuration tab SHALL include a persistent `global` scope representin
 
 The global scope SHALL be labeled `/ (global)`. Each scope SHALL expose its relative path, profiles, and skills. Only the global scope SHALL expose plugin activation. The detail pane SHALL display the relative path and the resolved target directory, wrapping long directory paths. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, and Name, with profile metadata below. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Scope, Name, Type, and Source columns; inherited skills SHALL be read-only. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
 
-Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license. Registered plugin hooks SHALL be displayed below the details as read-only information. Profile details SHALL show ID, name, description, tags, and activation. Hook details SHALL show the profile, event or rule, hook or command, and status. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
+Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license in a nine-row details panel separated from the list by a blank row. Enter or Right on a plugin with hooks SHALL replace the plugin list with its read-only hooks and show the selected hook's details below. Profile details SHALL show ID, name, description, tags, and activation. Profile hook details SHALL show the profile, event or rule, hook or command, and status. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
 
 The expanded path tree SHALL use short branches with a fixed left selection marker. Changing a parent selection SHALL reset its child selection to the first entry. Left and Right SHALL navigate between levels except while typing in an input field.
+
+#### Scenario: Edit project command rules
+
+- **WHEN** the user opens Command Rules in the global scope
+- **THEN** the TUI lists the project's rules and shows the selected rule's command, decision, agents, and justification
+- **AND** `a` creates a rule, Enter edits it, and `x` removes it
+- **AND** the editor supports allow, ask, and deny, all configured agents or an explicit agent selection, and an optional justification
+- **AND** saving validates the rule before changing the manifest, while Esc discards the draft
+- **AND** rules declared by Marketplace profiles remain in the profile view
+
+#### Scenario: Browse plugin hooks
+
+- **WHEN** the user selects a global plugin
+- **THEN** the plugin list and a nine-row details panel are shown with a blank row between them
+- **AND** Enter or Right on a plugin with hooks replaces the list with read-only hooks and shows the selected hook's details below
 
 #### Scenario: Browse a project path
 

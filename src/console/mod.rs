@@ -1,6 +1,7 @@
 mod agent_settings;
 mod browser;
 pub mod catalog;
+mod command_rule_editor;
 pub mod config_screen;
 pub mod format;
 mod input;
