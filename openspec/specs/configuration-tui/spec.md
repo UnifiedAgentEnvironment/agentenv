@@ -12,7 +12,7 @@
 
 Path Configuration SHALL use a 50-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list.
 
-Path Settings SHALL show the path relative to the target and display the absolute target root as Resolved location below a blank line, wrapping long paths. The path browser SHALL display locations relative to the target root. Profile details and hooks SHALL be separated by a blank row. Profile details SHALL show ID and name together and leave a blank row after the heading. Path Skills SHALL have a blank row above the panel. Skill details SHALL leave a blank row between the name and the muted Description heading, with room for three wrapped description rows.
+Path Settings SHALL show the path relative to the target and display the absolute path of the selected directory as Resolved location below a blank line, wrapping long paths. The global scope SHALL resolve to the target root. The path browser SHALL display locations relative to the target root. Profile details and hooks SHALL be separated by a blank row. Profile details SHALL show ID and name together and leave a blank row after the heading. Path Skills SHALL have a blank row above the panel. Skill details SHALL leave a blank row between the name and the muted Description heading, with room for three wrapped description rows.
 
 #### Scenario: Expand path settings
 
@@ -21,7 +21,7 @@ Path Settings SHALL show the path relative to the target and display the absolut
 
 ### Requirement: Edit project settings
 
-Project Settings SHALL expose Information (ID, Name, Project Layout, Version), Repository, Specification, Agents, and Environment variables in that order. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
+Project Settings SHALL expose Information (ID, Name, Version, Project Layout), Repository, Specification, Agents, and Environment variables in that order. A blank row SHALL precede Project Layout and Target Directory. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
 
 #### Scenario: Use the settings form
 
@@ -49,8 +49,10 @@ Project Settings SHALL expose Information (ID, Name, Project Layout, Version), R
 #### Scenario: Configure a supported agent
 
 - **WHEN** the user opens Agents
-- **THEN** the overview lists active agents, and Enter opens a submenu for each supported agent with Activate, Instructions, and Settings in a compact upper panel
-- **AND** toggling Activate adds or removes the manifest agent ID
+- **THEN** the overview lists all supported agents in an Agent and Activated table
+- **AND** Space toggles the selected agent's activation in the manifest
+- **AND** Enter opens the selected agent's submenu with Instructions and Settings in a compact upper panel
+- **AND** the navigation tree omits activation checkboxes
 - **AND** the file rows have a blank row between them
 - **AND** the lower panel previews the selected file, shows a vertical scrollbar with arrows, and scrolls with Shift+Up/Down without changing the menu selection
 - **AND** Enter on a file opens the multiline editor and Esc returns to the preview with the edited text held in memory
@@ -115,7 +117,7 @@ Config SHALL load the existing manifest or use framework defaults. On save it SH
 
 Config SHALL use the shared Deep Petrol & Electric Lime theme from `src/ui/theme.rs`. The header and footer SHALL retain the branded background, logo, command badge, tab navigation, workspace/config location, keyboard help, and current-view status. Content layouts MAY use multiple panels or subdivided panes as appropriate; a fixed two-column layout SHALL NOT constrain every editor or browser. Within a screen, Tab and Shift+Tab SHALL be reserved for top-level tab navigation. Enter and Esc SHALL move between selection, detail, edit, and browser states; Space SHALL toggle Boolean and multi-select values where applicable.
 
-The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges SHALL be green and inactive edges cyan. Selected labels SHALL be bold and light; checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
+The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges and scrollbars SHALL be green, with inactive scrollbars using muted colors. Selected rows SHALL retain the panel background and use bold, light labels or a selection marker. Checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
 
 The footer SHALL show the Config ID, falling back to the configuration directory name when absent. New configurations SHALL set the ID automatically. The legend SHALL show Tab, Enter, F2, context-dependent F7 and F8, and F10 in that order. Ctrl+C SHALL open the exit dialog, and a completed save SHALL validate before returning to editing or exiting.
 
@@ -135,7 +137,7 @@ Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use 
 
 ### Requirement: Select a project layout
 
-Information SHALL show Project Layout after Name. Before the first save, it SHALL preselect Dual Repository and allow a one-time choice of layout for an unbound project. An existing registration SHALL supply its effective layout when the field is unset. The draft choice SHALL update the Repository section, target, and specification browser root. A saved layout SHALL be read-only.
+Information SHALL show Project Layout after Version with one blank row between them. Before the first save, it SHALL preselect Dual Repository and allow a one-time choice of layout for an unbound project. An existing registration SHALL supply its effective layout when the field is unset. The draft choice SHALL update the Repository section, target, and specification browser root. A saved layout SHALL be read-only.
 
 #### Scenario: Open a project without an explicit layout
 
@@ -223,6 +225,17 @@ Directory pickers for Arc42, ADR, and configurable specification paths SHALL sta
 
 - **WHEN** the user opens an existing private specification directory picker
 - **THEN** it continues to use the config directory as its root
+
+### Requirement: Present directory browser locations and actions
+
+Directory browsers SHALL show `Current: <path>` followed by a blank row. `Use this directory` SHALL be followed by a blank row. `+ New Directory` SHALL appear after the directory list with a blank row before it.
+
+Repository targets SHALL be displayed as absolute paths and the target browser SHALL start in the config directory's parent. Specification paths SHALL be relative to the effective specification root and remain inside it. Local Marketplace sources SHALL be displayed and saved relative to the config directory. Project paths SHALL be displayed and saved relative to the target root.
+
+#### Scenario: Browse a local Marketplace beside the config directory
+
+- **WHEN** a local Marketplace is selected from a sibling directory on the same volume
+- **THEN** the browser displays and saves its path relative to the config directory
 
 ## Scenarios
 

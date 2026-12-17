@@ -143,16 +143,8 @@ pub fn item(label: impl Into<String>, active: bool) -> ListItem<'static> {
                 }),
         ),
     ]))
-    .style(if active {
-        Style::default().bg(SELECTED)
-    } else {
-        Style::default()
-    })
 }
 
 pub fn selected_style() -> Style {
-    Style::default()
-        .bg(SELECTED)
-        .fg(TEXT)
-        .add_modifier(Modifier::BOLD)
+    Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
 }

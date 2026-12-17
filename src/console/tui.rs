@@ -573,12 +573,7 @@ impl Tui {
                 frame.render_stateful_widget(
                     List::new(items)
                         .highlight_symbol("▸ ")
-                        .highlight_style(
-                            Style::default()
-                                .fg(LIME)
-                                .bg(FOCUS)
-                                .add_modifier(Modifier::BOLD),
-                        )
+                        .highlight_style(Style::default().fg(LIME).add_modifier(Modifier::BOLD))
                         .style(Style::default().fg(TEXT).bg(PANEL)),
                     content_rows[2],
                     &mut state,
@@ -659,18 +654,22 @@ impl Tui {
                 .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
                 .collect::<Vec<_>>();
             dirs.sort();
-            let mut rows = vec![
-                "Use this directory".to_owned(),
-                "..  Parent directory".to_owned(),
-            ];
+            let parent_allowed = current.parent().is_some();
+            let mut rows = vec!["Use this directory".to_owned()];
+            if parent_allowed {
+                rows.push("..  Parent directory".to_owned());
+            }
             rows.extend(
                 dirs.iter()
                     .map(|p| format!("{}/", p.file_name().unwrap_or_default().to_string_lossy())),
             );
+            rows.push("+ New Directory".to_owned());
             cursor = cursor.min(rows.len() - 1);
             let selected_path = match cursor {
-                1 => current.parent().unwrap_or(&current).to_path_buf(),
-                i if i >= 2 => dirs[i - 2].clone(),
+                1 if parent_allowed => current.parent().unwrap_or(&current).to_path_buf(),
+                i if i > 0 && i < rows.len() - 1 => {
+                    dirs[i - 1 - usize::from(parent_allowed)].clone()
+                }
                 _ => current.clone(),
             };
             let kind = if selected_path.join(".git").exists() {
@@ -689,7 +688,15 @@ impl Tui {
                     "Browsing",
                 );
                 let [left, right] = columns(body);
-                list(frame, left, "DIRECTORIES", &rows, cursor, TEAL);
+                config_browser(
+                    frame,
+                    left,
+                    &current.display().to_string(),
+                    &rows,
+                    cursor,
+                    true,
+                    TEAL,
+                );
                 let path = selected_path.display().to_string();
                 let mut lines = aligned_rows(&[("Path", path.as_str()), ("Type", kind)]);
                 lines.push(format!("{} folders", dirs.len()));
@@ -699,7 +706,8 @@ impl Tui {
                 }
                 details(frame, right, "DIRECTORY DETAILS", &lines);
             })?;
-            match self.key()?.code {
+            let key = self.key()?.code;
+            match key {
                 KeyCode::Up => cursor = cursor.saturating_sub(1),
                 KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
                 KeyCode::Esc => return Ok(None),
@@ -707,7 +715,9 @@ impl Tui {
                     current.pop();
                     cursor = 0;
                 }
-                KeyCode::Char('n') => {
+                KeyCode::Char('n') | KeyCode::Enter | KeyCode::Right
+                    if key == KeyCode::Char('n') || cursor == rows.len() - 1 =>
+                {
                     if let Some(name) = self.prompt("New directory name", "")? {
                         let relative = crate::config::safe_relative(&name, "directory name");
                         if relative
@@ -730,12 +740,12 @@ impl Tui {
                 }
                 KeyCode::Enter | KeyCode::Right => match cursor {
                     0 => return Ok(Some(current)),
-                    1 => {
+                    1 if parent_allowed => {
                         current.pop();
                         cursor = 0;
                     }
                     i => {
-                        current = dirs[i - 2].clone();
+                        current = dirs[i - 1 - usize::from(parent_allowed)].clone();
                         cursor = 0;
                     }
                 },
@@ -1577,10 +1587,7 @@ fn config_list_with_tree(
                 spans.push(Span::styled(item.as_str(), text_style));
             }
             ListItem::new(Line::from(spans)).style(if selected_row {
-                Style::default()
-                    .fg(color)
-                    .bg(FOCUS)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(color).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
             })
@@ -1648,12 +1655,7 @@ pub fn config_table(
         .header(header)
         .column_spacing(2)
         .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(
-            Style::default()
-                .fg(TEXT)
-                .bg(FOCUS)
-                .add_modifier(Modifier::BOLD),
-        )
+        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -1666,6 +1668,7 @@ pub fn config_table(
         row_count.saturating_sub(viewport) + 1,
         state.offset(),
         viewport,
+        focused,
     );
 }
 
@@ -1742,7 +1745,7 @@ pub fn config_activation_table(
         .header(header)
         .column_spacing(2)
         .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
+        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -1810,13 +1813,8 @@ pub fn config_grid_table(
         .enumerate()
         .map(|(index, cells)| {
             let row = Row::new(cells);
-            if index == selected {
-                row.style(
-                    Style::default()
-                        .fg(TEXT)
-                        .bg(FOCUS)
-                        .add_modifier(Modifier::BOLD),
-                )
+            if focused && index == selected {
+                row.style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
             } else {
                 row
             }
@@ -1825,12 +1823,7 @@ pub fn config_grid_table(
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(2)
-        .row_highlight_style(
-            Style::default()
-                .fg(TEXT)
-                .bg(FOCUS)
-                .add_modifier(Modifier::BOLD),
-        )
+        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let visible = content.height.saturating_sub(2) as usize;
     let offset = if selected == usize::MAX {
@@ -1912,7 +1905,7 @@ pub fn config_profile_table(
         .header(header)
         .column_spacing(1)
         .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().bg(FOCUS).add_modifier(Modifier::BOLD))
+        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
         .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -1969,7 +1962,6 @@ pub fn config_skill_details(
                 format!("{}{}", if active { "▸ " } else { "  " }, field),
                 Style::default()
                     .fg(if active { TEXT } else { theme::CONFIG_MUTED })
-                    .bg(if active { FOCUS } else { PANEL })
                     .add_modifier(if active {
                         Modifier::BOLD
                     } else {
@@ -2045,12 +2037,7 @@ pub fn config_readonly_hooks(
     .header(header)
     .column_spacing(2)
     .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(
-        Style::default()
-            .fg(TEXT)
-            .bg(FOCUS)
-            .add_modifier(Modifier::BOLD),
-    )
+    .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
     .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
     let mut state =
         TableState::default().with_selected((selected != usize::MAX).then_some(selected));
@@ -2181,10 +2168,7 @@ pub fn config_settings_table(
             Constraint::Min(0),
         ])
         .areas(content);
-    let selected_style = Style::default()
-        .fg(TEXT)
-        .bg(FOCUS)
-        .add_modifier(Modifier::BOLD);
+    let selected_style = theme::selected_style();
     if let Some((label, value)) = leading {
         let active = focused && selected == 0;
         let line = Line::from(vec![
@@ -2274,20 +2258,28 @@ pub fn config_scrollbar(
     length: usize,
     position: usize,
     viewport: usize,
+    focused: bool,
 ) {
     if panel.width == 0 || content.height < 3 {
         return;
     }
     let area = Rect::new(panel.right() - 1, content.y, 1, content.height);
+    let thumb = if focused {
+        LIME
+    } else {
+        theme::INSPECTOR_ACCENT
+    };
+    let track = if focused { LIME } else { theme::BORDER };
+    let arrows = if focused { LIME } else { DIM };
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
         .begin_symbol(Some("↑"))
         .end_symbol(Some("↓"))
         .track_symbol(Some("│"))
         .thumb_symbol("█")
-        .track_style(Style::default().fg(theme::BORDER).bg(PANEL))
-        .thumb_style(Style::default().fg(theme::INSPECTOR_ACCENT).bg(PANEL))
-        .begin_style(Style::default().fg(DIM).bg(PANEL))
-        .end_style(Style::default().fg(DIM).bg(PANEL));
+        .track_style(Style::default().fg(track).bg(PANEL))
+        .thumb_style(Style::default().fg(thumb).bg(PANEL))
+        .begin_style(Style::default().fg(arrows).bg(PANEL))
+        .end_style(Style::default().fg(arrows).bg(PANEL));
     let mut state = ScrollbarState::new(length.max(1))
         .position(position.min(length.saturating_sub(1)))
         .viewport_content_length(viewport.max(1));
@@ -2358,11 +2350,16 @@ pub fn config_browser(
     let block = theme::config_panel(accent);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let current = format!("Current: {path}");
+    let path_height = Span::raw(&current)
+        .width()
+        .div_ceil(inner.width.max(1) as usize)
+        .clamp(1, usize::from(inner.height.saturating_sub(4).max(1))) as u16;
     let [heading, current_path, content] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),
-            Constraint::Length(1),
+            Constraint::Length(path_height + 1),
             Constraint::Min(1),
         ])
         .split(inner)
@@ -2371,14 +2368,22 @@ pub fn config_browser(
         .expect("browser sections");
     config_heading(frame, heading, "BROWSE DIRECTORIES");
     frame.render_widget(
-        Paragraph::new(path.to_owned()).style(Style::default().fg(TEXT).bg(PANEL)),
+        Paragraph::new(current)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(TEXT).bg(PANEL)),
         current_path,
     );
-    let rows = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let active = focused && index == selected;
+    let mut rows = Vec::new();
+    let mut selected_row = 0;
+    for (index, item) in items.iter().enumerate() {
+        if index == 1 || item.starts_with("+ New Directory") {
+            rows.push(ListItem::new(""));
+        }
+        if index == selected {
+            selected_row = rows.len();
+        }
+        let active = focused && index == selected;
+        rows.push(
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if active { "▸ " } else { "  " },
@@ -2396,16 +2401,13 @@ pub fn config_browser(
                 ),
             ]))
             .style(if active {
-                Style::default()
-                    .fg(TEXT)
-                    .bg(FOCUS)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(focused.then_some(selected));
+            }),
+        );
+    }
+    let mut state = ListState::default().with_selected(focused.then_some(selected_row));
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
@@ -2439,9 +2441,10 @@ pub fn config_information(
         .map(|(index, (key, value))| {
             let active = focused && index == selected;
             let mut lines = vec![Line::from(vec![
+                Span::styled(if active { "▸ " } else { "  " }, Style::default().fg(LIME)),
                 Span::styled(
                     format!("{} ", pad_label(key, label_width)),
-                    Style::default().fg(DIM),
+                    Style::default().fg(if active { TEXT } else { DIM }),
                 ),
                 Span::styled(value.as_str(), Style::default().fg(TEXT)),
             ])];
@@ -2449,9 +2452,9 @@ pub fn config_information(
                 lines.push(Line::default());
             }
             ListItem::new(Text::from(lines)).style(if active {
-                Style::default().bg(FOCUS)
+                theme::selected_style()
             } else {
-                Style::default().bg(PANEL)
+                Style::default()
             })
         })
         .collect::<Vec<_>>();
@@ -2510,7 +2513,7 @@ pub fn list_focus(
                     theme::INSPECTOR_ACCENT
                 },
             ))
-            .highlight_style(Style::default().bg(FOCUS))
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD))
             .highlight_symbol(""),
         area,
         &mut state,
@@ -2568,6 +2571,109 @@ pub fn overlay(frame: &mut Frame<'_>, title: &str, content: &str) {
 mod grid_alignment_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn selected_rows_keep_the_panel_background() {
+        fn check(draw: impl FnOnce(&mut Frame<'_>), label: &str) {
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            terminal.draw(draw).unwrap();
+            let buffer = terminal.backend().buffer();
+            let y = (0..buffer.area.height)
+                .find(|&y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .contains(label)
+                })
+                .expect("selected row");
+            for x in 2..78 {
+                assert_eq!(buffer[(x, y)].bg, PANEL, "{label} at {x},{y}");
+            }
+            assert!((2..78).any(|x| buffer[(x, y)].modifier.contains(Modifier::BOLD)));
+        }
+
+        let items = ["First".into(), "Second".into()];
+        check(
+            |f| config_list(f, f.area(), "List", &items, 1, true, TEAL),
+            "Second",
+        );
+        check(
+            |f| list_focus(f, f.area(), "List", &items, 1, TEAL, true),
+            "Second",
+        );
+        check(
+            |f| config_browser(f, f.area(), ".", &items, 1, true, TEAL),
+            "Second",
+        );
+        check(
+            |f| {
+                config_information(
+                    f,
+                    f.area(),
+                    &[("First", "a".into()), ("Second", "b".into())],
+                    1,
+                    true,
+                    TEAL,
+                )
+            },
+            "Second",
+        );
+        check(
+            |f| {
+                config_settings_table(
+                    f,
+                    f.area(),
+                    "Settings",
+                    ["Key", "Value"],
+                    &[["First".into(), "a".into()], ["Second".into(), "b".into()]],
+                    None,
+                    None,
+                    1,
+                    true,
+                )
+            },
+            "Second",
+        );
+        check(
+            |f| {
+                config_grid_table(
+                    f,
+                    f.area(),
+                    "Grid",
+                    ["A", "B", "C"],
+                    &[
+                        ["First".into(), "a".into(), "b".into()],
+                        ["Second".into(), "c".into(), "d".into()],
+                    ],
+                    1,
+                    true,
+                    TEAL,
+                )
+            },
+            "Second",
+        );
+        check(
+            |f| {
+                config_profile_table(
+                    f,
+                    f.area(),
+                    "Profiles",
+                    &[
+                        (true, false, "market".into(), "First".into()),
+                        (false, false, "market".into(), "Second".into()),
+                    ],
+                    1,
+                    true,
+                    TEAL,
+                )
+            },
+            "Second",
+        );
+        check(
+            |f| config_skill_details(f, f.area(), "Skill", &items, 1, true, None),
+            "Second",
+        );
+    }
 
     #[test]
     fn project_settings_navigation_has_fixed_width() {
@@ -2841,6 +2947,37 @@ mod settings_layout_tests {
     }
 
     #[test]
+    fn browser_separates_current_selection_and_new_directory() {
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_browser(
+                    frame,
+                    frame.area(),
+                    "src/api",
+                    &[
+                        "Use this directory".into(),
+                        "▸ nested/".into(),
+                        "+ New Directory".into(),
+                    ],
+                    2,
+                    true,
+                    TEAL,
+                );
+            })
+            .unwrap();
+        let screen = lines(&terminal);
+        let current = row_with(&screen, "Current: src/api");
+        let use_directory = row_with(&screen, "Use this directory");
+        let nested = row_with(&screen, "nested/");
+        let new_directory = row_with(&screen, "+ New Directory");
+        assert_eq!(use_directory, current + 2);
+        assert_eq!(nested, use_directory + 2);
+        assert_eq!(new_directory, nested + 2);
+        assert!(screen[new_directory].contains('▸'));
+    }
+
+    #[test]
     fn settings_tables_separate_location_and_add_action() {
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
         terminal
@@ -2915,6 +3052,42 @@ mod settings_layout_tests {
         assert_eq!(buffer[(79, 3)].symbol(), "↑");
         assert_eq!(buffer[(79, 12)].symbol(), "↓");
         assert!(lines(&terminal).iter().any(|line| line.contains("p29")));
+    }
+
+    #[test]
+    fn scrollbars_follow_table_focus() {
+        let rows = (0..30)
+            .map(|index| (format!("p{index}"), "market".into(), "name".into()))
+            .collect::<Vec<_>>();
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        for focused in [false, true] {
+            terminal
+                .draw(|frame| {
+                    config_table(
+                        frame,
+                        frame.area(),
+                        "Profiles",
+                        ["ACT", "PROFILE", "TAGS"],
+                        &rows,
+                        0,
+                        focused,
+                        TEAL,
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(79, 3)].fg, if focused { LIME } else { DIM });
+            assert_eq!(buffer[(79, 12)].fg, if focused { LIME } else { DIM });
+            let thumb = (4..12).find(|&y| buffer[(79, y)].symbol() == "█").unwrap();
+            assert_eq!(
+                buffer[(79, thumb)].fg,
+                if focused {
+                    LIME
+                } else {
+                    theme::INSPECTOR_ACCENT
+                }
+            );
+        }
     }
 
     #[test]
