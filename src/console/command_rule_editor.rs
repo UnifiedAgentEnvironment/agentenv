@@ -343,4 +343,56 @@ mod tests {
             EditorAction::Cancel
         ));
     }
+
+    #[test]
+    fn cancelling_choices_preserves_the_original_rule() {
+        let original = CommandRule {
+            command: "git status".into(),
+            decision: Decision::Ask,
+            agents: Some(vec!["codex".into()]),
+            justification: Some("Review first".into()),
+        };
+        let mut editor = CommandRuleEditor::new(Some(0), Some(original.clone()));
+        press(&mut editor, KeyCode::Down);
+        press(&mut editor, KeyCode::Enter);
+        press(&mut editor, KeyCode::Down);
+        press(&mut editor, KeyCode::Esc);
+        press(&mut editor, KeyCode::Down);
+        press(&mut editor, KeyCode::Enter);
+        press(&mut editor, KeyCode::Char(' ')); // Select all in the draft.
+        press(&mut editor, KeyCode::Esc);
+        assert_eq!(editor.finish().unwrap(), original);
+
+        press(&mut editor, KeyCode::Enter);
+        press(&mut editor, KeyCode::Char(' '));
+        press(&mut editor, KeyCode::Enter);
+        let updated = editor.finish().unwrap();
+        assert_eq!(updated.agents, None);
+        assert_eq!(updated.decision, Decision::Ask);
+        assert_eq!(updated.justification, original.justification);
+    }
+
+    #[test]
+    fn text_editing_handles_unicode_cursor_and_optional_justification() {
+        let mut editor = CommandRuleEditor::new(None, None);
+        press(&mut editor, KeyCode::Enter);
+        editor.paste("echo café");
+        press(&mut editor, KeyCode::Left);
+        press(&mut editor, KeyCode::Backspace);
+        press(&mut editor, KeyCode::Char('f'));
+        press(&mut editor, KeyCode::End);
+        press(&mut editor, KeyCode::Enter);
+        for _ in 0..3 {
+            press(&mut editor, KeyCode::Down);
+        }
+        press(&mut editor, KeyCode::Enter);
+        editor.paste("Reason");
+        press(&mut editor, KeyCode::Enter);
+        press(&mut editor, KeyCode::Enter);
+        editor.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        press(&mut editor, KeyCode::Enter);
+        let rule = editor.finish().unwrap();
+        assert_eq!(rule.command, "echo café");
+        assert_eq!(rule.justification, None);
+    }
 }

@@ -374,7 +374,7 @@ fn edit_scalar(
             if let Some(chosen) = tui.browse(target, "Select a project directory")? {
                 match chosen.strip_prefix(target) {
                     Ok(relative) if !relative.as_os_str().is_empty() => {
-                        *node = key(&relative.to_string_lossy());
+                        *node = key(&portable_relative_path(relative));
                     }
                     _ => {
                         let _ = tui.confirm(
@@ -408,7 +408,7 @@ fn edit_scalar(
     if field == "path" && matches!(context, "specification" | "arc42" | "adr") {
         if let Some(chosen) = tui.browse(root, "Select specification directory")? {
             if let Ok(relative) = chosen.strip_prefix(root) {
-                *node = key(&relative.to_string_lossy());
+                *node = key(&portable_relative_path(relative));
             }
         }
         return Ok(());
@@ -1441,6 +1441,14 @@ fn resolved_project_path(target: Option<&Path>, relative: &str) -> Option<PathBu
     resolved_target_location(Some(&target.join(relative)))
 }
 
+/// Render relative paths consistently in the TUI and manifest on every platform.
+fn portable_relative_path(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn relative_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     let root = config::canonical(root).ok()?;
     let path = config::canonical(path).ok()?;
@@ -1480,11 +1488,11 @@ fn browser_location(browser: &BrowserState, config_root: &Path) -> String {
             .as_deref()
             .and_then(|root| bounded_directory(root, &browser.current))
             .filter(|relative| !relative.as_os_str().is_empty())
-            .map_or_else(|| ".".into(), |relative| relative.display().to_string()),
+            .map_or_else(|| ".".into(), |relative| portable_relative_path(&relative)),
         BrowserTarget::MarketplaceSource(_) => relative_directory(config_root, &browser.current)
             .map_or_else(
                 || "(different volume)".into(),
-                |path| path.display().to_string(),
+                |path| portable_relative_path(&path),
             ),
         BrowserTarget::RepositorySource | BrowserTarget::TargetDirectory => {
             config::canonical(&browser.current)
@@ -1593,17 +1601,21 @@ fn save_command_rule(
         let project = get_mut(yaml, "project")
             .and_then(Value::as_mapping_mut)
             .ok_or("Project settings are unavailable")?;
-        let rules = project
-            .entry(key("commandRules"))
-            .or_insert_with(|| Value::Sequence(Vec::new()))
-            .as_sequence_mut()
-            .ok_or("Command rules must be a list")?;
         let index = if let Some(index) = active.index {
+            let rules = project
+                .get_mut(key("commandRules"))
+                .and_then(Value::as_sequence_mut)
+                .ok_or("Command rule no longer exists")?;
             *rules
                 .get_mut(index)
                 .ok_or("Command rule no longer exists")? = value;
             index
         } else {
+            let rules = project
+                .entry(key("commandRules"))
+                .or_insert_with(|| Value::Sequence(Vec::new()))
+                .as_sequence_mut()
+                .ok_or("Command rules must be a list")?;
             rules.push(value);
             rules.len() - 1
         };
@@ -4878,7 +4890,7 @@ pub fn run(
                                 set_specification_path(
                                     &mut yaml,
                                     field,
-                                    relative.to_string_lossy().to_string(),
+                                    portable_relative_path(&relative),
                                 );
                             }
                             BrowserTarget::RepositorySource => {
@@ -4900,7 +4912,10 @@ pub fn run(
                                     .and_then(|entries| entries.get_mut(*index))
                                 {
                                     if let Some(map) = entry.as_mapping_mut() {
-                                        map.insert(key("source"), key(&relative.to_string_lossy()));
+                                        map.insert(
+                                            key("source"),
+                                            key(&portable_relative_path(&relative)),
+                                        );
                                     }
                                 }
                                 infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
@@ -4922,15 +4937,18 @@ pub fn run(
                                     notice = "The target root is represented by Global".into();
                                     continue;
                                 }
-                                let relative = relative.to_string_lossy().to_string();
+                                let relative = portable_relative_path(&relative);
                                 let duplicate = get(&yaml, "project")
                                     .and_then(|project| get(project, "paths"))
                                     .and_then(Value::as_sequence)
                                     .is_some_and(|paths| {
                                         paths.iter().enumerate().any(|(other, path)| {
                                             other != *index
-                                                && get(path, "path").and_then(Value::as_str)
-                                                    == Some(relative.as_str())
+                                                && get(path, "path")
+                                                    .and_then(Value::as_str)
+                                                    .is_some_and(|existing| {
+                                                        Path::new(existing) == Path::new(&relative)
+                                                    })
                                         })
                                     });
                                 if duplicate {
@@ -6822,6 +6840,58 @@ mod project_settings_form_tests {
     use super::*;
 
     #[test]
+    fn portable_relative_paths_preserve_components_and_parent_segments() {
+        let path = Path::new("..").join("Ordner ä").join("api");
+        assert_eq!(portable_relative_path(&path), "../Ordner ä/api");
+        assert_eq!(portable_relative_path(Path::new(".")), ".");
+        assert_eq!(portable_relative_path(Path::new("")), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relative_paths_use_forward_slashes() {
+        assert_eq!(
+            portable_relative_path(Path::new(r"src\api\v1")),
+            "src/api/v1"
+        );
+        assert_eq!(portable_relative_path(Path::new(r"..\market")), "../market");
+    }
+
+    #[test]
+    fn relative_and_bounded_directories_handle_roots_siblings_and_missing_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let nested = root.join("src").join("api");
+        let sibling = temp.path().join("repo-other");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        assert_eq!(
+            portable_relative_path(&relative_directory(&root, &root).unwrap()),
+            "."
+        );
+        assert_eq!(
+            portable_relative_path(&relative_directory(&root, &nested).unwrap()),
+            "src/api"
+        );
+        assert_eq!(
+            portable_relative_path(&relative_directory(&root, &sibling).unwrap()),
+            "../repo-other"
+        );
+        assert!(bounded_directory(&root, &root)
+            .unwrap()
+            .as_os_str()
+            .is_empty());
+        assert_eq!(
+            portable_relative_path(&bounded_directory(&root, &nested).unwrap()),
+            "src/api"
+        );
+        assert!(bounded_directory(&root, &sibling).is_none());
+        assert!(bounded_directory(&root, &root.join("missing")).is_none());
+        assert!(relative_directory(&root, &root.join("missing")).is_none());
+    }
+
+    #[test]
     fn forms_show_values_next_to_settings() {
         let yaml: Value = serde_yaml::from_str(
             "id: demo\nproject:\n  repository: {type: github, source: org/repo}\n  environmentVariables: [{key: MODE, value: dev}]\n  documentation:\n    arc42: {enabled: true, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n  specification: {enabled: true, type: openspec}\n",
@@ -6915,10 +6985,7 @@ mod project_settings_form_tests {
             directory_name: Vec::new(),
             directory_cursor: 0,
         };
-        assert_eq!(
-            browser_location(&browser, target.path()),
-            Path::new("src").join("api").display().to_string()
-        );
+        assert_eq!(browser_location(&browser, target.path()), "src/api");
         assert_eq!(
             resolved_target_location(Some(target.path())),
             Some(config::canonical(target.path()).unwrap())
@@ -6991,17 +7058,11 @@ mod project_settings_form_tests {
         );
         browser.target = BrowserTarget::MarketplaceSource(0);
         browser.current = market;
-        assert_eq!(
-            browser_location(&browser, &config_root),
-            Path::new("..").join("market").display().to_string()
-        );
+        assert_eq!(browser_location(&browser, &config_root), "../market");
         browser.target = BrowserTarget::Specification("arc42".into());
         browser.root_limit = Some(target.clone());
         browser.current = nested;
-        assert_eq!(
-            browser_location(&browser, &config_root),
-            Path::new("src").join("api").display().to_string()
-        );
+        assert_eq!(browser_location(&browser, &config_root), "src/api");
         browser.current = target;
         let (rows, _, parent_allowed) = directory_rows(&browser);
         assert!(!parent_allowed);
@@ -7233,6 +7294,37 @@ mod layout_design_tests {
         assert!(get(&yaml, "project")
             .and_then(|project| get(project, "commandRules"))
             .is_none());
+    }
+
+    #[test]
+    fn stale_rule_edits_do_not_modify_the_manifest() {
+        let mut yaml: Value = serde_yaml::from_str("project: {}").unwrap();
+        let rule = CommandRule {
+            command: "git status".into(),
+            decision: Decision::Ask,
+            agents: None,
+            justification: None,
+        };
+        let mut cursor = 7;
+        let mut editor = Some(CommandRuleEditor::new(Some(0), Some(rule.clone())));
+        let before = yaml.clone();
+        assert!(!save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        assert_eq!(yaml, before);
+        assert_eq!(cursor, 7);
+        assert!(editor.is_some());
+
+        editor = Some(CommandRuleEditor::new(None, Some(rule.clone())));
+        assert!(save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        editor = Some(CommandRuleEditor::new(None, Some(rule.clone())));
+        assert!(save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        assert_eq!(cursor, 1);
+        let before = yaml.clone();
+        editor = Some(CommandRuleEditor::new(Some(2), Some(rule.clone())));
+        assert!(!save_command_rule(&mut editor, &mut yaml, &mut cursor));
+        remove_command_rule(&mut yaml, 9);
+        assert_eq!(yaml, before);
+        remove_command_rule(&mut yaml, 0);
+        assert_eq!(project_command_rules(&yaml), vec![rule]);
     }
 
     #[test]
