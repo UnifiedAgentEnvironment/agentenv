@@ -153,7 +153,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
                     config, market,
                 )?))?
             };
-            let index = fs::read_to_string(root.join(".agentenv/config.yaml"))
+            let index = fs::read_to_string(root.join(crate::profiles::MARKETPLACE_CATALOG))
                 .ok()
                 .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok());
             if index

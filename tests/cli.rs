@@ -286,7 +286,7 @@ fn local_marketplace_catalog_exposes_indexed_configuration_choices() {
     )
     .unwrap();
     fs::write(
-        market.join(".agentenv/config.yaml"),
+        market.join(".agentenv/marketplace.yaml"),
         "apiVersion: uae@v2\nid: team-market\nname: Team Market\nprofiles:\n  - id: rust\n    path: profiles/rust/profile.yaml\n",
     )
     .unwrap();
@@ -1535,7 +1535,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     fs::create_dir_all(market.join("agents/codex")).unwrap();
     fs::create_dir_all(market.join("agents/claude-code")).unwrap();
     fs::write(
-        market.join("config.yaml"),
+        market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
     )
     .unwrap();
@@ -1623,7 +1623,7 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
     fs::write(&codex_base, "# Codex project base").unwrap();
     fs::write(&claude_base, "# Claude project base\n").unwrap();
     fs::write(
-        market.join("config.yaml"),
+        market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: test-market\nprofiles:\n  - id: baseline\n    path: profiles/baseline/profile.yaml\n",
     )
     .unwrap();
@@ -1695,7 +1695,7 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
     }
     fs::write(
-        market.join("config.yaml"),
+        market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
     )
     .unwrap();
@@ -1804,7 +1804,7 @@ fn invalid_marketplace_defaults_leave_local_config_intact() {
     let market = f.private.join("market/.agentenv");
     fs::create_dir_all(market.join("agents/codex")).unwrap();
     fs::write(
-        market.join("config.yaml"),
+        market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
     )
     .unwrap();
@@ -2016,6 +2016,35 @@ fn create_skill(path: &Path, name: &str, body: &str) {
 
 fn manifest_text(f: &Fixture) -> String {
     fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_skills_resolve_using_the_marketplace_catalog() {
+    let f = Fixture::new(false);
+    let market = f.private.join("market");
+    fs::create_dir_all(market.join(".agentenv")).unwrap();
+    fs::write(
+        market.join(".agentenv/marketplace.yaml"),
+        "apiVersion: uae@v2\nid: team-market\nprofiles: []\n",
+    )
+    .unwrap();
+    create_skill(&market.join("skills/review"), "review", "Review changes.");
+    let manifest = manifest_text(&f)
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+        )
+        .replace(
+            "  paths:",
+            "  skills:\n    - {type: marketplace, source: team-market, name: review}\n  paths:",
+        );
+    f.write_manifest(&manifest);
+    f.apply();
+    let copied = f.repo.join(".agents/skills/review/SKILL.md");
+    assert!(fs::read_to_string(copied)
+        .unwrap()
+        .contains("Review changes."));
 }
 
 #[cfg(unix)]
@@ -2292,7 +2321,7 @@ fn profile_fixture() -> Fixture {
     )
     .unwrap();
     fs::write(
-        f.private.join("market/.agentenv/config.yaml"),
+        f.private.join("market/.agentenv/marketplace.yaml"),
         "apiVersion: uae@v2\nid: test-market\nprofiles:\n  - id: java\n    path: profiles/java/profile.yaml\n",
     )
     .unwrap();
@@ -3172,7 +3201,7 @@ fn profile_command_rules_require_root_approval_and_never_touch_disabled_agents()
     let market = f.private.join("market/.agentenv");
     fs::create_dir_all(&market).unwrap();
     fs::write(
-        market.join("config.yaml"),
+        market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: market\nprofiles: [forced, optional, scoped]\n",
     )
     .unwrap();

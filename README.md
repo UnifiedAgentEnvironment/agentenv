@@ -221,11 +221,11 @@ Native agents determine command matching. Codex rules are experimental and gover
 
 ## Conformance profiles and policy hooks
 
-Set `agentenv: true` on a Marketplace entry to load its `.agentenv/config.yaml`. Its named technology profiles act as conformance profiles: a central or project team can bundle conventions and hook-based checks. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentEnv expects this layout at the Marketplace repository root:
+Set `agentenv: true` on a Marketplace entry to load its `.agentenv/marketplace.yaml`. Its named technology profiles act as conformance profiles: a central or project team can bundle conventions and hook-based checks. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentEnv expects this layout at the Marketplace repository root:
 
 ```text
 .agentenv/
-  config.yaml
+  marketplace.yaml
   profiles/
     java/
       profile.yaml
@@ -238,7 +238,7 @@ Set `agentenv: true` on a Marketplace entry to load its `.agentenv/config.yaml`.
 For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default; at least one of `agentenv` or `plugins` must be enabled. An organization-wide configuration is a normal Marketplace with `agentenv: true`; its forced profiles apply to the whole project.
 
 ```yaml
-# .agentenv/config.yaml
+# .agentenv/marketplace.yaml
 apiVersion: uae@v2
 id: team-marketplace
 profiles:

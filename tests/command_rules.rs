@@ -14,7 +14,7 @@ fn fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let market = temp.path().join("market/.agentenv");
     write(
-        &market.join("config.yaml"),
+        &market.join("marketplace.yaml"),
         "apiVersion: uae@v2\nid: market\nprofiles: [forced, optional, scoped]\n",
     );
     for (id, body) in [
@@ -26,6 +26,21 @@ fn fixture() -> tempfile::TempDir {
     }
     write(&temp.path().join("project/.agentenv/selections.yaml"), "apiVersion: uae@v2\nselections:\n  - marketplace: ../market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n  - {marketplace: ../market, profile: scoped, scope: frontend, hooks: []}\n");
     temp
+}
+
+#[test]
+fn marketplace_catalog_requires_the_new_filename() {
+    let temp = fixture();
+    let config = config::validate_text(&temp.path().join("project"), MANIFEST).unwrap();
+    assert!(profiles::catalog(&config).is_ok());
+    let directory = temp.path().join("market/.agentenv");
+    fs::rename(
+        directory.join("marketplace.yaml"),
+        directory.join("config.yaml"),
+    )
+    .unwrap();
+    let error = profiles::catalog(&config).unwrap_err();
+    assert!(error.message.contains("marketplace.yaml"), "{error}");
 }
 
 #[test]

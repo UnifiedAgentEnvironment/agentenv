@@ -10,6 +10,8 @@ AgentEnv 2.0 introduces the `uae@v2` project contract, flexible repository layou
 
 AgentEnv JSON output now reports `schemaVersion: 2.0.0`. Existing local workspace state with schema `1.0.0` is upgraded on the next apply.
 
+Rename Marketplace catalogs from `.agentenv/config.yaml` to `.agentenv/marketplace.yaml`. AgentEnv loads the new filename for profile discovery, configuration previews, and Marketplace skills.
+
 - Place the project manifest at `.agentenv/project.yaml` and use `apiVersion: uae@v2`. Review the V2 manifest structure, including project-wide plugins and environment variables.
 - Update the saved selections and the Marketplace catalogs and profiles used by the project to the V2 contract. Move private instruction templates from `instructions/` to `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md` as appropriate.
 - Agent homes now live under the project configuration directory in `.agents/codex/` and `.agents/claude/`. Existing V1 home data remains at its previous location.

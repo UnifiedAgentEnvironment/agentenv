@@ -11,6 +11,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub(crate) const MARKETPLACE_CATALOG: &str = ".agentenv/marketplace.yaml";
+
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -279,15 +281,15 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
             canonical(Path::new(&marketplace_source(config, entry)?))?
         };
         let base = root.join(".agentenv");
-        let config_file = base.join("config.yaml");
-        regular_file(&config_file, &root)?;
-        let index: CatalogFile = yaml(&config_file)?;
+        let catalog_file = root.join(MARKETPLACE_CATALOG);
+        regular_file(&catalog_file, &root)?;
+        let index: CatalogFile = yaml(&catalog_file)?;
         if index.api_version != API_VERSION {
             return Err(err(
                 11,
                 format!(
                     "{} requires apiVersion: {API_VERSION}",
-                    config_file.display()
+                    catalog_file.display()
                 ),
             ));
         }
@@ -296,7 +298,7 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 11,
                 format!(
                     "{} must declare a valid Marketplace id",
-                    config_file.display()
+                    catalog_file.display()
                 ),
             ));
         }

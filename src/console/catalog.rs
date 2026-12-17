@@ -236,7 +236,7 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
             }
         }
     }
-    let index = root.join(".agentenv/config.yaml");
+    let index = root.join(crate::profiles::MARKETPLACE_CATALOG);
     if let Ok(bytes) = fs::read(index) {
         if let Ok(data) = serde_yaml::from_slice::<Yaml>(&bytes) {
             info.id = data.get("id").and_then(Yaml::as_str).map(str::to_owned);
@@ -560,7 +560,7 @@ mod tests {
         let root = temp.path().join("marketplace");
         fs::create_dir_all(root.join(".agentenv/profiles/demo")).unwrap();
         fs::write(
-            root.join(".agentenv/config.yaml"),
+            root.join(".agentenv/marketplace.yaml"),
             "id: demo-market\nprofiles: [demo]\n",
         )
         .unwrap();
@@ -615,7 +615,7 @@ mod tests {
         let root = temp.path().join("marketplace");
         fs::create_dir_all(root.join(".agentenv/profiles/demo")).unwrap();
         fs::write(
-            root.join(".agentenv/config.yaml"),
+            root.join(".agentenv/marketplace.yaml"),
             "id: demo-market\nprofiles: [demo]\n",
         )
         .unwrap();
@@ -641,7 +641,7 @@ mod tests {
         fs::create_dir(&real_tmp).unwrap();
         symlink(&real_tmp, &alias_tmp).unwrap();
         fs::write(
-            repo.join(".agentenv/config.yaml"),
+            repo.join(".agentenv/marketplace.yaml"),
             "id: demo-market\nprofiles: [demo]\n",
         )
         .unwrap();
