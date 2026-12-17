@@ -4,6 +4,8 @@ use agentenv::AppError;
 use serde_json::{json, Value};
 use std::io::{self, IsTerminal};
 
+const OUTPUT_SCHEMA_VERSION: &str = "2.0.0";
+
 fn report_width(stderr: bool) -> usize {
     let terminal = if stderr {
         io::stderr().is_terminal()
@@ -114,7 +116,8 @@ fn string(value: &Value) -> Option<String> {
 
 pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
     if args.json {
-        let mut result = json!({"schemaVersion": "1.0.0", "command": command, "exitCode": code});
+        let mut result =
+            json!({"schemaVersion": OUTPUT_SCHEMA_VERSION, "command": command, "exitCode": code});
         result
             .as_object_mut()
             .expect("object")
@@ -288,7 +291,7 @@ fn doctor(data: &Value) {
 pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
     if json_mode {
         let mut result = json!({
-            "schemaVersion": "1.0.0", "command": command, "exitCode": error.code,
+            "schemaVersion": OUTPUT_SCHEMA_VERSION, "command": command, "exitCode": error.code,
             "status": "error", "message": error.message, "title": format::error_title(error, command),
         });
         if let Some(context) = &error.context {

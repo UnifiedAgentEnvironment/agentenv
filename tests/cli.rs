@@ -118,7 +118,7 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["schemaVersion"], "1.0.0");
+        assert_eq!(value["schemaVersion"], "2.0.0");
         value
     }
     fn apply(&self) -> Value {
@@ -127,6 +127,53 @@ impl Fixture {
             &["--json", "apply", "--target", self.repo.to_str().unwrap()],
         )
     }
+}
+
+#[test]
+fn version_reports_the_complete_release_version() {
+    let output = Command::new(env!("CARGO_BIN_EXE_agentenv"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let version = String::from_utf8(output.stdout).unwrap();
+    assert!(version.starts_with(&format!("{} - hash: ", env!("CARGO_PKG_VERSION"))));
+}
+
+#[test]
+fn workspace_state_upgrades_legacy_schema_and_rejects_unknown_versions() {
+    let f = Fixture::new(false);
+    f.apply();
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    let path = f
+        .home
+        .join(".agentenv/workspaces")
+        .join(id)
+        .join("workspace.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["schemaVersion"], "2.0.0");
+    state["schemaVersion"] = "1.0.0".into();
+    state.as_object_mut().unwrap().remove("projectLayout");
+    state
+        .as_object_mut()
+        .unwrap()
+        .remove("specificationLocation");
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    f.json(&f.private, &["--json", "apply"]);
+    let upgraded: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(upgraded["schemaVersion"], "2.0.0");
+    assert_eq!(upgraded["projectLayout"], "dual");
+
+    state["schemaVersion"] = "99.0.0".into();
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let output = f.run(&f.private, &["--json", "apply"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["schemaVersion"], "2.0.0");
+    assert_eq!(error["status"], "error");
+    let unchanged: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(unchanged["schemaVersion"], "99.0.0");
 }
 
 #[cfg(unix)]

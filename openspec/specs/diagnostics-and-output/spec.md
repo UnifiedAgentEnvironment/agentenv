@@ -150,7 +150,7 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 ### Requirement: Support machine-readable inspection
 
-`--json` SHALL emit AgentEnv JSON output with schema version `1.0.0` for AgentEnv commands. Native `start` output SHALL remain the native agent's output and native exit status.
+`--json` SHALL emit AgentEnv JSON output with schema version `2.0.0` for AgentEnv commands, including errors. Native `start` output SHALL remain the native agent's output and native exit status.
 
 #### Scenario: Inspect a workspace in automation
 

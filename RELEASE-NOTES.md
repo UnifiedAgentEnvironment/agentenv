@@ -8,6 +8,8 @@ AgentEnv 2.0 introduces the `uae@v2` project contract, flexible repository layou
 
 **AgentEnv 2.0 is incompatible with V1 configurations.** It rejects `uae@v1` manifests, selections, and Marketplace profiles. Existing V1 projects must be migrated before using 2.0. Updating the executable alone does not migrate a project.
 
+AgentEnv JSON output now reports `schemaVersion: 2.0.0`. Existing local workspace state with schema `1.0.0` is upgraded on the next apply.
+
 - Place the project manifest at `.agentenv/project.yaml` and use `apiVersion: uae@v2`. Review the V2 manifest structure, including project-wide plugins and environment variables.
 - Update the saved selections and the Marketplace catalogs and profiles used by the project to the V2 contract. Move private instruction templates from `instructions/` to `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md` as appropriate.
 - Agent homes now live under the project configuration directory in `.agents/codex/` and `.agents/claude/`. Existing V1 home data remains at its previous location.
@@ -29,10 +31,13 @@ Back up the configuration and selections first. Review the [V2 configuration gui
 
 ### Portable command rules
 
-- Declare `commandRules` at the project root or in Marketplace profiles with `allow`, `ask`, or `deny` decisions, optional agent filters, and optional justifications.
-- Forced and root-selected profiles contribute rules. Optional-profile allows require an explicit per-rule approval in the configuration editor. Path-only rules are skipped and reported. Conflicts for the same prefix resolve to the most restrictive decision.
-- Apply merges Claude Code permissions with native settings and writes Codex rules to `rules/agentenv-managed.rules`. It removes stale owned entries and preserves user rules and `default.rules`.
-- Dry-run previews changes and skipped rules. Doctor reports output drift. Native agents determine matching. Codex rules are experimental and govern requests outside its sandbox.
+- Declare `project.commandRules` in the project manifest or `commandRules` in a Marketplace profile. Rules support `allow`, `ask`, and `deny`, optional agent filters, and an optional justification. Omitting the filter applies a rule to all configured agents.
+- Rules use literal command prefixes with an optional trailing `*`. Validation rejects unsupported shell syntax and `project.paths[].commandRules`.
+- Edit project rules in **Path Configuration → / (global) → Command Rules**. Add, edit, or remove rules and configure their decisions and agents. Profile rules appear under **Profiles → Hooks / Command Rules**.
+- Forced and root-selected profiles contribute rules. Optional-profile `allow` rules require explicit per-rule approval in the configuration editor. Changed rules require new approval. Optional `ask` and `deny` rules apply without approval. Path-only rules are skipped and reported.
+- For each agent and normalized prefix, the most restrictive decision wins. Apply merges Claude Code rules into native permissions using Bash on macOS and Linux or PowerShell on Windows. Codex receives `allow`, `prompt`, and `forbidden` prefix rules in `rules/agentenv-managed.rules`.
+- Reconciliation removes stale AgentEnv-owned permissions and preserves unrelated native entries and Codex `default.rules`. Dry-run previews changes and skipped rules. Doctor reports output drift.
+- Native agents determine matching. Command rules are conventions, and Codex rules are experimental and govern requests outside its sandbox. See the [command rules guide](README.md#command-rules) for examples.
 - The native Codex read-only and workspace sandbox profiles passed on macOS. Other hosts and Claude Code PowerShell matching on Windows still need native verification.
 
 ### Configuration and workspace experience
@@ -41,6 +46,8 @@ Back up the configuration and selections first. Review the [V2 configuration gui
 - Browse paths relative to the resolved target, with the absolute resolved location shown for information. Improve profile and skill details, scrolling, and scrollbars.
 - Align tables to their contents, use the remaining width for the last column, and present environment variables and specification locations in clearer tables.
 - Edit agent instructions and native settings in the configuration interface. Validate settings drafts before saving and merge project settings after Marketplace defaults.
+- Use a 40-character navigation column across configuration tabs. Open profile and plugin hooks from their lists to view hook details. Global and path skills share a table with scope markers.
+- Show neutral gray scrollbars in all focus states and use portable forward slashes for relative paths displayed and saved by the directory browser.
 - Run Linux and Windows validation for development pushes. The full platform build matrix remains available for releases.
 
 ## 1.4 – AgentEnv release

@@ -10,6 +10,18 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+const WORKSPACE_SCHEMA_VERSION: &str = "2.0.0";
+
+fn upgrade_schema(workspace: &mut Workspace) -> bool {
+    match workspace.schema_version.as_str() {
+        "1.0.0" | WORKSPACE_SCHEMA_VERSION => {
+            workspace.schema_version = WORKSPACE_SCHEMA_VERSION.into();
+            true
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
@@ -296,7 +308,7 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         return Ok(existing);
     }
     let workspace = Workspace {
-        schema_version: "1.0.0".into(),
+        schema_version: WORKSPACE_SCHEMA_VERSION.into(),
         id: id(&config.root)?,
         config_root: config.root.clone(),
         project_id: config.manifest.id.clone(),
@@ -338,11 +350,11 @@ pub fn get(root: &Path) -> Result<Option<Workspace>> {
     if !path.exists() {
         return Ok(None);
     }
-    let workspace: Workspace = serde_json::from_slice(
+    let mut workspace: Workspace = serde_json::from_slice(
         &fs::read(path).map_err(|e| err(10, format!("Cannot read workspace: {e}")))?,
     )
     .map_err(|e| err(10, format!("Invalid workspace state: {e}")))?;
-    if workspace.schema_version != "1.0.0" || workspace.config_root != root {
+    if !upgrade_schema(&mut workspace) || workspace.config_root != root {
         return Err(err(10, "Workspace state identity does not match"));
     }
     Ok(Some(workspace))
@@ -360,10 +372,8 @@ pub fn list() -> Result<Vec<Workspace>> {
             .path()
             .join("workspace.json");
         if let Ok(bytes) = fs::read(path) {
-            if let Ok(workspace) = serde_json::from_slice::<Workspace>(&bytes) {
-                if workspace.schema_version == "1.0.0"
-                    && workspace.id == id(&workspace.config_root)?
-                {
+            if let Ok(mut workspace) = serde_json::from_slice::<Workspace>(&bytes) {
+                if upgrade_schema(&mut workspace) && workspace.id == id(&workspace.config_root)? {
                     values.push(workspace);
                 }
             }

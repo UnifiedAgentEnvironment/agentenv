@@ -99,7 +99,7 @@ Apply SHALL generate instruction files in the target scopes for enabled agents, 
 
 ### Requirement: Record only machine-local checkout paths
 
-Apply SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentenv/workspaces/`. The workspace state SHALL identify schema version `1.0.0`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTENV_USER_HOME` MAY override the user home for isolated runs.
+Apply SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentenv/workspaces/`. The workspace state SHALL identify schema version `2.0.0`. Existing `1.0.0` workspace state SHALL be read with defaults for added fields and saved as `2.0.0` on the next apply. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTENV_USER_HOME` MAY override the user home for isolated runs.
 
 #### Scenario: Two developers use one private manifest
 

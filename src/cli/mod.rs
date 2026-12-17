@@ -92,9 +92,8 @@ fn parse() -> Result<Args> {
             }
             "--version" => {
                 println!(
-                    "{}.{} - hash: {}",
-                    env!("CARGO_PKG_VERSION_MAJOR"),
-                    env!("CARGO_PKG_VERSION_MINOR"),
+                    "{} - hash: {}",
+                    env!("CARGO_PKG_VERSION"),
                     env!("AGENTENV_BUILD_HASH")
                 );
                 std::process::exit(0);
