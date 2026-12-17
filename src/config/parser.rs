@@ -941,6 +941,17 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
     )?;
     validate_skills(&manifest.project.skills, "project", &diagnostic)?;
     validate_profiles(&manifest.project.profiles, "project.profiles", &diagnostic)?;
+    for (index, rule) in manifest.project.command_rules.iter().enumerate() {
+        rule.validate().map_err(|message| {
+            diagnostic.issue(
+                &format!("project.commandRules[{index}]"),
+                &rule.command,
+                "a literal command prefix and supported decision and agents",
+                message,
+                "Correct the command rule or remove it.",
+            )
+        })?;
+    }
     let mut project_paths = BTreeSet::new();
     for (index, project_path) in manifest.project.paths.iter().enumerate() {
         let prefix = format!("project.paths[{index}]");

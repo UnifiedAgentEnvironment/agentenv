@@ -1,3 +1,4 @@
+pub mod command_rules;
 pub mod config;
 pub mod console;
 pub mod profiles;

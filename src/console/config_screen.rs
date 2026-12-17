@@ -2,6 +2,7 @@ use super::agent_settings::{AgentFileEdit, AgentSettings};
 use super::catalog::{self, MarketplaceInfo, PluginDetails};
 use super::table_layout::aligned_rows;
 use super::tui::{self, Tui};
+use crate::command_rules::{CommandRule, Decision};
 use crate::config;
 use crate::project;
 use crate::{err, Result};
@@ -116,8 +117,10 @@ impl ConfigResult {
 #[derive(Clone)]
 pub struct ProfileHookUpdate {
     pub profile: String,
+    pub marketplace: String,
     pub scope: String,
     pub hooks: Vec<String>,
+    pub command_rules: Vec<CommandRule>,
 }
 const SECTIONS: [&str; 10] = [
     "Information",
@@ -679,6 +682,7 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
         info.profiles.clear();
         info.profile_descriptions.clear();
         info.profile_hooks.clear();
+        info.profile_rules.clear();
     }
     if !plugins {
         info.plugins.clear();
@@ -1214,6 +1218,13 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
     infos
         .iter()
         .flat_map(|info| {
+            let source = info.signature.split('|').nth(1).unwrap_or("").to_owned();
+            let selector = source
+                .rsplit('/')
+                .next()
+                .unwrap_or(&source)
+                .trim_end_matches(".git")
+                .to_owned();
             let market = info.name.clone().unwrap_or_else(|| {
                 info.signature
                     .split('|')
@@ -1227,7 +1238,7 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
             info.profiles
                 .iter()
                 .map(move |(id, name, category, forced)| ProfileOption {
-                    id: format!("{id}@{market}"),
+                    id: format!("{id}@{selector}"),
                     name: name.clone(),
                     category: category.clone(),
                     description: info
@@ -1236,9 +1247,10 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                         .cloned()
                         .unwrap_or_default(),
                     market: market.clone(),
-                    source: info.signature.split('|').nth(1).unwrap_or("").to_owned(),
+                    source: source.clone(),
                     forced: *forced,
                     hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
+                    rules: info.profile_rules.get(id).cloned().unwrap_or_default(),
                 })
         })
         .collect()
@@ -1283,20 +1295,70 @@ fn load_profile_hook_states(
     states
 }
 
+fn load_profile_rule_states(
+    root: &Path,
+    profiles: &[ProfileOption],
+) -> BTreeMap<(String, String), Vec<CommandRule>> {
+    let path = root.join(".agentenv/selections.yaml");
+    let Ok(data) = fs::read_to_string(path)
+        .and_then(|text| serde_yaml::from_str::<Value>(&text).map_err(std::io::Error::other))
+    else {
+        return BTreeMap::new();
+    };
+    let mut states = BTreeMap::new();
+    if let Some(selections) = get(&data, "selections").and_then(Value::as_sequence) {
+        for selection in selections {
+            let source = get(selection, "marketplace").and_then(Value::as_str);
+            let id = get(selection, "profile").and_then(Value::as_str);
+            if get(selection, "scope").and_then(Value::as_str) != Some(".") {
+                continue;
+            }
+            let Some(profile) = profiles.iter().find(|profile| {
+                Some(profile.source.as_str()) == source && profile.id.split('@').next() == id
+            }) else {
+                continue;
+            };
+            if let Some(rules) = get(selection, "commandRules") {
+                if let Ok(rules) = serde_yaml::from_value::<Vec<CommandRule>>(rules.clone()) {
+                    states.insert((profile.source.clone(), profile.id.clone()), rules);
+                }
+            }
+        }
+    }
+    states
+}
+
 fn profile_hook_updates(
     changed: &BTreeSet<(String, String)>,
     states: &BTreeMap<(String, String), BTreeSet<String>>,
+    rules: &BTreeMap<(String, String), Vec<CommandRule>>,
+    profiles: &[ProfileOption],
 ) -> Vec<ProfileHookUpdate> {
     changed
         .iter()
         .map(|(profile, scope)| ProfileHookUpdate {
             profile: profile.clone(),
+            marketplace: profiles
+                .iter()
+                .find(|entry| &entry.id == profile)
+                .map(|entry| entry.source.clone())
+                .unwrap_or_default(),
             scope: scope.clone(),
             hooks: states
                 .get(&(profile.clone(), scope.clone()))
                 .into_iter()
                 .flat_map(|hooks| hooks.iter().cloned())
                 .collect(),
+            command_rules: if scope == "." {
+                profiles
+                    .iter()
+                    .find(|entry| &entry.id == profile)
+                    .and_then(|entry| rules.get(&(entry.source.clone(), profile.clone())))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         })
         .collect()
 }
@@ -1615,6 +1677,7 @@ fn scoped_hook_rows(
     profile: Option<&ProfileOption>,
     scope: Option<usize>,
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
+    rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
 ) -> (Vec<tui::ActivationTableRow>, bool, String) {
     let Some(profile) = profile else {
         return (Vec::new(), true, ".".into());
@@ -1632,7 +1695,7 @@ fn scoped_hook_rows(
         .get(&(profile.id.clone(), hook_scope.clone()))
         .cloned()
         .unwrap_or_default();
-    let rows = profile
+    let mut rows: Vec<_> = profile
         .hooks
         .iter()
         .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
@@ -1645,6 +1708,40 @@ fn scoped_hook_rows(
             )
         })
         .collect();
+    let approvals = rule_states.get(&(profile.source.clone(), profile.id.clone()));
+    for rule in &profile.rules {
+        let enabled = global
+            && (profile.forced
+                || rule.decision != Decision::Allow
+                || approvals.is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|entry| entry.normalized() == rule.normalized())
+                }));
+        let locked =
+            scope.is_some() || !global || profile.forced || rule.decision != Decision::Allow;
+        let kind = format!(
+            "{:?}{}",
+            rule.decision,
+            if global { "" } else { " · path skipped" }
+        );
+        let agents = rule
+            .agents
+            .as_ref()
+            .map(|ids| format!(" [{}]", ids.join(", ")))
+            .unwrap_or_default();
+        let reason = rule
+            .justification
+            .as_ref()
+            .map(|text| format!(" · {text}"))
+            .unwrap_or_default();
+        rows.push((
+            enabled,
+            locked,
+            kind,
+            format!("{}{agents}{reason}", rule.command),
+        ));
+    }
     (rows, locked, hook_scope)
 }
 
@@ -1666,6 +1763,7 @@ fn render_project_paths(
     skill_detail_cursor: usize,
     skill_description: Option<&str>,
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
+    rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
     inspector: &InspectorState,
 ) {
     let [left, right] = tui::config_navigation_columns(area);
@@ -1865,15 +1963,16 @@ fn render_project_paths(
             ])
             .split(sections[2]);
         tui::config_detail_table(frame, lower[0], "PROFILE DETAILS", &details);
-        let (hook_rows, _locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
+        let (hook_rows, _locked, _) =
+            scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
         let hook_title = selected
-            .map(|profile| format!("HOOKS  ·  {}", profile.name))
-            .unwrap_or_else(|| "PROFILE HOOKS".into());
+            .map(|profile| format!("HOOKS / COMMAND RULES  ·  {}", profile.name))
+            .unwrap_or_else(|| "PROFILE HOOKS / RULES".into());
         tui::config_activation_table(
             frame,
             lower[2],
             &hook_title,
-            ["ACTIVATION", "EVENT", "HOOK"],
+            ["STATUS", "EVENT / RULE", "HOOK / COMMAND"],
             &hook_rows,
             hook_cursor.min(hook_rows.len().saturating_sub(1)),
             focus == 3 && matches!(inspector, InspectorState::View),
@@ -2882,6 +2981,7 @@ struct ProfileOption {
     source: String,
     forced: bool,
     hooks: Vec<(String, String)>,
+    rules: Vec<CommandRule>,
 }
 
 #[derive(Clone)]
@@ -3563,9 +3663,11 @@ pub fn run(
     let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
     let mut profile_catalog = profile_options(&infos);
     let mut hook_states = load_profile_hook_states(root, &profile_catalog);
+    let mut rule_states = load_profile_rule_states(root, &profile_catalog);
     let mut changed_hooks = BTreeSet::new();
     let mut initial_yaml = yaml.clone();
     let initial_hooks = hook_states.clone();
+    let initial_rules = rule_states.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
@@ -3634,6 +3736,7 @@ pub fn run(
         let config_id = tui::config_id(root, get(&yaml, "id").and_then(Value::as_str));
         let modified = yaml != initial_yaml
             || hook_states != initial_hooks
+            || rule_states != initial_rules
             || target != initial_target_snapshot
             || pending_input
             || agents.changed();
@@ -3744,6 +3847,7 @@ pub fn run(
                     path_skill_detail_cursor,
                     skill_description.as_deref(),
                     &hook_states,
+                    &rule_states,
                     &inspector,
                 );
                 return;
@@ -3982,7 +4086,12 @@ pub fn run(
                 resume_tab: Some(active_tab),
                 checkout: checkout_prepared,
                 configure_profiles,
-                profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
+                profile_hooks: profile_hook_updates(
+                    &changed_hooks,
+                    &hook_states,
+                    &rule_states,
+                    &profile_catalog,
+                ),
             }));
         }
         if matches!(key_event.code, KeyCode::Tab | KeyCode::BackTab) {
@@ -4077,7 +4186,12 @@ pub fn run(
                     resume_tab: None,
                     checkout: checkout_prepared,
                     configure_profiles,
-                    profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
+                    profile_hooks: profile_hook_updates(
+                        &changed_hooks,
+                        &hook_states,
+                        &rule_states,
+                        &profile_catalog,
+                    ),
                 }));
             }
             continue;
@@ -4230,6 +4344,7 @@ pub fn run(
                             } else if yaml != initial_yaml
                                 || agents.changed()
                                 || hook_states != initial_hooks
+                                || rule_states != initial_rules
                                 || target != initial_target_snapshot
                             {
                                 notice = "Save or discard pending settings before moving specifications.".into();
@@ -4241,8 +4356,9 @@ pub fn run(
                                         initial_yaml = yaml.clone();
                                         notice = "Specification location updated. Review Git changes in both checkouts.".into();
                                         if !pending_deletions.is_empty() {
-                                            tui.specification_move_details(
+                                            tui.config_preview(
                                                 "Specification Move Completed",
+                                                "Specifications",
                                                 &pending_deletions,
                                                 "Enter / Esc Continue Editing",
                                             )?;
@@ -4927,7 +5043,7 @@ pub fn run(
             let plugins = plugin_options(&infos);
             let selected_profile = profile_catalog.get(path_profile_cursor);
             let (available_hooks, hooks_locked, hook_scope) =
-                scoped_hook_rows(&yaml, selected_profile, scope, &hook_states);
+                scoped_hook_rows(&yaml, selected_profile, scope, &hook_states, &rule_states);
             match key_event.code {
                 KeyCode::Left => {
                     path_focus = path_focus.saturating_sub(1);
@@ -5235,6 +5351,7 @@ pub fn run(
                                 configure_profiles = true;
                             }
                         } else if scopes.contains(&0) {
+                            rule_states.remove(&(profile.source.clone(), profile.id.clone()));
                             let mut hook_scopes = hook_states
                                 .keys()
                                 .filter(|(profile_id, _)| profile_id == &profile.id)
@@ -5257,7 +5374,74 @@ pub fn run(
                     }
                 }
                 KeyCode::Char(' ') if path_focus == 3 && path_field_cursor == 1 => {
-                    if hooks_locked {
+                    let hook_count = selected_profile.map_or(0, |profile| {
+                        profile
+                            .hooks
+                            .iter()
+                            .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
+                            .count()
+                    });
+                    if path_hook_cursor >= hook_count {
+                        if let Some((profile, rule)) = selected_profile.and_then(|profile| {
+                            profile
+                                .rules
+                                .get(path_hook_cursor - hook_count)
+                                .map(|rule| (profile, rule))
+                        }) {
+                            if scope.is_some()
+                                || profile.forced
+                                || !profile_scopes(&yaml, &profile.id).contains(&0)
+                                || rule.decision != Decision::Allow
+                            {
+                                notice =
+                                    "Only optional root-profile allow rules can be approved".into();
+                            } else {
+                                let approvals = rule_states
+                                    .entry((profile.source.clone(), profile.id.clone()))
+                                    .or_default();
+                                let normalized = rule.normalized();
+                                if let Some(index) = approvals
+                                    .iter()
+                                    .position(|entry| entry.normalized() == normalized)
+                                {
+                                    approvals.remove(index);
+                                } else {
+                                    let details = vec![
+                                        format!("Profile: {}", profile.id),
+                                        format!("Command prefix: {}", rule.command),
+                                        format!(
+                                            "Agents: {}",
+                                            rule.agents.as_ref().map_or_else(
+                                                || "all configured".into(),
+                                                |agents| agents.join(", ")
+                                            )
+                                        ),
+                                        format!(
+                                            "Justification: {}",
+                                            rule.justification.as_deref().unwrap_or("None")
+                                        ),
+                                    ];
+                                    if !tui.config_preview(
+                                        "Review command rule",
+                                        "Command rules",
+                                        &details,
+                                        "Enter Continue · Esc Cancel",
+                                    )? || tui.confirm(
+                                        "CONFIG",
+                                        "Approve this allow rule?",
+                                        &["Cancel", "Approve"],
+                                    )? != Some(1)
+                                    {
+                                        continue;
+                                    }
+                                    approvals.push(rule.clone());
+                                }
+                                changed_hooks.insert((profile.id.clone(), ".".into()));
+                                configure_profiles = true;
+                                notice.clear();
+                            }
+                        }
+                    } else if hooks_locked {
                         notice =
                             "Enable this profile in the current scope before changing hooks".into();
                     } else if let (Some(profile), Some((hook_id, _))) = (
@@ -6345,6 +6529,68 @@ mod scope_menu_tests {
         selected = 0;
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
+    }
+}
+
+#[cfg(test)]
+mod command_rule_view_tests {
+    use super::*;
+
+    #[test]
+    fn profile_rule_approval_is_root_scoped_and_source_bound() {
+        let rule: CommandRule =
+            serde_yaml::from_str("command: git commit *\ndecision: allow").unwrap();
+        let info = MarketplaceInfo {
+            signature: "local|../market|||".into(),
+            name: Some("Display name".into()),
+            profiles: vec![(
+                "contributor".into(),
+                "Contributor".into(),
+                "general".into(),
+                false,
+            )],
+            profile_rules: [("contributor".into(), vec![rule.clone()])]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let profiles = profile_options(&[info]);
+        assert_eq!(profiles[0].id, "contributor@market");
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  profiles: [{id: contributor@market}]\n  paths: [{path: frontend}]",
+        )
+        .unwrap();
+        let approvals = [(
+            ("../market".into(), "contributor@market".into()),
+            vec![rule],
+        )]
+        .into_iter()
+        .collect();
+        let (root_rows, _, _) =
+            scoped_hook_rows(&yaml, profiles.first(), None, &BTreeMap::new(), &approvals);
+        assert!(root_rows[0].0 && !root_rows[0].1);
+        let (path_rows, _, _) = scoped_hook_rows(
+            &yaml,
+            profiles.first(),
+            Some(0),
+            &BTreeMap::new(),
+            &approvals,
+        );
+        assert!(path_rows[0].0 && path_rows[0].1);
+        let other_source = [(
+            ("../other".into(), "contributor@market".into()),
+            approvals.values().next().unwrap().clone(),
+        )]
+        .into_iter()
+        .collect();
+        let (rows, _, _) = scoped_hook_rows(
+            &yaml,
+            profiles.first(),
+            None,
+            &BTreeMap::new(),
+            &other_source,
+        );
+        assert!(!rows[0].0);
     }
 }
 

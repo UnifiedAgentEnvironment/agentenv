@@ -439,8 +439,9 @@ impl Tui {
     }
 
     pub(super) fn confirm_specification_move(&mut self, preview: &[String]) -> Result<bool> {
-        if !self.specification_move_details(
+        if !self.config_preview(
             "Specification Move Preview",
+            "Specifications",
             preview,
             "Enter Continue  ·  Esc Cancel",
         )? {
@@ -453,9 +454,10 @@ impl Tui {
         )? == Some(1))
     }
 
-    pub(super) fn specification_move_details(
+    pub(super) fn config_preview(
         &mut self,
         title: &str,
+        context: &str,
         lines: &[String],
         controls: &str,
     ) -> Result<bool> {
@@ -465,7 +467,7 @@ impl Tui {
         loop {
             let mut max_scroll = 0u16;
             self.draw(|frame| {
-                let body = config_shell(frame, "CONFIG", &controls, "Specifications", "", title);
+                let body = config_shell(frame, "CONFIG", &controls, context, "", title);
                 let block = theme::config_panel(TEAL);
                 let inner = block.inner(body);
                 frame.render_widget(block, body);

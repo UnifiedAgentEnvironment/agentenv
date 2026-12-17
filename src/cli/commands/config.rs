@@ -142,26 +142,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             if !result.profile_hooks.is_empty() {
                 let mut selections = agentenv::profiles::selections(&current)?;
                 for update in &result.profile_hooks {
-                    let Some((profile_id, marketplace_id)) = update.profile.split_once('@') else {
-                        continue;
-                    };
-                    let Some(marketplace) = current.manifest.marketplaces.iter().find(|market| {
-                        market
-                            .source
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&market.source)
-                            .trim_end_matches(".git")
-                            == marketplace_id
-                    }) else {
+                    let Some((profile_id, _)) = update.profile.split_once('@') else {
                         continue;
                     };
                     if let Some(selection) = selections.iter_mut().find(|selection| {
                         selection.scope == update.scope
                             && selection.profile == profile_id
-                            && selection.marketplace == marketplace.source
+                            && selection.marketplace == update.marketplace
                     }) {
                         selection.hooks = update.hooks.clone();
+                        selection.command_rules = update.command_rules.clone();
                     }
                 }
                 agentenv::profiles::save_selections(&current, &selections)?;

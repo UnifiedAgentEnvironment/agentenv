@@ -109,6 +109,8 @@ pub struct Project {
     pub paths: Vec<ProjectPath>,
     #[serde(default)]
     pub profiles: Vec<ProfileDeclaration>,
+    #[serde(default, rename = "commandRules")]
+    pub command_rules: Vec<crate::command_rules::CommandRule>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,3 +1,4 @@
+use crate::command_rules::CommandRule;
 use crate::config::git_source;
 use crate::{err, Result};
 use serde_yaml::Value as Yaml;
@@ -16,6 +17,7 @@ pub struct MarketplaceInfo {
     pub profile_descriptions: BTreeMap<String, String>,
     pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
+    pub profile_rules: BTreeMap<String, Vec<CommandRule>>,
     pub skills: Vec<String>,
     pub artefacts: Vec<String>,
     pub skill_descriptions: BTreeMap<String, String>,
@@ -304,6 +306,13 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                                 }
                             }
                             info.profile_hooks.insert(id.into(), hooks);
+                            if let Some(rules) = profile.get("commandRules") {
+                                if let Ok(rules) =
+                                    serde_yaml::from_value::<Vec<CommandRule>>(rules.clone())
+                                {
+                                    info.profile_rules.insert(id.into(), rules);
+                                }
+                            }
                         }
                     }
                 }

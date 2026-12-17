@@ -1,3 +1,4 @@
+use crate::command_rules::{CommandRule, Decision};
 use crate::config::{
     canonical, git_source, marketplace_source, valid_identifier, Config, Marketplace,
     MarketplaceType, API_VERSION,
@@ -113,6 +114,8 @@ struct ProfileFile {
     #[serde(default)]
     git_hooks: Vec<GitHook>,
     #[serde(default)]
+    command_rules: Vec<CommandRule>,
+    #[serde(default)]
     assets: Vec<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +151,8 @@ pub struct Profile {
     pub snippet: Option<String>,
     pub ai_hooks: Vec<AiHook>,
     pub git_hooks: Vec<GitHook>,
+    #[serde(default)]
+    pub command_rules: Vec<CommandRule>,
     pub assets: BTreeMap<PathBuf, Vec<u8>>,
 }
 
@@ -159,6 +164,8 @@ pub struct Selection {
     pub scope: String,
     #[serde(default)]
     pub hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_rules: Vec<CommandRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +180,8 @@ pub struct ActiveProfile {
     pub profile: Profile,
     pub scope: String,
     pub hooks: BTreeSet<String>,
+    #[serde(default)]
+    pub approved_rules: Vec<CommandRule>,
 }
 
 fn yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -332,6 +341,17 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 ));
             }
             let mut hook_ids = BTreeSet::new();
+            for (index, rule) in profile.command_rules.iter().enumerate() {
+                rule.validate().map_err(|message| {
+                    err(
+                        11,
+                        format!(
+                            "Invalid commandRules[{index}] in {}: {message}",
+                            file.display()
+                        ),
+                    )
+                })?;
+            }
             for hook in &profile.ai_hooks {
                 if !valid_identifier(&hook.id)
                     || !AI_EVENTS.contains(&hook.event.as_str())
@@ -394,6 +414,7 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 snippet,
                 ai_hooks: profile.ai_hooks,
                 git_hooks: profile.git_hooks,
+                command_rules: profile.command_rules,
                 assets,
             });
         }
@@ -420,6 +441,30 @@ pub fn selection_digest(config: &Config) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+fn validate_approvals(entry: &Selection, path: &Path) -> Result<()> {
+    for rule in &entry.command_rules {
+        rule.validate().map_err(|message| {
+            err(
+                11,
+                format!(
+                    "Invalid command-rule approval in {}: {message}",
+                    path.display()
+                ),
+            )
+        })?;
+        if entry.scope != "." || rule.decision != Decision::Allow {
+            return Err(err(
+                11,
+                format!(
+                    "Command-rule approvals must be root-scoped allow rules in {}",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn selections(config: &Config) -> Result<Vec<Selection>> {
     let path = selection_path(config);
     let file = if path.exists() {
@@ -436,6 +481,7 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
     };
     let mut seen = BTreeSet::new();
     for entry in &file {
+        validate_approvals(entry, &path)?;
         if !seen.insert((
             entry.marketplace.clone(),
             entry.profile.clone(),
@@ -486,6 +532,7 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
                     profile: id.to_owned(),
                     scope: scope.to_owned(),
                     hooks: Vec::new(),
+                    command_rules: Vec::new(),
                 });
             }
         }
@@ -495,6 +542,9 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
 
 pub fn save_selections(config: &Config, selections: &[Selection]) -> Result<()> {
     let path = selection_path(config);
+    for entry in selections {
+        validate_approvals(entry, &path)?;
+    }
     fs::create_dir_all(path.parent().expect("selection parent"))
         .map_err(|e| err(14, e.to_string()))?;
     match fs::symlink_metadata(&path) {
@@ -575,6 +625,7 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
                     profile: id.to_owned(),
                     scope: scope.to_owned(),
                     hooks: Vec::new(),
+                    command_rules: Vec::new(),
                 });
             selected.scope = scope.to_owned();
             desired.push(selected);
@@ -605,6 +656,7 @@ pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
             profile: p.clone(),
             scope: ".".into(),
             hooks,
+            approved_rules: Vec::new(),
         });
     }
     for selection in selected {
@@ -655,6 +707,7 @@ pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
                 .into_iter()
                 .filter(|id| allowed.contains(id))
                 .collect(),
+            approved_rules: selection.command_rules,
         });
     }
     Ok(active)

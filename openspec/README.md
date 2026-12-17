@@ -25,4 +25,4 @@ The local example uses an isolated temporary home and no network marketplaces: `
 
 ## Change state
 
-The capability specifications in `specs/` are the current contract. There are no active change proposals or unarchived changes under `changes/`, so there is nothing additional to archive. The `openspec` CLI is not required by this repository workflow; synchronization is maintained directly in the capability specifications and this index.
+The capability specifications in `specs/` are the current contract. The active [Add portable command rules](changes/add-command-rules/proposal.md) change contains its design, capability deltas, and implementation tasks. The `openspec` CLI is not required by this repository workflow; synchronization is maintained directly in the capability specifications and this index.
