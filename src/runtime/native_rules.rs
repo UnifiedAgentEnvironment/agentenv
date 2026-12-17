@@ -22,7 +22,7 @@ impl OwnedPermissions {
         self.allow.is_empty() && self.ask.is_empty() && self.deny.is_empty()
     }
 
-    fn entries(&self) -> [(&'static str, &BTreeSet<String>); 3] {
+    pub(super) fn entries(&self) -> [(&'static str, &BTreeSet<String>); 3] {
         [
             ("allow", &self.allow),
             ("ask", &self.ask),
@@ -45,6 +45,14 @@ pub(super) fn claude_tool() -> &'static str {
         "PowerShell"
     } else {
         "Bash"
+    }
+}
+
+pub(super) fn permission_key(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Allow => "allow",
+        Decision::Ask => "ask",
+        Decision::Deny => "deny",
     }
 }
 
@@ -226,11 +234,7 @@ pub(super) fn add_claude(
             .map_err(|e| err(11, format!("Cannot render Claude command rule: {e}")))?;
         let rule = rule.normalized();
         let entry = format!("{tool}({} *)", rule.command);
-        let key = match rule.decision {
-            Decision::Allow => "allow",
-            Decision::Ask => "ask",
-            Decision::Deny => "deny",
-        };
+        let key = permission_key(rule.decision);
         let array = permission_array(settings, key)?;
         if !array.iter().any(|value| value.as_str() == Some(&entry)) {
             array.push(Value::String(entry.clone()));
@@ -238,6 +242,37 @@ pub(super) fn add_claude(
         }
     }
     Ok(owned)
+}
+
+/// Keep the existing order when reconciliation leaves a permission list unchanged.
+pub(super) fn preserve_permission_order(before: &Value, current: &mut Value) {
+    for key in ["allow", "ask", "deny"] {
+        let Some(original) = before
+            .get("permissions")
+            .and_then(|p| p.get(key))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let Some(next) = current
+            .get("permissions")
+            .and_then(|p| p.get(key))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let sorted = |values: &[Value]| {
+            let mut values: Vec<_> = values
+                .iter()
+                .map(|value| value.as_str().unwrap_or_default())
+                .collect();
+            values.sort_unstable();
+            values.into_iter().map(str::to_owned).collect::<Vec<_>>()
+        };
+        if sorted(original) == sorted(next) {
+            current["permissions"][key] = Value::Array(original.clone());
+        }
+    }
 }
 
 fn codex_content(rules: &[CommandRule]) -> Result<String> {
@@ -257,6 +292,15 @@ fn codex_content(rules: &[CommandRule]) -> Result<String> {
             "prefix_rule(pattern={pattern}, decision=\"{decision}\""
         ));
         if let Some(justification) = rule.justification {
+            if justification.trim().is_empty() {
+                return Err(err(
+                    11,
+                    format!(
+                        "Cannot render Codex command rule {:?}: justification must not be blank",
+                        rule.command
+                    ),
+                ));
+            }
             let literal = serde_json::to_string(&justification).expect("strings are serializable");
             content.push_str(&format!(", justification={literal}"));
         }
@@ -265,7 +309,13 @@ fn codex_content(rules: &[CommandRule]) -> Result<String> {
     Ok(content)
 }
 
-pub(super) fn sync_codex(home: &Path, rules: &[CommandRule]) -> Result<()> {
+pub(super) struct CodexPlan {
+    pub(super) path: PathBuf,
+    pub(super) original: Option<String>,
+    pub(super) content: String,
+}
+
+pub(super) fn plan_codex(home: &Path, rules: &[CommandRule]) -> Result<CodexPlan> {
     let content = codex_content(rules)?;
     let dir = home.join("rules");
     real_directory(&dir, false)?;
@@ -287,11 +337,22 @@ pub(super) fn sync_codex(home: &Path, rules: &[CommandRule]) -> Result<()> {
     } else {
         None
     };
-    if original.as_deref() == Some(&content) || (original.is_none() && rules.is_empty()) {
+    Ok(CodexPlan {
+        path,
+        original,
+        content,
+    })
+}
+
+pub(super) fn sync_codex(home: &Path, rules: &[CommandRule]) -> Result<()> {
+    let plan = plan_codex(home, rules)?;
+    if plan.original.as_deref() == Some(&plan.content)
+        || (plan.original.is_none() && rules.is_empty())
+    {
         return Ok(());
     }
-    real_directory(&dir, true)?;
-    write_settings(&path, content.as_bytes())
+    real_directory(&home.join("rules"), true)?;
+    write_settings(&plan.path, plan.content.as_bytes())
 }
 
 #[cfg(test)]
@@ -376,6 +437,94 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         sync_codex(home.path(), &[]).unwrap();
         assert!(!home.path().join("rules").exists());
+    }
+
+    #[test]
+    fn blank_codex_justification_does_not_overwrite_existing_rules() {
+        let home = tempfile::tempdir().unwrap();
+        sync_codex(home.path(), &[rule("git add", Decision::Allow, None)]).unwrap();
+        let path = home.path().join("rules/agentenv-managed.rules");
+        let original = fs::read(&path).unwrap();
+        assert!(sync_codex(home.path(), &[rule("git push", Decision::Deny, Some("  "))]).is_err());
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    #[ignore = "requires an installed Codex CLI"]
+    fn native_codex_checks_and_discovers_managed_rules() {
+        use std::process::Command;
+
+        let codex = crate::find_executable("codex").expect("Codex must be installed");
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let work = root.path().join("work");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&work).unwrap();
+        let rules = [
+            rule("git add", Decision::Allow, None),
+            rule("git merge", Decision::Ask, None),
+            rule("git push", Decision::Deny, Some("Review first")),
+        ];
+        sync_codex(&home, &rules).unwrap();
+        let path = home.join("rules/agentenv-managed.rules");
+        for (command, decision) in [
+            (["git", "add", "file"], "allow"),
+            (["git", "merge", "main"], "prompt"),
+            (["git", "push", "origin"], "forbidden"),
+        ] {
+            let output = Command::new(&codex)
+                .args(["execpolicy", "check", "--rules"])
+                .arg(&path)
+                .arg("--")
+                .args(command)
+                .env("CODEX_HOME", &home)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["decision"], decision);
+        }
+
+        // A malformed file in CODEX_HOME must be read during normal startup.
+        fs::write(&path, format!("{CODEX_HEADER}invalid rule !!!\n")).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            r#"model = "test-model"
+model_provider = "localprobe"
+[model_providers.localprobe]
+name = "Local probe"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+requires_openai_auth = false
+"#,
+        )
+        .unwrap();
+        let output = Command::new(&codex)
+            .args([
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "probe",
+            ])
+            .current_dir(&work)
+            .env("CODEX_HOME", &home)
+            .env("HOME", &home)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("Error loading rules") && stderr.contains("agentenv-managed.rules"),
+            "{stderr}"
+        );
     }
 
     #[cfg(unix)]

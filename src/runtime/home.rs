@@ -87,6 +87,9 @@ pub fn claude_home_clean(config: &Config) -> bool {
     let Some(default_keys) = super::defaults::allowed_claude_keys(&path) else {
         return false;
     };
+    let has_command_rules =
+        super::native_rules::has_marker(&super::native_rules::claude_marker(&path))
+            .unwrap_or(false);
     if !default_keys.is_empty() {
         let settings = path.join("settings.json");
         if !settings.exists() {
@@ -108,9 +111,11 @@ pub fn claude_home_clean(config: &Config) -> bool {
         let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
             return false;
         };
-        value
-            .as_object()
-            .is_some_and(|object| object.keys().all(|key| default_keys.contains(key)))
+        value.as_object().is_some_and(|object| {
+            object.keys().all(|key| {
+                default_keys.contains(key) || (key == "permissions" && has_command_rules)
+            })
+        })
     } else {
         let settings = path.join("settings.json");
         if !settings.exists() {
@@ -153,7 +158,7 @@ pub fn claude_home_clean(config: &Config) -> bool {
             .collect();
         value.as_object().is_some_and(|object| {
             object.iter().all(|(key, value)| {
-                if default_keys.contains(key) {
+                if default_keys.contains(key) || (key == "permissions" && has_command_rules) {
                     return true;
                 }
                 let allowed = if key == "extraKnownMarketplaces" {

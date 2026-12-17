@@ -1,8 +1,9 @@
 use super::home::agent_home;
 use super::marketplaces::{applies, atomic_json};
 use super::native_rules::{self, OwnedPermissions};
-use crate::command_rules::CommandRule;
+use crate::command_rules::{self, CommandRule};
 use crate::config::{canonical, marketplace_source, read_agent_file, Config, MarketplaceType};
+use crate::workspace::Workspace;
 use crate::{err, profiles, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -58,12 +59,21 @@ fn expanded(text: &str, config: &Config, repository: &Path) -> String {
         .replace("<PROJECT REPOSITORY DIR>", &path(repository))
 }
 
-fn merge_json(
+struct JsonPlan {
+    original_bytes: Option<Vec<u8>>,
+    before: Value,
+    current: Value,
+    prior: OwnedPermissions,
+    owned: OwnedPermissions,
+    keys: BTreeSet<String>,
+}
+
+fn plan_json(
     destination: &Path,
     sources: &[(PathBuf, String)],
     key_marker: &Path,
     rules: &[CommandRule],
-) -> Result<()> {
+) -> Result<JsonPlan> {
     fn overlay(current: &mut Value, incoming: Value) {
         match (current, incoming) {
             (Value::Object(current), Value::Object(incoming)) => {
@@ -76,8 +86,13 @@ fn merge_json(
     }
 
     regular_destination(destination)?;
-    let mut current: Value = if destination.exists() {
-        serde_json::from_slice(&fs::read(destination).map_err(|e| err(11, e.to_string()))?)
+    let original_bytes = if destination.exists() {
+        Some(fs::read(destination).map_err(|e| err(11, e.to_string()))?)
+    } else {
+        None
+    };
+    let mut current: Value = if let Some(bytes) = &original_bytes {
+        serde_json::from_slice(bytes)
             .map_err(|e| err(11, format!("Invalid {}: {e}", destination.display())))?
     } else {
         Value::Object(Default::default())
@@ -114,6 +129,34 @@ fn merge_json(
         overlay(&mut current, incoming);
     }
     let owned = native_rules::add_claude(&mut current, rules, native_rules::claude_tool())?;
+    if sources.is_empty() {
+        native_rules::preserve_permission_order(&before, &mut current);
+    }
+    Ok(JsonPlan {
+        original_bytes,
+        before,
+        current,
+        prior,
+        owned,
+        keys,
+    })
+}
+
+fn merge_json(
+    destination: &Path,
+    sources: &[(PathBuf, String)],
+    key_marker: &Path,
+    rules: &[CommandRule],
+) -> Result<()> {
+    let JsonPlan {
+        original_bytes,
+        before,
+        current,
+        prior,
+        owned,
+        keys,
+    } = plan_json(destination, sources, key_marker, rules)?;
+    let marker = native_rules::claude_marker(destination.parent().expect("Claude home"));
     if current != before {
         write_settings(
             destination,
@@ -124,11 +167,11 @@ fn merge_json(
         if let Err(error) = native_rules::write_owned(&marker, &owned) {
             let rollback = if before == current {
                 Ok(())
+            } else if let Some(bytes) = original_bytes {
+                write_settings(destination, &bytes)
             } else {
-                write_settings(
-                    destination,
-                    &serde_json::to_vec_pretty(&before).expect("JSON value"),
-                )
+                fs::remove_file(destination)
+                    .map_err(|e| err(11, format!("Cannot remove {}: {e}", destination.display())))
             };
             return Err(if let Err(rollback_error) = rollback {
                 err(
@@ -212,12 +255,12 @@ pub fn preview_project_settings(config: &Config) -> Result<Vec<String>> {
     Ok(changes)
 }
 
-pub(super) fn sync_defaults(
-    agent: &str,
-    repository: &Path,
-    config: &Config,
-    rules: &[CommandRule],
-) -> Result<Vec<String>> {
+struct NativeDefaults {
+    sources: Vec<(PathBuf, String)>,
+    changes: Vec<String>,
+}
+
+fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<NativeDefaults> {
     let agent_id = if agent == "claude" {
         "claude-code"
     } else {
@@ -261,6 +304,22 @@ pub(super) fn sync_defaults(
         ));
         sources.push((path, expanded(&source, config, repository)));
     }
+    Ok(NativeDefaults { sources, changes })
+}
+
+pub(super) fn sync_defaults(
+    agent: &str,
+    repository: &Path,
+    config: &Config,
+    rules: &[CommandRule],
+) -> Result<Vec<String>> {
+    let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config)?;
+    let home = agent_home(agent, &config.root);
+    let destination = home.join(settings_filename(if agent == "claude" {
+        "claude-code"
+    } else {
+        "codex"
+    }));
     if agent == "claude" {
         let key_marker = home.join(".agentenv/default-settings-keys.json");
         if !sources.is_empty()
@@ -270,6 +329,7 @@ pub(super) fn sync_defaults(
             merge_json(&destination, &sources, &key_marker, rules)?;
         }
     } else {
+        native_rules::plan_codex(&home, rules)?;
         if !sources.is_empty() {
             merge_toml(&destination, &sources)?;
         }
@@ -280,18 +340,144 @@ pub(super) fn sync_defaults(
 
 pub(super) fn allowed_claude_keys(home: &Path) -> Option<BTreeSet<String>> {
     let marker = home.join(".agentenv/default-settings-keys.json");
-    regular_destination(&marker).ok()?;
-    let mut keys: BTreeSet<String> = if marker.exists() {
+    native_rules::has_marker(&marker).ok()?;
+    let keys: BTreeSet<String> = if marker.exists() {
         serde_json::from_slice(&fs::read(marker).ok()?).ok()?
     } else {
         BTreeSet::new()
     };
     let command_marker = native_rules::claude_marker(home);
-    let owned: OwnedPermissions = native_rules::read_owned(&command_marker).ok()?;
-    if !owned.is_empty() || native_rules::has_marker(&command_marker).ok()? {
-        keys.insert("permissions".into());
-    }
+    native_rules::read_owned(&command_marker).ok()?;
     Some(keys)
+}
+
+/// Preview the same native reconciliation used by apply without writing agent homes.
+pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<Vec<String>> {
+    let Some(repository) = workspace.target_root.as_deref() else {
+        return Err(err(11, "Workspace has no target for command-rule preview."));
+    };
+    let mut changes = Vec::new();
+    for agent in &config.manifest.agents {
+        let native = if agent == "claude-code" {
+            "claude"
+        } else {
+            "codex"
+        };
+        let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
+        changes.extend(
+            resolution
+                .skipped
+                .into_iter()
+                .map(|message| format!("Skipped {agent}: {message}")),
+        );
+        if crate::find_executable(native).is_none() {
+            changes.push(format!(
+                "Skipped {agent} command rules: native CLI is unavailable"
+            ));
+            continue;
+        }
+        let home = agent_home(native, &config.root);
+        if native == "claude" {
+            if resolution.rules.is_empty()
+                && !native_rules::has_marker(&native_rules::claude_marker(&home))?
+            {
+                continue;
+            }
+            let NativeDefaults { sources, .. } = collect_defaults(native, repository, config)?;
+            let plan = plan_json(
+                &home.join("settings.json"),
+                &sources,
+                &home.join(".agentenv/default-settings-keys.json"),
+                &resolution.rules,
+            )?;
+            let mut candidates = BTreeSet::new();
+            for (key, entries) in plan.prior.entries() {
+                candidates.extend(entries.iter().map(|entry| (key.to_owned(), entry.clone())));
+            }
+            for rule in &resolution.rules {
+                candidates.insert((
+                    native_rules::permission_key(rule.decision).to_owned(),
+                    format!(
+                        "{}({} *)",
+                        native_rules::claude_tool(),
+                        rule.normalized().command
+                    ),
+                ));
+            }
+            for (key, entry) in candidates {
+                let contains = |settings: &Value| {
+                    settings["permissions"][&key]
+                        .as_array()
+                        .is_some_and(|entries| {
+                            entries.iter().any(|value| value.as_str() == Some(&entry))
+                        })
+                };
+                match (contains(&plan.before), contains(&plan.current)) {
+                    (false, true) => {
+                        changes.push(format!("Would add {agent} permissions.{key}: {entry}"))
+                    }
+                    (true, false) => {
+                        changes.push(format!("Would remove {agent} permissions.{key}: {entry}"))
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            let plan = native_rules::plan_codex(&home, &resolution.rules)?;
+            let lines = |text: &str| {
+                text.lines()
+                    .filter(|line| line.starts_with("prefix_rule("))
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            };
+            let previous = lines(plan.original.as_deref().unwrap_or_default());
+            let next = lines(&plan.content);
+            changes.extend(
+                previous
+                    .difference(&next)
+                    .map(|line| format!("Would remove {agent} {line}")),
+            );
+            changes.extend(
+                next.difference(&previous)
+                    .map(|line| format!("Would add {agent} {line}")),
+            );
+            if previous == next
+                && plan
+                    .original
+                    .as_ref()
+                    .is_some_and(|text| text != &plan.content)
+            {
+                changes.push(format!("Would rewrite {}", plan.path.display()));
+            }
+        }
+    }
+    Ok(changes)
+}
+
+/// Check rendered output and ownership without contacting native agents.
+pub fn command_rules_current(agent: &str, config: &Config, rules: &[CommandRule]) -> Result<bool> {
+    let native = if agent == "claude-code" {
+        "claude"
+    } else {
+        "codex"
+    };
+    let home = agent_home(native, &config.root);
+    if native == "claude" {
+        let marker = native_rules::claude_marker(&home);
+        let plan = plan_json(
+            &home.join("settings.json"),
+            &[],
+            &home.join(".agentenv/default-settings-keys.json"),
+            rules,
+        )?;
+        Ok(plan.before == plan.current
+            && plan.prior == plan.owned
+            && (rules.is_empty() || native_rules::has_marker(&marker)?))
+    } else {
+        let plan = native_rules::plan_codex(&home, rules)?;
+        Ok(plan.original.as_deref() == Some(&plan.content)
+            || (plan.original.is_none() && rules.is_empty()))
+    }
 }
 
 #[cfg(test)]
@@ -416,5 +602,44 @@ mod tests {
         .is_err());
         assert_eq!(fs::read(&destination).unwrap(), original);
         assert!(!native_rules::claude_marker(home.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ownership_write_failure_restores_original_settings() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join(".agentenv");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o555)).unwrap();
+        // Privileged test runners may bypass directory permissions.
+        if fs::write(state.join("probe"), b"probe").is_ok() {
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let destination = home.path().join("settings.json");
+        let marker = state.join("default-settings-keys.json");
+        let original = b"{ \"theme\": \"dark\" }\n";
+        fs::write(&destination, original).unwrap();
+        let result = merge_json(
+            &destination,
+            &[],
+            &marker,
+            &[rule("git add", Decision::Allow)],
+        );
+        let restored = fs::read(&destination).unwrap();
+        fs::remove_file(&destination).unwrap();
+        let missing_result = merge_json(
+            &destination,
+            &[],
+            &marker,
+            &[rule("git add", Decision::Allow)],
+        );
+        let created = destination.exists();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err() && missing_result.is_err());
+        assert_eq!(restored, original);
+        assert!(!created);
     }
 }

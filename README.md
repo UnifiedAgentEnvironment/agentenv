@@ -187,6 +187,29 @@ SSH remotes use the machine's Git and SSH configuration. Git-backed repositories
 
 When saving from the configuration UI, `artefacts` records the catalog kinds found in the resolved Marketplace (`agents`, `plugins`, `mcp`, `skills`). Unresolved or absent kinds are omitted. The `agentenv` and `plugins` switches still control profile and native plugin integration.
 
+## Command rules
+
+Declare portable shell-command prefixes under `project.commandRules` or in a Marketplace profile.
+
+```yaml
+project:
+  commandRules:
+    - command: npm run test *
+      decision: allow
+    - command: git push *
+      decision: deny
+      justification: Pushes go through the review workflow.
+    - command: git merge
+      decision: ask
+      agents: [claude-code]
+```
+
+Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Forced profiles and root-selected profiles contribute rules. Optional-profile `allow` rules require individual approval in `agentenv config`, and path-only rules are skipped.
+
+Use `agentenv apply --dry-run` to preview changes and skipped rules, then `agentenv apply` to reconcile the managed homes. `agentenv doctor` checks the resulting output for drift. Claude permissions are merged with native settings. Codex rules live in `rules/agentenv-managed.rules` and leave `default.rules` untouched.
+
+Native agents determine command matching. Codex rules are experimental and govern requests outside its sandbox. See the [Codex rules reference](https://developers.openai.com/codex/rules/) and [Claude permissions reference](https://code.claude.com/docs/en/permissions).
+
 ## Conformance profiles and policy hooks
 
 Set `agentenv: true` on a Marketplace entry to load its `.agentenv/config.yaml`. Its named technology profiles act as conformance profiles: a central or project team can bundle conventions and hook-based checks. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentEnv expects this layout at the Marketplace repository root:

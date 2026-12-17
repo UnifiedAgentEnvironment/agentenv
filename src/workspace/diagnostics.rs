@@ -6,7 +6,7 @@ use super::mapping::{
 use super::skills;
 use super::state::{CopyRecord, Workspace};
 use crate::config::{load, repository_source};
-use crate::profiles;
+use crate::{command_rules, profiles};
 use crate::{Check, Result};
 
 pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
@@ -238,6 +238,22 @@ fn check_workspace(
             format!("plugins.{native}"),
             crate::runtime::plugins_current(native, target, &config),
             format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
+        ));
+        let resolution = command_rules::resolve(&config, &active_profiles, agent);
+        for (index, reason) in resolution.skipped.into_iter().enumerate() {
+            checks.push(Check::skip(
+                format!("commandRules.{native}.skipped.{index}"),
+                reason,
+            ));
+        }
+        let (current, detail) = match crate::runtime::command_rules_current(agent, &config, &resolution.rules) {
+            Ok(current) => (current, format!("Managed {native} command rules match the project. Run agentenv apply to reconcile drift.")),
+            Err(error) => (false, format!("Cannot check {native} command rules: {}", error.message)),
+        };
+        checks.push(Check::new(
+            format!("commandRules.{native}"),
+            current,
+            detail,
         ));
         if native == "claude" {
             checks.push(Check::new(

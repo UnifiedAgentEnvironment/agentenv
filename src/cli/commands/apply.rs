@@ -149,6 +149,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             ));
         }
         changes.extend(runtime::preview_project_settings(&config)?);
+        changes.extend(runtime::preview_command_rules(&updated, &config)?);
         for plugin in &config.manifest.project.plugins {
             changes.push(format!(
                 "Would install or verify project-wide plugin '{}'",

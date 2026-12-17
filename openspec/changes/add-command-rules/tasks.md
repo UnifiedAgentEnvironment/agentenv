@@ -21,14 +21,18 @@
 - [x] Track only entries added by AgentEnv under `.agents/`, remove stale owned entries before native overlays, and preserve pre-existing permissions.
 - [x] Generate the managed Codex rules file with a header, escaped literals and justification. Preserve `default.rules` and reject an unowned destination.
 - [x] Handle empty rule sets, repeated apply, removed agents, malformed state, and write failures without overwriting user files.
-- [ ] Update managed-home validation and doctor checks to recognize generated permissions and detect rule-output drift.
-- [ ] Include rule changes and skipped rules in dry-run and diagnostics without modifying files.
-- [ ] Test both native formats, ownership collisions, deletion, idempotency, disabled agents, and failure recovery using isolated homes.
+- [x] Update managed-home validation and doctor checks to recognize generated permissions and detect rule-output drift.
+- [x] Include rule changes and skipped rules in dry-run and diagnostics without modifying files.
+- [x] Test both native formats, ownership collisions, deletion, idempotency, disabled agents, and failure recovery using isolated homes.
 
 ## 4. Verification
 
 - [x] Check literal Codex rule fixtures locally with `codex execpolicy check` and review the native permission documentation.
-- [ ] Verify Codex discovers the generated rules through the managed `CODEX_HOME` and confirm sandbox limitations on supported hosts.
-- [ ] Verify Claude PowerShell behavior on Windows and test host-specific output on supported platforms.
-- [ ] Run formatting, Clippy, and the complete Rust test suite, including end-to-end apply and dry-run fixtures.
-- [ ] Validate the dummy Marketplace and project examples against the implemented parser and inspect generated homes.
+- [x] Verify Codex discovers the generated rules through the managed `CODEX_HOME` on macOS and check all three native decisions.
+- [ ] Confirm native Codex sandbox behavior on supported hosts. The local macOS sandbox probe was denied by the execution environment.
+- [ ] Verify native Claude PowerShell permission behavior on Windows.
+- [x] Test Bash and PowerShell output and configure Windows validation for pushes to `develop`.
+- [x] Run formatting, Clippy, and the complete Rust test suite, including end-to-end apply and dry-run fixtures.
+- [x] Validate the dummy Marketplace and project examples against the implemented parser and inspect generated homes in an isolated copy.
+
+The opt-in native Codex test can be run with `cargo test --locked --lib native_codex_checks_and_discovers_managed_rules -- --ignored`. It passed locally with Codex 0.177.4. The dummy rendering check disabled native plugin installation in the isolated copy. Windows CI exercises generated output with fake native CLIs. Native PowerShell behavior remains to be verified on Windows.
