@@ -12,6 +12,11 @@ Make project configuration, apply, start, workspace selection, and cleanup under
 
 Running `agentenv` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration; `start` and `workspace` under Workspaces; and `upgrade` under Tools. The workspace command SHALL default to workspace selection. The removed `workspace list` and `workspace info` commands, redundant `status` and `agent` commands, and global `--workspace` option SHALL not be offered. Workspace selection for context-sensitive commands SHALL follow the current directory.
 
+#### Scenario: Show top-level help
+
+- **WHEN** a user runs `agentenv` without arguments
+- **THEN** it prints the grouped command help and exits successfully
+
 ### Requirement: Use a consistent console operation report
 
 Human-readable results for install, upgrade, config, apply, doctor, workspace load,
@@ -79,6 +84,11 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 Interactive `agentenv apply`, `agentenv doctor`, and `agentenv workspace cleanup` SHALL use the full-screen terminal UI with the shared header and footer. Their content SHALL show process steps in a left panel and details for the active step in a right panel. After completion, the result SHALL remain visible until the user presses F10 or Esc. JSON and noninteractive output SHALL retain their existing behavior.
 
+#### Scenario: Read a completed diagnostic
+
+- **WHEN** an interactive `agentenv doctor` completes
+- **THEN** the user can read the result in the progress view until pressing F10 or Esc
+
 ### Requirement: Explain project configuration errors first
 
 A human-readable configuration error SHALL show `Project configuration error` in the summary after the operation header. It SHALL include its details and, where available, the `.agentenv/project.yaml` path and line, field, expected value or form, actual value, and a corrective action. YAML parser errors SHALL use the parser's source location. Semantic validation errors SHALL use the corresponding manifest field and list item.
@@ -90,16 +100,38 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 ### Requirement: Diagnose workspace drift
 
-`doctor` SHALL check the manifest digest, code origin, configured project roots, managed links and generated files, local Git exclusions, Marketplace state, project-wide plugin state, resolved standalone skill identities, copied skill assets, generated instructions, and managed Claude settings. It SHALL exit 0 when valid and 17 on drift. A failing check SHALL identify what to repair. Configuration errors such as an ambiguous or conflicting skill name SHALL identify the specific manifest field.
+`doctor` SHALL validate the workspace under its selected project layout and report how to repair failing checks. It SHALL exit 0 when valid and 17 on drift. Manifest errors SHALL identify the specific field where available, including ambiguous skill names.
+
+#### Scenario: Check an applied workspace
+
+- **WHEN** doctor inspects a registered workspace
+- **THEN** it checks the manifest digest, layout, specification location, target binding, code origin where required, enabled specification directories at their resolved root, configured project roots, managed links and generated files, and local Git exclusions
+- **AND** it checks Marketplace and project-wide plugin state, resolved standalone skill identities, copied skill assets, generated instructions, and managed Claude settings
 
 #### Scenario: A managed link is removed
 
+- **WHEN** a managed specification link disappears from a checkout using the private specification layout
+- **THEN** doctor reports the failed link check and exits 17
+
+#### Scenario: A managed instruction copy is removed
+
 - **WHEN** a configured project path's managed `AGENTS.md` copy disappears after apply
-- **THEN** `doctor` reports the failed link check and exits 17
+- **THEN** `doctor` reports the failed managed copy check and exits 17
+
+#### Scenario: Check repository-owned specifications
+
+- **WHEN** doctor inspects a single-repository workspace or a workspace with public specifications
+- **THEN** it checks the enabled directories directly in the checkout and expects zero managed specification links
+
+#### Scenario: Diagnose a workspace binding mismatch
+
+- **WHEN** the manifest implies a different layout, specification location, or target from the registration
+- **THEN** doctor reports the differing fields and exits 17
+- **AND** it distinguishes a manual topology migration from a specification move or local registration reconciliation
 
 ### Requirement: Apply an existing workspace
 
-`apply` SHALL use the registered checkout and private project configuration when a workspace is already bound. For an unbound project, an explicit `--target` or interactive directory browser SHALL select the checkout; an empty target MAY be cloned from the configured repository as specified by [Workspace apply](../workspace-apply/spec.md). Apply SHALL reconcile managed instructions, standalone skills, specification links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
+`apply` SHALL use the registered checkout and private project configuration when a workspace is already bound. For an unbound project, apply SHALL resolve or select the checkout according to the layout as specified by [Workspace apply](../workspace-apply/spec.md). Apply SHALL reconcile managed instructions, standalone skills, layout-specific specification directories and links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
 
 #### Scenario: An instruction copy is missing
 
@@ -110,6 +142,11 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 - **WHEN** the current contents differ from AgentEnv's recorded copy
 - **THEN** `apply` stops without replacing that file
+
+#### Scenario: Review layout-dependent work
+
+- **WHEN** apply runs with `--dry-run` against an existing checkout
+- **THEN** the preview names the selected layout, effective specification location, and resolved specification root and lists applicable directory and link changes
 
 ### Requirement: Support machine-readable inspection
 
@@ -163,3 +200,22 @@ AgentEnv SHALL distinguish configuration enforcement from model behavior. It SHA
 
 - **WHEN** a configured Marketplace has `agentenv: true` and a forced profile
 - **THEN** apply applies the profile across the project
+
+### Requirement: Report specification move outcomes
+
+The relocation interface SHALL report the move direction, both local checkouts, affected trees, managed link and exclusion changes, and any conflict or recovery action. It SHALL distinguish preview, cancellation, failure, and success.
+
+#### Scenario: Move content into Code
+
+- **WHEN** a user previews moving specifications from Config to Code
+- **THEN** the preview calls out the files entering the code checkout before confirmation
+
+#### Scenario: The Code index still records moved files
+
+- **WHEN** a successful move to Config leaves verified code-side deletions unstaged
+- **THEN** AgentEnv reports the affected paths and the pending index update
+
+#### Scenario: A move needs recovery
+
+- **WHEN** a failed move cannot be rolled back completely
+- **THEN** AgentEnv identifies the preserved data, recovery record, and paths needing attention

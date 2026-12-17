@@ -1,5 +1,6 @@
-kind: project
 apiVersion: uae@v2
+projectLayout: dual
+specificationLocation: config
 id: demo
 name: Demo Project
 version: 1.0.0

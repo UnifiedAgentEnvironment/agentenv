@@ -1,6 +1,5 @@
 use super::super::*;
 use super::apply;
-use serde_yaml::Value;
 use std::fs;
 use std::path::Path;
 
@@ -30,60 +29,33 @@ fn prepare_documentation(root: &Path, documentation: &config::Documentation) -> 
     Ok(())
 }
 
-fn prepare_specification_root(root: &Path, text: &str) -> Result<()> {
-    let parsed = serde_yaml::from_str::<Value>(text)
-        .map_err(|error| err(11, format!("Cannot parse project.yaml: {error}")))?;
-    let normalized = config::normalize_manifest(parsed);
-    let Some(specification) = normalized
-        .as_mapping()
-        .and_then(|root| root.get(Value::String("project".into())))
-        .and_then(Value::as_mapping)
-        .and_then(|project| project.get(Value::String("specification".into())))
-        .and_then(Value::as_mapping)
-    else {
-        return Ok(());
-    };
-    if specification
-        .get(Value::String("enabled".into()))
-        .and_then(Value::as_bool)
-        == Some(false)
-    {
-        return Ok(());
-    }
-    let path = specification
-        .get(Value::String("path".into()))
-        .and_then(Value::as_str)
-        .unwrap_or("openspec");
-    let directory = root.join(config::safe_relative(path, "specification path")?);
-    fs::create_dir_all(&directory).map_err(|error| {
-        err(
-            11,
-            format!("Cannot create {}: {error}", directory.display()),
-        )
-    })?;
-    let system = specification
-        .get(Value::String("type".into()))
-        .and_then(Value::as_str)
-        .unwrap_or("openspec");
-    if system == "openspec" {
-        fs::create_dir_all(directory.join("specs")).map_err(|error| {
-            err(
-                11,
-                format!(
-                    "Cannot create {}: {error}",
-                    directory.join("specs").display()
-                ),
-            )
-        })?;
-        let config_file = directory.join("config.yaml");
-        if !config_file.exists() {
-            fs::write(&config_file, "schema: spec-driven\n").map_err(|error| {
-                err(
+fn prepare_specification_root(config: &config::Config) -> Result<()> {
+    config::prepare_specification_directories(config, &config.root)?;
+    let spec = &config.manifest.project.specification;
+    if spec.enabled && spec.system == config::SpecSystem::Openspec {
+        let path = config.root.join(&spec.path).join("config.yaml");
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(b"schema: spec-driven\n").map_err(|error| {
+                    err(11, format!("Cannot write {}: {error}", path.display()))
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(err(
                     11,
-                    format!("Cannot create {}: {error}", config_file.display()),
-                )
-            })?;
+                    format!("Cannot create {}: {error}", path.display()),
+                ))
+            }
         }
+    }
+    if let Some(documentation) = &config.manifest.project.documentation {
+        prepare_documentation(&config.root, documentation)?;
     }
     Ok(())
 }
@@ -138,13 +110,30 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         let Some(result) = console::config_screen::run(&root, target.clone(), active_tab)? else {
             return Ok(0);
         };
-        prepare_specification_root(&root, &result.yaml)?;
         let proposed = config::validate_text(&root, &result.yaml)?;
-        if let Some(documentation) = &proposed.manifest.project.documentation {
-            prepare_documentation(&root, documentation)?;
+        let current = workspace::get(&root)?;
+        let effective_target =
+            workspace::resolve_target(&proposed, current.as_ref(), result.target.as_deref())?;
+        if result.apply {
+            if let Some(target) = &effective_target {
+                if target.is_dir()
+                    && (proposed.manifest.layout == config::ProjectLayout::Single
+                        || config::local_repository(&proposed)?.is_some()
+                        || fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_some()))
+                {
+                    workspace::validate_checkout(&proposed, target)?;
+                    config::specification_directory_plan(
+                        &proposed,
+                        proposed.specification_root(target),
+                    )?;
+                }
+            }
         }
         let manifest = root.join(config::PROJECT_MANIFEST);
         result.save(&root)?;
+        if proposed.manifest.specification_location() == config::SpecificationLocation::Config {
+            prepare_specification_root(&proposed)?;
+        }
         if result.configure_profiles || !result.profile_hooks.is_empty() {
             let current = config::load(&root)?;
             if result.configure_profiles {
@@ -184,8 +173,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             continue;
         }
         if result.apply {
-            let target = result
-                .target
+            let target = effective_target
                 .as_ref()
                 .ok_or_else(|| err(2, "Select a target directory before applying"))?;
             let apply_args = Args {

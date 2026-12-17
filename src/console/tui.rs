@@ -437,6 +437,68 @@ impl Tui {
         }
     }
 
+    pub(super) fn confirm_specification_move(&mut self, preview: &[String]) -> Result<bool> {
+        if !self.specification_move_details(
+            "Specification Move Preview",
+            preview,
+            "Enter Continue  ·  Esc Cancel",
+        )? {
+            return Ok(false);
+        }
+        Ok(self.confirm(
+            "CONFIG",
+            "Move the listed specification files and update the workspace?",
+            &["Cancel", "Move specifications"],
+        )? == Some(1))
+    }
+
+    pub(super) fn specification_move_details(
+        &mut self,
+        title: &str,
+        lines: &[String],
+        controls: &str,
+    ) -> Result<bool> {
+        let text = lines.join("\n");
+        let controls = format!("↑/↓ Scroll  ·  PgUp/PgDn Page  ·  {controls}");
+        let mut scroll = 0u16;
+        loop {
+            let mut max_scroll = 0u16;
+            self.draw(|frame| {
+                let body = config_shell(frame, "CONFIG", &controls, "Specifications", "", title);
+                let block = theme::config_panel(TEAL);
+                let inner = block.inner(body);
+                frame.render_widget(block, body);
+                let regions = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(2), Constraint::Min(1)])
+                    .split(inner);
+                config_heading(frame, regions[0], title);
+                let lines = wrap_diagnostic(&text, regions[1].width.max(1) as usize);
+                max_scroll = lines
+                    .len()
+                    .saturating_sub(regions[1].height as usize)
+                    .min(u16::MAX as usize) as u16;
+                frame.render_widget(
+                    Paragraph::new(lines.join("\n"))
+                        .scroll((scroll.min(max_scroll), 0))
+                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                    regions[1],
+                );
+            })?;
+            match self.key()?.code {
+                KeyCode::Esc => return Ok(false),
+                KeyCode::Enter => return Ok(true),
+                KeyCode::Up => scroll = scroll.saturating_sub(1),
+                KeyCode::Down => scroll = scroll.saturating_add(1).min(max_scroll),
+                KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => scroll = scroll.saturating_add(10).min(max_scroll),
+                KeyCode::Home => scroll = 0,
+                KeyCode::End => scroll = max_scroll,
+                _ => {}
+            }
+        }
+    }
+
     pub fn confirm_config_exit(
         &mut self,
         tabs: &[&str],

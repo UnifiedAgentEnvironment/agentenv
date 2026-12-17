@@ -14,17 +14,49 @@ Path Configuration SHALL use a 50-character path navigation column and a details
 
 Path Settings SHALL show the relative path and display the resolved target directory below a blank line, wrapping long paths. Profile details and hooks SHALL be separated by a blank row. Skill details SHALL use a content-sized lower panel with aligned fields and an optional description below them. Three rows SHALL be reserved for the wrapped description even when it is absent.
 
+#### Scenario: Expand path settings
+
+- **WHEN** a user opens a path from the Path Configuration list
+- **THEN** the editor expands only that path and shows its relative and resolved paths in the details pane
+
 ### Requirement: Edit project settings
 
-Project Settings SHALL expose Information (ID, name, version), Agents, Environment variables, Specification, and Repository. Information values SHALL be edited through the detail pane. Boolean settings SHALL toggle with Space. Environment variables SHALL be addable and removable; selecting an entry SHALL allow its key and value to be edited. Specification SHALL expose Arc42 and ADR enablement and paths, plus Spec-Driven enablement and framework. Path-valued settings SHALL use the directory browser, which SHALL allow directory creation. Repository type SHALL offer GitHub, remote Git, and local sources. Repository Source SHALL use text input for GitHub/remote and a directory browser for local; Target Directory SHALL use the directory browser and allow directory creation. Optional empty values such as `ref` SHALL be omitted from saved YAML, not emitted as null.
+Project Settings SHALL expose Information (ID, Name, Project Layout, Version), Repository, Agents, Environment variables, and Specification in that order. Single Repository SHALL omit Repository and show the derived target in Information. The section navigation SHALL use 50 characters and the form SHALL occupy the remaining width.
 
-The Agents overview SHALL list active agents. Enter SHALL open a submenu for each supported agent. Selecting an agent SHALL show **Activate**, **Instructions**, and **Settings** in a compact upper panel. Activation SHALL add or remove that agent's ID in the manifest's `agents` sequence. A lower panel SHALL preview the selected file and scroll with Shift+Up/Down. Enter on a file SHALL open the multiline editor. Esc SHALL return to the preview with the edited text held in memory.
+#### Scenario: Use the settings form
 
-Agent file edits SHALL target the agent's root files under `.agentenv/agents/<agent-id>/`. Codex uses `AGENTS.md` and `config.toml`, and Claude Code uses `CLAUDE.md` and `settings.json`. Config SHALL validate edited settings in the agent's native format before saving. F2, Save & Exit, and Save & Apply SHALL persist the changed files with the manifest. Exit without Saving SHALL discard pending agent file changes.
+- **WHEN** the user opens a Project Settings section
+- **THEN** the detail pane aligns settings and values, edits Information fields, toggles Boolean values with Space, and allows environment variables to be added, removed, and edited by key and value
+- **AND** value editors and directory browsers temporarily occupy the form column and return to it after selection or cancellation
+- **AND** Specification exposes Arc42 and ADR enablement and paths plus Spec-Driven enablement and framework, with Space toggling enablement and Enter opening the relevant path or framework editor
 
-Project Settings SHALL use a 50-character section navigation column and a form column occupying the remaining width. The form SHALL align settings and values. Editors and directory browsers SHALL temporarily occupy the form column and return to it after selection or cancellation. Specification rows SHALL toggle enablement with Space and open the relevant path or framework editor with Enter.
+#### Scenario: Configure a split repository source or target
 
-The target directory SHALL be machine-local and SHALL NOT be serialized into `.agentenv/project.yaml`. For a local repository, the target SHALL immediately follow the selected Source directory, including when switching to the local type. The derived target SHALL be displayed read-only and no checkout SHALL be performed. For other repository types, changing repository or target settings SHALL offer to prepare the checkout. Project path selection SHALL be constrained to the target.
+- **WHEN** the user edits Repository in a split layout
+- **THEN** Repository Type offers GitHub, remote Git, and local sources, with text input for Git Source and a directory browser for local Source
+- **AND** the Target Directory browser supports directory creation and checkout preparation for Git sources, with optional unset fields such as `ref` omitted from the saved YAML
+- **AND** the local Source determines the read-only target immediately and requires no checkout preparation
+- **AND** target paths remain machine-local and Project Paths selection is constrained to the target
+
+#### Scenario: Configure a supported agent
+
+- **WHEN** the user opens Agents
+- **THEN** the overview lists active agents, and Enter opens a submenu for each supported agent with Activate, Instructions, and Settings in a compact upper panel
+- **AND** toggling Activate adds or removes the manifest agent ID
+- **AND** the lower panel previews the selected file and scrolls with Shift+Up/Down
+- **AND** Enter on a file opens the multiline editor and Esc returns to the preview with the edited text held in memory
+
+#### Scenario: Save or discard agent files
+
+- **WHEN** the user edits agent instructions or settings
+- **THEN** the editor targets `.agentenv/agents/<agent-id>/` with `AGENTS.md` and `config.toml` for Codex or `CLAUDE.md` and `settings.json` for Claude Code
+- **AND** it validates edited settings in the native format before saving
+- **AND** F2, Save & Exit, and Save & Apply persist changed files with the manifest, while Exit without Saving discards pending agent file changes
+
+#### Scenario: Configure two repositories
+
+- **WHEN** the user selects either split layout
+- **THEN** Repository is the second section and its source and target controls are available before Specification
 
 ### Requirement: Manage Marketplaces
 
@@ -33,6 +65,11 @@ The Marketplaces tab SHALL show configured entries by marketplace name and sourc
 The detail area SHALL reserve 14 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
 
 The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
+
+#### Scenario: Add a local Marketplace
+
+- **WHEN** a user adds a Marketplace and selects `local` as its type
+- **THEN** Source opens a directory browser, and the Marketplace catalog is refreshed after the source is saved
 
 ### Requirement: Configure project paths and scoped selections
 
@@ -44,9 +81,26 @@ Global plugin selection SHALL list plugins from registered Marketplaces and show
 
 The expanded path tree SHALL use short branches with a fixed left selection marker. Changing a parent selection SHALL reset its child selection to the first entry. Left and Right SHALL navigate between levels except while typing in an input field.
 
+#### Scenario: Browse a project path
+
+- **WHEN** a user adds a path beneath the selected target
+- **THEN** the browser permits navigation and directory creation only inside the target checkout
+
 ### Requirement: Save and apply configuration
 
-Config SHALL load existing values into the editor; if `.agentenv/project.yaml` is absent, it SHALL start from framework defaults. On save it SHALL validate and serialize the current public manifest shape, create required private project directories, and synchronize profile/hook selections. F2 SHALL save directly. The F10 exit dialog SHALL offer **Save & Exit**, **Save & Apply**, **Exit without Saving**, and **Continue Editing**. Save & Apply SHALL run the same reconciliation as `agentenv apply`. Invalid configuration SHALL keep the editor open and show the validation error. Saved sequences SHALL use two additional spaces of indentation, and `artefacts` SHALL contain only discovered catalog kinds.
+Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL use the same reconciliation as apply. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
+
+#### Scenario: Save, apply, or leave the editor
+
+- **WHEN** the user presses F2 or opens the F10 exit dialog
+- **THEN** F2 saves directly and F10 offers Save & Exit, Save & Apply, Exit without Saving, and Continue Editing
+- **AND** invalid configuration keeps the editor open with the validation error
+- **AND** saved block sequences use two additional spaces of indentation and `artefacts` contains only discovered catalog kinds
+
+#### Scenario: Save a portable public specification configuration
+
+- **WHEN** Dual Repository with location Code has been selected, the repository source and documentation paths are valid, and no target is selected
+- **THEN** Save & Exit records the layout and relative paths, and Save & Apply requests a valid target before reconciliation
 
 ### Requirement: Keep the TUI presentation consistent
 
@@ -56,9 +110,110 @@ The header SHALL show the application version in a muted color. The active tab a
 
 The footer SHALL show the Config ID, falling back to the configuration directory name when absent. New configurations SHALL set the ID automatically. The legend SHALL show Tab, Enter, F2, context-dependent F7 and F8, and F10 in that order. Ctrl+C SHALL open the exit dialog, and a completed save SHALL validate before returning to editing or exiting.
 
+#### Scenario: Resize the terminal
+
+- **WHEN** the terminal is resized while the configuration editor is open
+- **THEN** the editor redraws the view with the shared header and footer
+
 ### Requirement: Use shared progress and workspace views
 
 Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use the shared full-screen header/footer. Process views SHALL show steps on the left and details for the active step on the right, and SHALL remain open after completion until F10 or Esc. Workspace selection SHALL list loadable workspaces on the left and details for the selected workspace on the right; Enter loads the workspace, while F10 or Esc exits without loading.
+
+#### Scenario: An interactive process finishes
+
+- **WHEN** apply, doctor, or workspace cleanup finishes in the TUI
+- **THEN** the step list and active details remain visible until the user presses F10 or Esc
+
+### Requirement: Select a project layout
+
+Information SHALL show Project Layout after Name. Before the first save, it SHALL preselect Dual Repository and allow a one-time choice of layout for an unbound project. An existing registration SHALL supply its effective layout when the field is unset. The draft choice SHALL update the Repository section, target, and specification browser root. A saved layout SHALL be read-only.
+
+#### Scenario: Open a project without an explicit layout
+
+- **WHEN** a user opens a new or unregistered project with no `projectLayout`
+- **THEN** Information preselects Dual Repository and permits switching to Single Repository before the first save
+
+#### Scenario: Open a registered legacy project
+
+- **WHEN** a user opens a registered V2 project whose manifest omits `projectLayout`
+- **THEN** Information shows the registered or inferred layout as the value to save
+- **AND** saving records that layout explicitly
+
+#### Scenario: Select Single Repository
+
+- **WHEN** a user chooses Single Repository while creating a manifest
+- **THEN** the TUI displays the config directory as the derived target, hides Repository, and uses that root for Project Paths and specification directory pickers
+
+#### Scenario: Switch back before the first save
+
+- **WHEN** a user switches from a split layout to Single Repository and back while creating a manifest
+- **THEN** the editor restores the draft repository settings and resolves the effective target again
+
+#### Scenario: First save fixes the layout
+
+- **WHEN** F2, Save & Exit, or Save & Apply first saves an otherwise valid configuration
+- **THEN** the editor writes the selected or preselected layout and, for Dual Repository, the selected or preselected location
+- **AND** Project Layout is read-only in the resumed or reopened editor
+
+#### Scenario: Open a saved project and try to change the layout
+
+- **WHEN** the user selects Project Layout in a saved project
+- **THEN** the editor displays the effective layout read-only and directs the user to the manual repository migration procedure
+
+### Requirement: Edit specification location in Dual Repository
+
+Specification SHALL offer Specification Location with choices Config and Code only for Dual Repository. A new project SHALL default to Config. An established workspace SHALL use a dedicated move preview and explicit confirmation to change location. Canceling SHALL leave the saved value unchanged. Ordinary saves SHALL preserve the established location.
+
+#### Scenario: Configure Single Repository
+
+- **WHEN** the layout is Single Repository
+- **THEN** Specification Location is omitted and all specification paths use the common root
+
+#### Scenario: Choose an initial location
+
+- **WHEN** the user configures a new unsaved Dual Repository project
+- **THEN** Specification Location defaults to Config, can be set to Code, and determines the specification browser root
+
+#### Scenario: Save the specification location of a legacy project
+
+- **WHEN** an existing legacy manifest without a location is saved as Dual Repository
+- **THEN** the editor records its effective Config location and leaves any relocation to the move workflow
+
+#### Scenario: Change the location of an established Dual Repository project
+
+- **WHEN** the user chooses the other location in a registered workspace
+- **THEN** the editor presents a read-only specification move plan and asks for explicit confirmation
+- **AND** the file browsers continue to use the saved location until the move succeeds
+- **AND** cancellation or failed validation leaves the current location and files intact
+
+#### Scenario: Edit an established project without a local binding
+
+- **WHEN** the user tries to change a saved location with no registered target
+- **THEN** the editor directs the user to prepare and register the checkout with the current location before offering a move
+
+### Requirement: Browse specification paths within the owner root
+
+Directory pickers for Arc42, ADR, and configurable specification paths SHALL start within the effective specification root. They SHALL confine navigation and directory creation to that root and store relative paths. For Dual Repository with location Code, an unresolved or invalid target SHALL disable the picker and direct the user to Repository.
+
+#### Scenario: Browse public specification directories
+
+- **WHEN** the public specification layout has a valid target and the user edits an ADR, Arc42, or specification directory
+- **THEN** the picker uses that checkout as its root and saves only the relative selection
+
+#### Scenario: The public specification target is missing
+
+- **WHEN** the user opens a specification picker before the target is valid
+- **THEN** the editor directs the user to Repository and leaves the config folder untouched
+
+#### Scenario: The public specification target changes
+
+- **WHEN** the user subsequently selects a valid target or changes to a different valid target
+- **THEN** the next picker opens inside the newly resolved checkout
+
+#### Scenario: Browse the default private specification layout
+
+- **WHEN** the user opens an existing private specification directory picker
+- **THEN** it continues to use the config directory as its root
 
 ## Scenarios
 
@@ -66,16 +221,6 @@ Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use 
 
 - **WHEN** `agentenv config` starts in an empty directory
 - **THEN** it presents the three tabs with default settings, allows a target checkout to be prepared, and saves a valid `.agentenv/project.yaml` plus the required private project structure
-
-### Add a local Marketplace
-
-- **WHEN** a user adds a Marketplace and selects `local` as its type
-- **THEN** Source opens a directory browser, and the Marketplace catalog is refreshed after the source is saved
-
-### Browse a project path
-
-- **WHEN** a user adds a path beneath the selected target
-- **THEN** the browser permits navigation and directory creation only inside the target checkout
 
 ### Exit from the top-level view
 

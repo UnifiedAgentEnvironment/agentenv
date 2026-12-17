@@ -1,7 +1,9 @@
 use super::guidance::{self, read_optional};
 use super::skills;
-use super::state::{get, lock, save, CopyRecord, Link, Workspace};
-use crate::config::{canonical, git_source, inside, load, repository_source, Config, SpecSystem};
+use super::state::{get, lock, save, validate_binding, CopyRecord, Link, Workspace};
+use crate::config::{
+    canonical, git_source, inside, load, repository_source, Config, ProjectLayout, SpecSystem,
+};
 use crate::{err, Result};
 use std::collections::BTreeSet;
 use std::fs;
@@ -123,9 +125,117 @@ fn git_hooks_apply(target: &Path, previous: Option<&Path>, desired: Option<&Path
     Ok(())
 }
 
+/// Resolve an implied or explicitly chosen target without preparing a checkout.
+pub fn resolve_target(
+    config: &Config,
+    workspace: Option<&Workspace>,
+    requested: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    let bound = workspace.and_then(|workspace| workspace.target_root.as_deref());
+    let target = if config.manifest.layout == ProjectLayout::Single {
+        if let Some(requested) = requested {
+            if canonical(requested).ok().as_ref() != Some(&config.root) {
+                return Err(err(
+                    11,
+                    format!(
+                        "Single Repository target is the config directory {}.",
+                        config.root.display()
+                    ),
+                ));
+            }
+        }
+        Some(config.root.clone())
+    } else {
+        crate::config::local_repository(config)?.or_else(|| {
+            requested
+                .or(bound)
+                .map(|path| canonical(path).unwrap_or_else(|_| path.to_path_buf()))
+        })
+    };
+    if let Some(workspace) = workspace {
+        validate_binding(config, workspace, target.as_deref())?;
+    }
+    if config.manifest.layout == ProjectLayout::Dual && target.as_ref() == Some(&config.root) {
+        return Err(err(
+            11,
+            "Dual Repository requires a target separate from the config directory.",
+        ));
+    }
+    if let Some(repository) = &config.manifest.project.repository {
+        if repository.source_type != crate::config::MarketplaceType::Local
+            && git_directory(&config.root, "--git-common-dir")?.is_some()
+        {
+            if let Some(origin) = git_config(&config.root, &["--get", "remote.origin.url"])? {
+                if same_origin(&origin, &repository.source) {
+                    return Err(err(11, "Dual Repository requires separate Git repositories. The configuration checkout has the declared code origin."));
+                }
+            }
+        }
+    }
+    Ok(target)
+}
+
+fn git_directory(path: &Path, arg: &str) -> Result<Option<PathBuf>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--path-format=absolute", arg])
+        .output()
+        .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim())).map(Some)
+}
+
+pub fn validate_checkout(config: &Config, target: &Path) -> Result<()> {
+    if git_directory(target, "--show-toplevel")?.as_deref() != Some(target) {
+        return Err(err(
+            11,
+            format!(
+                "{} must be the root of an existing Git worktree.",
+                target.display()
+            ),
+        ));
+    }
+    repository_matches(target, config)
+}
+
 pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
+    if config.manifest.layout == ProjectLayout::Single {
+        return if target == config.root {
+            Ok(())
+        } else {
+            Err(err(
+                11,
+                format!(
+                    "Single Repository target must match config directory {}.",
+                    config.root.display()
+                ),
+            ))
+        };
+    }
+    if target == config.root {
+        return Err(err(
+            11,
+            "Dual Repository requires a target separate from the config directory.",
+        ));
+    }
+    if let Some(config_git) = git_directory(&config.root, "--git-common-dir")? {
+        if git_directory(target, "--git-common-dir")?.as_ref() == Some(&config_git) {
+            return Err(err(11, "Dual Repository requires separate Git repositories. Config and target share a Git common directory."));
+        }
+        if let (Some(config_origin), Some(target_origin)) = (
+            git_config(&config.root, &["--get", "remote.origin.url"])?,
+            git_config(target, &["--get", "remote.origin.url"])?,
+        ) {
+            if same_origin(&config_origin, &target_origin) {
+                return Err(err(11, "Dual Repository requires separate Git repositories. Config and target have the same origin."));
+            }
+        }
+    }
     if let Some(local) = crate::config::local_repository(config)? {
-        if canonical(target)? != local {
+        if target != local {
             return Err(err(
                 11,
                 "Target does not match the configured local repository",
@@ -135,6 +245,51 @@ pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
     } else {
         remote_matches(target, &repository_source(config)?)
     }
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    a == b
+        || git_source(a)
+            .ok()
+            .zip(git_source(b).ok())
+            .is_some_and(|(a, b)| a.repository == b.repository)
+}
+
+pub(super) fn ignored_specification_paths(config: &Config, target: &Path) -> Result<Vec<String>> {
+    if !config.manifest.specification_in_checkout() {
+        return Ok(Vec::new());
+    }
+    let mut ignored = Vec::new();
+    for (_, relative) in crate::config::specification_trees(config) {
+        let output = Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(target)
+            .args(["check-ignore", "--no-index", "--", &format!("{relative}/")])
+            .output()
+            .map_err(|error| {
+                err(
+                    11,
+                    format!("Cannot inspect specification exclusions: {error}"),
+                )
+            })?;
+        match output.status.code() {
+            Some(0) if !ignored.iter().any(|entry| entry == relative) => {
+                ignored.push(relative.to_owned())
+            }
+            Some(0 | 1) => {}
+            _ => {
+                return Err(err(
+                    11,
+                    format!(
+                        "Cannot inspect specification exclusion for {relative}: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(ignored)
 }
 
 pub(super) fn remote_matches(target: &Path, expected: &str) -> Result<()> {
@@ -189,12 +344,17 @@ pub(super) fn project_roots(config: &Config, target: &Path) -> Result<Vec<PathBu
 
 pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &Path) -> Vec<Link> {
     let mut result = Vec::new();
+    if config.manifest.specification_in_checkout() {
+        return result;
+    }
     if config.manifest.project.specification.enabled
         && config.manifest.project.specification.system == SpecSystem::Openspec
     {
         for root in roots {
             result.push(Link::new(
-                config.spec_dir.clone(),
+                config
+                    .root
+                    .join(&config.manifest.project.specification.path),
                 root.join(&config.manifest.project.specification.path),
                 target,
                 true,
@@ -208,9 +368,6 @@ pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &P
                 continue;
             }
             let source = config.root.join(&document.path);
-            if !source.is_dir() {
-                continue;
-            }
             for root in roots {
                 result.push(Link::new(
                     source.clone(),
@@ -223,6 +380,20 @@ pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &P
         }
     }
     result
+        .iter()
+        .enumerate()
+        .filter(|(index, link)| {
+            !result.iter().enumerate().any(|(other, parent)| {
+                link.target
+                    .strip_prefix(&parent.target)
+                    .is_ok_and(|suffix| {
+                        parent.source.join(suffix) == link.source
+                            && (parent.target != link.target || other < *index)
+                    })
+            })
+        })
+        .map(|(_, link)| link.clone())
+        .collect()
 }
 
 pub(super) fn tracked(target: &Path, relative: &Path) -> Result<bool> {
@@ -389,7 +560,7 @@ pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn shared_exclusions(target: &Path) -> bool {
+pub(super) fn shared_exclusions(target: &Path) -> bool {
     let output = Command::new("git")
         .arg("-C")
         .arg(target)
@@ -405,7 +576,7 @@ fn shared_exclusions(target: &Path) -> bool {
     })
 }
 
-fn updated_exclusions(
+pub(super) fn updated_exclusions(
     path: &Path,
     desired: &BTreeSet<String>,
     previous: &BTreeSet<String>,
@@ -491,7 +662,7 @@ fn symlink_destination(link: &Link) -> PathBuf {
     relative
 }
 
-fn link_matches(link: &Link) -> bool {
+pub(super) fn link_matches(link: &Link) -> bool {
     fs::read_link(&link.target).is_ok_and(|value| value == symlink_destination(link))
 }
 
@@ -557,7 +728,7 @@ fn ensure_parent(path: &Path) -> Result<()> {
         .map_err(|e| err(14, format!("Cannot prepare {}: {e}", path.display())))
 }
 
-fn create_link(link: &Link) -> Result<()> {
+pub(super) fn create_link(link: &Link) -> Result<()> {
     ensure_parent(&link.target)?;
     let source = symlink_destination(link);
     #[cfg(unix)]
@@ -628,7 +799,7 @@ pub(crate) fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> 
     Ok(())
 }
 
-fn remove_link(link: &Link) -> Result<()> {
+pub(super) fn remove_link(link: &Link) -> Result<()> {
     #[cfg(unix)]
     let result = fs::remove_file(&link.target);
     #[cfg(windows)]
@@ -645,10 +816,10 @@ fn remove_link(link: &Link) -> Result<()> {
     })
 }
 
-struct FileEdit {
-    path: PathBuf,
-    previous: Option<String>,
-    next: Option<String>,
+pub(super) struct FileEdit {
+    pub path: PathBuf,
+    pub previous: Option<String>,
+    pub next: Option<String>,
 }
 
 struct CopyEdit {
@@ -697,18 +868,8 @@ pub fn apply_with_progress(
     if !target.is_dir() {
         return Err(err(11, "Setup target must be a directory"));
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&target)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| err(11, format!("Cannot run git: {e}")))?;
-    if !output.status.success()
-        || canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))? != target
-    {
-        return Err(err(11, format!("Setup target {} is not the Git worktree root. Pass the repository root directory to --target.", target.display())));
-    }
-    repository_matches(&target, &config)?;
+    validate_binding(&config, workspace, Some(&target))?;
+    validate_checkout(&config, &target)?;
     let _guard = if dry_run {
         None
     } else {
@@ -716,12 +877,30 @@ pub fn apply_with_progress(
     };
     let latest = get(&config.root)?;
     let workspace = latest.as_ref().unwrap_or(workspace);
-    if workspace
-        .target_root
-        .as_ref()
-        .is_some_and(|previous| previous != &target)
-    {
-        return Err(err(10, "This private project is already bound to another checkout. Use that checkout, or remove its machine-local workspace state after reviewing existing links before binding a new target."));
+    validate_binding(&config, workspace, Some(&target))?;
+    let specification_root = config.specification_root(&target);
+    let directories = crate::config::specification_directory_plan(&config, specification_root)?;
+    let mut changes = Vec::new();
+    if dry_run {
+        changes.push(format!(
+            "Project layout: {:?}; specification root: {}",
+            config.manifest.layout,
+            specification_root.display()
+        ));
+    }
+    for directory in &directories {
+        changes.push(format!(
+            "Create specification directory {}",
+            directory.display()
+        ));
+    }
+    for path in ignored_specification_paths(&config, &target)? {
+        changes.push(format!(
+            "Git excludes the repository-owned specification path {path}"
+        ));
+    }
+    if !dry_run {
+        crate::config::prepare_specification_directories(&config, specification_root)?;
     }
     progress("Resolving project paths and profiles")?;
     let roots = project_roots(&config, &target)?;
@@ -755,7 +934,6 @@ pub fn apply_with_progress(
     )?;
     let desired = specification_links(&config, &roots, &target);
     let exclude = exclude_path(&target)?;
-    let mut changes = Vec::new();
     if dry_run {
         for scope in &resolved.selections {
             changes.push(format!(
@@ -766,6 +944,9 @@ pub fn apply_with_progress(
         }
     }
     let mut exclusions = BTreeSet::new();
+    if config.manifest.layout == ProjectLayout::Single {
+        exclusions.insert("/.agents/".into());
+    }
     progress("Comparing managed links")?;
     for link in &desired {
         validate_link(link, &workspace.links, &target)?;
@@ -910,6 +1091,9 @@ pub fn apply_with_progress(
 
     let mut updated = workspace.clone();
     updated.repository_source = repository_source(&config)?;
+    updated.project_layout = config.manifest.layout;
+    updated.specification_location = (updated.project_layout == ProjectLayout::Dual)
+        .then(|| config.manifest.specification_location());
     updated.manifest_digest = config.digest.clone();
     updated.target_root = Some(target.clone());
     updated.project_roots = roots;

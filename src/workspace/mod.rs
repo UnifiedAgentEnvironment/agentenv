@@ -1,18 +1,20 @@
 mod diagnostics;
 mod guidance;
 mod mapping;
+mod relocation;
 mod skills;
 mod state;
 
 pub(crate) use diagnostics::check_installed;
 pub use diagnostics::{doctor, doctor_installed, doctor_with_progress};
 pub(crate) use mapping::exclude_agent_homes;
-pub use mapping::{apply, apply_with_progress};
+pub use mapping::{apply, apply_with_progress, resolve_target, validate_checkout};
 pub(crate) use mapping::{read_copy, validate_parent, write_copy};
+pub use relocation::{execute_specification_move, plan_specification_move};
 pub(crate) use skills::{description_in_source, skill_metadata};
 pub use state::{
     cleanup, cleanup_with_progress, discover, get, id, init, list, path_status, preview, state_dir,
-    Link, Workspace,
+    validate_binding, Link, Workspace,
 };
 
 fn available_config(config: &crate::config::Config) -> crate::config::Config {

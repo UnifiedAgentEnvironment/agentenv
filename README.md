@@ -109,6 +109,18 @@ To move an existing V1 project to the V2 contract, move its manifest to `.agente
 
 Running `agentenv` without arguments displays the grouped command help.
 
+## Project layout and specification location
+
+Under **Project Settings → Information**, **Project Layout** defaults to **Dual Repository**. Choose **Single Repository** before the first save to make the config directory the target. For a single repository, run `agentenv apply PROJECT_CONFIG_DIR` from an existing Git worktree root. The code, configuration, and specification share that root, and the two agent settings placeholders expand to the same canonical path. The layout is read-only after saving.
+
+For Dual Repository, set the source and target under **Repository**. **Specification → Specification Location** defaults to **Config** and can be set to **Code**. The directory pickers for OpenSpec, Arc42, and ADR use the specification root. Spec Kit uses `.specify/` and `specs/` at that same root. `agentenv --json apply --dry-run` reports the layout and the planned work. Once applied, `doctor` checks the recorded layout, location, and target.
+
+To change the location of an applied Dual Repository workspace, save or discard any other edits first. Commit or put aside pending tracked and untracked changes in both checkouts. Select the other **Specification Location**, scroll through the preview, and confirm the move. AgentEnv moves only the enabled specification and documentation trees and updates their links, local exclusions, manifest location, and registration. Review the content before putting it in the code repository. The Git index and history remain under the team's control. When moving Code to Config, review and stage the indicated code-side deletions before ordinary apply or doctor.
+
+If a relocation reports a recovery record, stop working in both checkouts and retain the listed source backup and destination stage. The record lists ordered rename, projection, and metadata operations, the number completed, and any in-flight operation. Review and reverse completed effects in reverse order, verifying both endpoints of any in-flight operation and restoring original files, links, exclusions, and workspace state from the record. After reviewing the restored state, move the recovery record aside and run `doctor`. Keep the backups until the checks pass. If the record shows the relocation committed successfully, verify the new state and finish removing the recorded staging directories. On other machines with an old registration, review and retire old managed links and their exclusively owned exclusions before accepting the migrated files and establishing the new local registration.
+
+A repository topology change is a manual migration. Start from clean checkouts and back up the manifest, ignored content, workspace record, and local exclusions. Move the relevant files and manage any repository or history merge separately. Retire only old managed artifacts that match their records, then register the prepared checkout under its new layout and verify with apply dry-run and doctor.
+
 ## Configure `.agentenv/project.yaml`
 
 `agentenv config PROJECT_CONFIG_DIR` prepares a `skills/` directory and saves a starting manifest and the selected specification directories for a new project. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
@@ -116,8 +128,9 @@ Running `agentenv` without arguments displays the grouped command help.
 The runnable demo is in [`examples/demo/config-repo`](examples/demo/config-repo); [`project-full.example.yaml`](examples/demo/project-full.example.yaml) shows all manifest sections and scoped profiles.
 
 ```yaml
-kind: project
 apiVersion: uae@v2
+projectLayout: dual
+specificationLocation: config
 id: example
 name: Example
 version: 1.0.0
@@ -294,4 +307,4 @@ Start the agent with `agentenv start codex` after loading a workspace, or choose
 
 See the [manifest contract](openspec/specs/project-manifest/spec.md) and [standalone skill contract](openspec/specs/standalone-skills/spec.md).
 
-Copyright © 2026 Stefan Bechtold. Alle Rechte vorbehalten.
+Copyright © 2026 Stefan Bechtold. All rights reserved.

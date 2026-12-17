@@ -1,5 +1,5 @@
 use super::diagnostics::ConfigSource;
-use super::source::{canonical, git_source, private_path, safe_relative};
+use super::source::{canonical, git_source, safe_relative};
 use super::types::*;
 use super::version::valid_constraint;
 use crate::{err, ErrorContext, Result};
@@ -218,13 +218,15 @@ pub fn public_manifest(value: Value) -> Value {
         plugins.unwrap_or_else(|| Value::Sequence(Vec::new())),
     );
     let mut previous = std::mem::take(root);
+    previous.remove(yaml_key("kind"));
     let mut ordered = Mapping::new();
     for field in [
-        "kind",
         "apiVersion",
         "id",
         "name",
         "version",
+        "projectLayout",
+        "specificationLocation",
         "agents",
         "environmentVariables",
         "specification",
@@ -564,14 +566,6 @@ fn validate_profiles(
 }
 
 pub fn load(root: &Path) -> Result<Config> {
-    load_with_missing_spec_directory(root, false)
-}
-
-pub fn load_for_apply(root: &Path) -> Result<Config> {
-    load_with_missing_spec_directory(root, true)
-}
-
-fn load_with_missing_spec_directory(root: &Path, allow_missing: bool) -> Result<Config> {
     let root = canonical(root).map_err(|error| {
         err(11, error.message)
             .titled("Project configuration error")
@@ -600,15 +594,15 @@ fn load_with_missing_spec_directory(root: &Path, allow_missing: bool) -> Result<
                 )),
             })
     })?;
-    parse_bytes(root, &bytes, allow_missing)
+    parse_bytes(root, &bytes)
 }
 
 pub fn validate_text(root: &Path, text: &str) -> Result<Config> {
     let root = canonical(root)?;
-    parse_bytes(root, text.as_bytes(), false)
+    parse_bytes(root, text.as_bytes())
 }
 
-fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> Result<Config> {
+fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
     let path = root.join(super::PROJECT_MANIFEST);
     let text = String::from_utf8_lossy(bytes);
     let diagnostic = ConfigSource::new(&path, &text);
@@ -628,13 +622,13 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
     } else {
         direct.map_err(|e| diagnostic.syntax(e))?
     };
-    if manifest.kind != "project" {
+    if let Some(kind) = manifest.kind.as_deref().filter(|kind| *kind != "project") {
         return Err(diagnostic.issue(
             "kind",
-            &manifest.kind,
-            "project",
-            "project.yaml must use kind: project",
-            "Set kind: project in project.yaml.",
+            kind,
+            "omitted",
+            "Unsupported legacy manifest kind",
+            "Remove kind from project.yaml.",
         ));
     }
     if manifest.api_version != super::API_VERSION {
@@ -677,64 +671,87 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
             "Use a value such as 0.1.0.",
         ));
     }
-    let repository = &manifest.project.repository;
-    match repository.source_type {
-        MarketplaceType::Marketplace => {
-            return Err(crate::err(11, "Marketplace is only supported for skills"))
-        }
-        MarketplaceType::Local => {
-            if repository.source.trim().is_empty() {
-                return Err(diagnostic.issue("project.repository.source", "(empty)", "a local directory path", "Local repository source is empty", "Set source to a path relative to the private project, an absolute path, or a home-relative path."));
-            }
-            if repository.reference.is_some() {
-                return Err(diagnostic.issue(
-                    "project.repository.ref",
-                    repository.reference.as_deref().unwrap_or(""),
-                    "no ref for a local repository",
-                    "Local repository cannot set ref",
-                    "Remove ref or use a Git-backed repository type.",
-                ));
+    if manifest.layout == ProjectLayout::Single {
+        for (field, present) in [
+            ("project.repository", manifest.project.repository.is_some()),
+            (
+                "specificationLocation",
+                manifest.specification_location.is_some(),
+            ),
+        ] {
+            if present {
+                return Err(diagnostic.issue(field, "set", "omitted", format!("{field} is not available in a single repository"), format!("Remove {field}. The config directory is also the code and specification root.")));
             }
         }
-        MarketplaceType::Github | MarketplaceType::Remote => {
-            let parsed = git_source(&repository.source).map_err(|e| {
-                diagnostic.issue(
-                    "project.repository.source",
-                    &repository.source,
-                    if repository.source_type == MarketplaceType::Github {
-                        "owner/repo"
-                    } else {
-                        "a Git URL"
-                    },
-                    format!("Invalid project.repository.source: {}", e.message),
-                    "Set source to a valid Git source for the selected type.",
-                )
-            })?;
-            let shorthand = !parsed.source.contains("://") && !parsed.source.starts_with("git@");
-            if (repository.source_type == MarketplaceType::Github && !shorthand)
-                || (repository.source_type == MarketplaceType::Remote && shorthand)
-            {
-                return Err(diagnostic.issue(
-                    "project.repository.source",
-                    &repository.source,
-                    if repository.source_type == MarketplaceType::Github {
-                        "owner/repo"
-                    } else {
-                        "a Git URL"
-                    },
-                    "Repository source does not match its type",
-                    "Use type: github for owner/repo or type: remote for a Git URL.",
-                ));
+    } else if manifest.project.repository.is_none() {
+        return Err(diagnostic.issue(
+            "project.repository",
+            "(missing)",
+            "a repository declaration",
+            "Dual repository requires project.repository",
+            "Select the repository type and source.",
+        ));
+    }
+    if let Some(repository) = &manifest.project.repository {
+        match repository.source_type {
+            MarketplaceType::Marketplace => {
+                return Err(crate::err(11, "Marketplace is only supported for skills"))
             }
-            if let Some(reference) = &repository.reference {
-                if reference.is_empty() || parsed.reference.is_some() {
+            MarketplaceType::Local => {
+                if repository.source.trim().is_empty() {
+                    return Err(diagnostic.issue("project.repository.source", "(empty)", "a local directory path", "Local repository source is empty", "Set source to a path relative to the private project, an absolute path, or a home-relative path."));
+                }
+                if repository.reference.is_some() {
                     return Err(diagnostic.issue(
                         "project.repository.ref",
-                        reference,
-                        "a nonempty Git ref specified in source or ref, but not both",
-                        "Repository ref is empty or duplicated",
-                        "Keep one nonempty ref in either source or ref.",
+                        repository.reference.as_deref().unwrap_or(""),
+                        "no ref for a local repository",
+                        "Local repository cannot set ref",
+                        "Remove ref or use a Git-backed repository type.",
                     ));
+                }
+            }
+            MarketplaceType::Github | MarketplaceType::Remote => {
+                let parsed = git_source(&repository.source).map_err(|e| {
+                    diagnostic.issue(
+                        "project.repository.source",
+                        &repository.source,
+                        if repository.source_type == MarketplaceType::Github {
+                            "owner/repo"
+                        } else {
+                            "a Git URL"
+                        },
+                        format!("Invalid project.repository.source: {}", e.message),
+                        "Set source to a valid Git source for the selected type.",
+                    )
+                })?;
+                let shorthand =
+                    !parsed.source.contains("://") && !parsed.source.starts_with("git@");
+                if (repository.source_type == MarketplaceType::Github && !shorthand)
+                    || (repository.source_type == MarketplaceType::Remote && shorthand)
+                {
+                    return Err(diagnostic.issue(
+                        "project.repository.source",
+                        &repository.source,
+                        if repository.source_type == MarketplaceType::Github {
+                            "owner/repo"
+                        } else {
+                            "a Git URL"
+                        },
+                        "Repository source does not match its type",
+                        "Use type: github for owner/repo or type: remote for a Git URL.",
+                    ));
+                }
+                if let Some(reference) = &repository.reference {
+                    if reference.is_empty() || parsed.reference.is_some() {
+                        return Err(diagnostic.issue(
+                            "project.repository.ref",
+                            reference,
+                            "a nonempty Git ref specified in source or ref, but not both",
+                            "Repository ref is empty or duplicated",
+                            "Keep one nonempty ref in either source or ref.",
+                        ));
+                    }
                 }
             }
         }
@@ -972,7 +989,7 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
         diagnostic.issue(
             "project.specification.path",
             spec_path.as_str(),
-            "one private-root directory name",
+            "one directory name relative to the specification root",
             error.message,
             "Use openspec or .specify as a single directory name.",
         )
@@ -981,8 +998,8 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
         return Err(diagnostic.issue(
             "project.specification.path",
             spec_path.as_str(),
-            "one private-root directory name",
-            "project.specification.path must name one directory in the private project root",
+            "one directory name relative to the specification root",
+            "project.specification.path must name one directory under the specification root",
             "Use openspec or .specify as a single directory name.",
         ));
     }
@@ -991,25 +1008,10 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
             "project.specification.path",
             spec_path.as_str(),
             ".specify",
-            "Spec Kit requires project.specification.path: .specify in the private project root.",
+            "Spec Kit requires project.specification.path: .specify under the specification root.",
             "Set path: .specify and create that directory.",
         ));
     }
-    let spec_dir = if manifest.project.specification.enabled
-        && !(allow_missing && !root.join(spec_path).exists())
-    {
-        private_path(&root, spec_path, true).map_err(|error| {
-            diagnostic.issue(
-                "project.specification.path",
-                spec_path.as_str(),
-                "an existing private specification directory",
-                error.message,
-                "Create the directory inside the private project or correct specification.path.",
-            )
-        })?
-    } else {
-        root.join(spec_path)
-    };
     if let Some(documentation) = &manifest.project.documentation {
         for (name, entry) in [("arc42", &documentation.arc42), ("adr", &documentation.adr)] {
             let relative =
@@ -1018,9 +1020,9 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
                         diagnostic.issue(
                             &format!("project.documentation.{name}.path"),
                             &entry.path,
-                            "a private-root-relative directory",
+                            "a specification-root-relative directory",
                             error.message,
-                            "Choose a directory below the project configuration root.",
+                            "Choose a directory below the specification root.",
                         )
                     },
                 )?;
@@ -1033,16 +1035,6 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
                     "Choose a directory.",
                 ));
             }
-            let candidate = root.join(&relative);
-            if candidate.exists() && !canonical(&candidate)?.starts_with(&root) {
-                return Err(diagnostic.issue(
-                    &format!("project.documentation.{name}.path"),
-                    &entry.path,
-                    "a directory inside the private project",
-                    "Documentation path escapes the private project",
-                    "Choose a directory below the project configuration root.",
-                ));
-            }
         }
     }
     let digest = format!("{:x}", Sha256::digest(bytes));
@@ -1050,7 +1042,6 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8], allow_missing: bool) -> R
         root,
         manifest,
         digest,
-        spec_dir,
     })
 }
 

@@ -40,7 +40,7 @@ impl ConfigResult {
         validate_parent(&manifest, root)?;
         let original_manifest = read_copy(&manifest)?;
         if original_manifest.as_deref() != Some(self.yaml.as_bytes()) {
-            files.push((manifest, original_manifest, self.yaml.as_bytes()));
+            files.push((manifest, original_manifest.clone(), self.yaml.as_bytes()));
         }
         for (path, original, _) in &files {
             validate_parent(path, root)?;
@@ -53,6 +53,28 @@ impl ConfigResult {
                     ),
                 ));
             }
+        }
+
+        let proposed = config::validate_text(root, &self.yaml)?;
+        if original_manifest.is_some() {
+            let previous: Value = serde_yaml::from_slice(
+                original_manifest.as_deref().unwrap_or_default(),
+            )
+            .map_err(|error| err(11, format!("Cannot read current project.yaml: {error}")))?;
+            if (get(&previous, "projectLayout").is_some()
+                && single_repository(&previous)
+                    != (proposed.manifest.layout == config::ProjectLayout::Single))
+                || (!single_repository(&previous)
+                    && proposed.manifest.layout == config::ProjectLayout::Dual
+                    && specification_in_code(&previous)
+                        != (proposed.manifest.specification_location()
+                            == config::SpecificationLocation::Code))
+            {
+                return Err(err(14, "Saved project layout and specification location changed. Reopen config. Use the specification relocation workflow to change an established location."));
+            }
+        }
+        if let Some(current) = crate::workspace::get(root)? {
+            crate::workspace::resolve_target(&proposed, Some(&current), self.target.as_deref())?;
         }
 
         let mut applied = 0;
@@ -175,7 +197,7 @@ fn default_manifest(root: &Path) -> String {
             }
         })
         .collect::<String>();
-    format!("kind: project\napiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
+    format!("apiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
 }
 
 fn key(name: &str) -> Value {
@@ -677,8 +699,46 @@ fn marketplace_signature(entry: &Value) -> String {
     )
 }
 
+fn single_repository(yaml: &Value) -> bool {
+    get(yaml, "projectLayout").and_then(Value::as_str) == Some("single")
+}
+
+fn specification_in_code(yaml: &Value) -> bool {
+    !single_repository(yaml)
+        && get(yaml, "specificationLocation").and_then(Value::as_str) == Some("code")
+}
+
+fn specification_root_for_editor(
+    root: &Path,
+    yaml: &Value,
+    target: Option<&Path>,
+) -> Result<PathBuf> {
+    if !specification_in_code(yaml) {
+        return Ok(root.to_path_buf());
+    }
+    let target =
+        target.ok_or_else(|| err(11, "Choose and prepare a valid target in Repository first."))?;
+    let target = config::canonical(target)?;
+    let text = serde_yaml::to_string(yaml).map_err(|e| err(11, e.to_string()))?;
+    let config = config::validate_text(root, &text)?;
+    crate::workspace::validate_checkout(&config, &target)?;
+    Ok(target)
+}
+
 fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<String> {
     let mut snapshot = yaml.clone();
+    if let Some(map) = snapshot.as_mapping_mut() {
+        map.entry(key("projectLayout")).or_insert(key("dual"));
+        if single_repository(yaml) {
+            map.remove(key("specificationLocation"));
+            if let Some(project) = map.get_mut(key("project")).and_then(Value::as_mapping_mut) {
+                project.remove(key("repository"));
+            }
+        } else {
+            map.entry(key("specificationLocation"))
+                .or_insert(key("config"));
+        }
+    }
     if let Some(markets) = snapshot
         .get_mut(key("marketplaces"))
         .and_then(Value::as_sequence_mut)
@@ -808,30 +868,35 @@ fn prepare_checkout(
     yaml: &Value,
     target: &mut Option<PathBuf>,
 ) -> Result<bool> {
-    let local = get(yaml, "project")
-        .and_then(|p| get(p, "repository"))
-        .filter(|r| get(r, "type").and_then(Value::as_str) == Some("local"))
-        .and_then(|r| get(r, "source"))
-        .map(string);
-    if let Some(source) = local {
-        *target = Some(config::local_repository_path(root, &source)?);
+    if single_repository(yaml) || repository_is_local(yaml) {
+        sync_local_target(root, yaml, target);
         return Ok(false);
     }
     let Some(chosen) = target.as_ref() else {
         return Ok(false);
     };
+    if chosen.is_dir() && fs::read_dir(chosen).is_ok_and(|mut entries| entries.next().is_some()) {
+        // Existing worktrees need validation, not checkout preparation.
+        return Ok(false);
+    }
+    let text = serialize_project_config(yaml, &[])?;
+    let proposed = config::validate_text(root, &text)?;
+    let registered = crate::workspace::get(root)?;
+    crate::workspace::resolve_target(&proposed, registered.as_ref(), Some(chosen))?;
     if tui.confirm(
         "CONFIG",
         "Prepare the repository checkout now?",
-        &["Checkout now", "Later"],
-    )? != Some(0)
+        &["Later", "Checkout now"],
+    )? != Some(1)
     {
         return Ok(false);
     }
-    let text = serde_yaml::to_string(yaml).map_err(|e| err(11, e.to_string()))?;
-    let result = config::validate_text(root, &text)
-        .and_then(|current| config::repository_source(&current))
-        .and_then(|source| project::checkout::ensure_checkout(chosen, &source));
+    let result = config::repository_source(&proposed)
+        .and_then(|source| project::checkout::ensure_checkout(chosen, &source))
+        .and_then(|(actual, changes)| {
+            crate::workspace::validate_checkout(&proposed, &actual)?;
+            Ok((actual, changes))
+        });
     match result {
         Ok((actual, _)) => {
             *target = Some(actual);
@@ -853,7 +918,9 @@ fn repository_is_local(yaml: &Value) -> bool {
 }
 
 fn sync_local_target(root: &Path, yaml: &Value, target: &mut Option<PathBuf>) {
-    if repository_is_local(yaml) {
+    if single_repository(yaml) {
+        *target = Some(root.to_path_buf());
+    } else if repository_is_local(yaml) {
         *target = get(yaml, "project")
             .and_then(|project| get(project, "repository"))
             .and_then(|repository| get(repository, "source"))
@@ -2706,6 +2773,8 @@ enum FormTarget {
 enum ChoiceTarget {
     RepositoryType,
     SpecificationFramework,
+    ProjectLayout,
+    SpecificationLocation,
     MarketplaceType(usize),
     SkillType(Option<usize>, usize),
     SkillMarketplace(Option<usize>, usize),
@@ -2822,10 +2891,18 @@ enum InspectorState {
 fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) -> Vec<String> {
     let project = get(yaml, "project");
     match section {
-        0 => ["ID", "Name", "Version"]
-            .iter()
-            .map(|field| (*field).to_owned())
-            .collect(),
+        0 => {
+            let mut rows = vec![
+                "ID".into(),
+                "Name".into(),
+                "Project Layout".into(),
+                "Version".into(),
+            ];
+            if single_repository(yaml) {
+                rows.push("Target Directory".into());
+            }
+            rows
+        }
         1 => Vec::new(),
         2 => {
             let mut rows = project
@@ -2864,7 +2941,7 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                 .and_then(|value| get(value, "enabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            vec![
+            let mut rows = vec![
                 format!("{}  Arc42", if enabled("arc42") { "[✓]" } else { "[ ]" }),
                 format!("{}  ADR", if enabled("adr") { "[✓]" } else { "[ ]" }),
                 format!(
@@ -2872,7 +2949,12 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                     if spec_enabled { "[✓]" } else { "[ ]" },
                     framework
                 ),
-            ]
+                "Specification Path".into(),
+            ];
+            if !single_repository(yaml) {
+                rows.insert(0, "Specification Location".into());
+            }
+            rows
         }
         _ if repository_is_local(yaml) => {
             vec![
@@ -2901,12 +2983,27 @@ fn setting_value_preview(
     let project = get(yaml, "project");
     match section {
         0 => {
-            let field = ["id", "name", "version"][row.min(2)];
-            let title = ["Project ID", "Project name", "Version"][row.min(2)];
-            (
-                title.into(),
-                vec![get(yaml, field).map(string).unwrap_or_default()],
-            )
+            let (title, value) = match row {
+                2 => (
+                    "Project Layout",
+                    if single_repository(yaml) {
+                        "Single Repository".into()
+                    } else {
+                        "Dual Repository".into()
+                    },
+                ),
+                4 => (
+                    "Target Directory",
+                    target
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default(),
+                ),
+                row => {
+                    let field = ["id", "name", "", "version"][row.min(3)];
+                    (field, get(yaml, field).map(string).unwrap_or_default())
+                }
+            };
+            (title.into(), vec![value])
         }
         1 => (String::new(), Vec::new()),
         2 => {
@@ -3062,16 +3159,24 @@ fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path
             rows.iter()
                 .enumerate()
                 .map(|(index, label)| {
-                    let value = match index {
-                        0 | 1 => project
-                            .and_then(|project| get(project, "documentation"))
-                            .and_then(|docs| get(docs, if index == 0 { "arc42" } else { "adr" }))
+                    let offset = usize::from(!single_repository(yaml));
+                    let value = match index.checked_sub(offset) {
+                        None => {
+                            if specification_in_code(yaml) {
+                                "Code".into()
+                            } else {
+                                "Config".into()
+                            }
+                        }
+                        Some(i @ (0 | 1)) => project
+                            .and_then(|p| get(p, "documentation"))
+                            .and_then(|docs| get(docs, if i == 0 { "arc42" } else { "adr" }))
                             .and_then(|doc| get(doc, "path"))
                             .map(string)
                             .unwrap_or_default(),
-                        _ => project
-                            .and_then(|project| get(project, "specification"))
-                            .and_then(|spec| get(spec, "type"))
+                        Some(i) => project
+                            .and_then(|p| get(p, "specification"))
+                            .and_then(|spec| get(spec, if i == 2 { "type" } else { "path" }))
                             .map(string)
                             .unwrap_or_default(),
                     };
@@ -3232,6 +3337,15 @@ fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
 }
 
 fn set_specification_path(yaml: &mut Value, group: &str, path: String) {
+    if group == "specification" {
+        if let Some(spec) = get_mut(yaml, "project")
+            .and_then(|p| get_mut(p, "specification"))
+            .and_then(Value::as_mapping_mut)
+        {
+            spec.insert(key("path"), key(&path));
+        }
+        return;
+    }
     if let Some(document) = get_mut(yaml, "project")
         .and_then(|project| get_mut(project, "documentation"))
         .and_then(|documentation| get_mut(documentation, group))
@@ -3258,6 +3372,19 @@ fn set_repository_source(
     sync_local_target(root, yaml, target);
 }
 
+fn specification_relocation(
+    tui: &mut Tui,
+    root: &Path,
+    location: config::SpecificationLocation,
+) -> Result<Option<Vec<String>>> {
+    let move_plan = crate::workspace::plan_specification_move(root, location)?;
+    if !tui.confirm_specification_move(&move_plan.preview())? {
+        return Ok(None);
+    }
+    crate::workspace::execute_specification_move(&move_plan)?;
+    Ok(Some(move_plan.pending_code_deletions()))
+}
+
 pub fn run(
     root: &Path,
     initial_target: Option<PathBuf>,
@@ -3271,7 +3398,13 @@ pub fn run(
     };
     let parsed = serde_yaml::from_str::<Value>(&text)
         .map_err(|error| err(11, format!("Cannot parse {}: {error}", path.display())))?;
+    let registered =
+        crate::workspace::get(root)?.filter(|workspace| workspace.target_root.is_some());
+    let layout_locked = get(&parsed, "projectLayout").is_some() || registered.is_some();
+    let existing_manifest = path.is_file();
+    let mut dual_target = initial_target.clone();
     let mut yaml = config::normalize_manifest(parsed);
+    let single = single_repository(&yaml);
     if let Some(map) = yaml.as_mapping_mut() {
         map.entry(key("version")).or_insert(key("0.1.0"));
         map.entry(key("agents"))
@@ -3294,10 +3427,12 @@ pub fn run(
         project.entry(key("specification")).or_insert_with(|| {
             serde_yaml::from_str("enabled: true\ntype: openspec\n").expect("default specification")
         });
-        project.entry(key("repository")).or_insert_with(|| {
-            serde_yaml::from_str("type: github\nsource: ''\nref: null\n")
-                .expect("default repository")
-        });
+        if !single {
+            project.entry(key("repository")).or_insert_with(|| {
+                serde_yaml::from_str("type: github\nsource: ''\nref: null\n")
+                    .expect("default repository")
+            });
+        }
         if let Some(specification) = project.get_mut(key("specification")) {
             fill_optional(specification, "specification");
         }
@@ -3328,11 +3463,12 @@ pub fn run(
     let mut profile_catalog = profile_options(&infos);
     let mut hook_states = load_profile_hook_states(root, &profile_catalog);
     let mut changed_hooks = BTreeSet::new();
-    let initial_yaml = yaml.clone();
+    let mut initial_yaml = yaml.clone();
     let initial_hooks = hook_states.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
+    let mut checkout_prepared = false;
     let mut market_selected = 0usize;
     let mut market_focus = 0usize;
     let mut market_property_cursor = 0usize;
@@ -3348,6 +3484,19 @@ pub fn run(
     let mut path_skill_detail_cursor = 0usize;
     let mut skill_description_cache = BTreeMap::new();
     loop {
+        let section_order: &[usize] = if single_repository(&yaml) {
+            &[0, 1, 2, 3]
+        } else {
+            &[0, 4, 1, 2, 3]
+        };
+        let section_index = section_order
+            .iter()
+            .position(|section| *section == selected_section)
+            .unwrap_or(0);
+        let section_labels: Vec<_> = section_order
+            .iter()
+            .map(|section| PROJECT_SETTING_SECTIONS[*section])
+            .collect();
         let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
         field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
         path_selected = path_selected.min(project_path_rows(&yaml).len().saturating_sub(1));
@@ -3515,7 +3664,7 @@ pub fn run(
 
             let areas = tui::config_navigation_columns(content);
             if agents.is_open() {
-                agents.render(frame, areas, &PROJECT_SETTING_SECTIONS, &yaml);
+                agents.render(frame, areas, &section_labels, &yaml);
                 return;
             }
             let [sections_area, inspector_area] = areas;
@@ -3523,8 +3672,11 @@ pub fn run(
                 frame,
                 sections_area,
                 "PROJECT SETTINGS",
-                &PROJECT_SETTING_SECTIONS.map(str::to_owned),
-                selected_section,
+                &section_labels
+                    .iter()
+                    .map(|label| (*label).to_owned())
+                    .collect::<Vec<_>>(),
+                section_index,
                 column_focus == 0 && matches!(inspector, InspectorState::View),
                 if column_focus == 0 {
                     tui::TEAL
@@ -3597,6 +3749,8 @@ pub fn run(
                         ChoiceTarget::SkillType(_, _) => "SKILL TYPE",
                         ChoiceTarget::SkillMarketplace(_, _) => "MARKETPLACE",
                         ChoiceTarget::MarketplaceSkill(_, _) => "MARKETPLACE SKILL",
+                        ChoiceTarget::ProjectLayout => "PROJECT LAYOUT",
+                        ChoiceTarget::SpecificationLocation => "SPECIFICATION LOCATION",
                     };
                     tui::config_list(
                         frame,
@@ -3706,7 +3860,7 @@ pub fn run(
                 target,
                 apply: false,
                 resume_tab: Some(active_tab),
-                checkout: false,
+                checkout: checkout_prepared,
                 configure_profiles,
                 profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
             }));
@@ -3801,7 +3955,7 @@ pub fn run(
                     target,
                     apply: choice == 1,
                     resume_tab: None,
-                    checkout: false,
+                    checkout: checkout_prepared,
                     configure_profiles,
                     profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
                 }));
@@ -3925,6 +4079,62 @@ pub fn run(
                         _ => None,
                     };
                     match choice.target {
+                        ChoiceTarget::ProjectLayout => {
+                            let single = choice.selected == 0;
+                            if single != single_repository(&yaml) {
+                                if single {
+                                    dual_target = target.clone();
+                                    target = Some(root.to_path_buf());
+                                } else {
+                                    target = dual_target.clone();
+                                }
+                                yaml[key("projectLayout")] =
+                                    key(if single { "single" } else { "dual" });
+                            }
+                        }
+                        ChoiceTarget::SpecificationLocation => {
+                            let requested = if choice.selected == 0 {
+                                config::SpecificationLocation::Config
+                            } else {
+                                config::SpecificationLocation::Code
+                            };
+                            if requested == config::SpecificationLocation::Code
+                                && specification_in_code(&yaml)
+                                || requested == config::SpecificationLocation::Config
+                                    && !specification_in_code(&yaml)
+                            {
+                                // Selecting the current location closes the picker.
+                            } else if !existing_manifest {
+                                yaml[key("specificationLocation")] =
+                                    serde_yaml::to_value(requested).expect("location");
+                            } else if yaml != initial_yaml
+                                || agents.changed()
+                                || hook_states != initial_hooks
+                                || target != initial_target_snapshot
+                            {
+                                notice = "Save or discard pending settings before moving specifications.".into();
+                            } else {
+                                match specification_relocation(&mut tui, root, requested) {
+                                    Ok(Some(pending_deletions)) => {
+                                        yaml[key("specificationLocation")] =
+                                            serde_yaml::to_value(requested).expect("location");
+                                        initial_yaml = yaml.clone();
+                                        notice = "Specification location updated. Review Git changes in both checkouts.".into();
+                                        if !pending_deletions.is_empty() {
+                                            tui.specification_move_details(
+                                                "Specification Move Completed",
+                                                &pending_deletions,
+                                                "Enter / Esc Continue Editing",
+                                            )?;
+                                        }
+                                    }
+                                    Ok(None) => notice = "Specification move canceled.".into(),
+                                    Err(error) => tui.validation_error(
+                                        &error, &tabs, active_tab, &workspace, &config_id,
+                                    )?,
+                                }
+                            }
+                        }
                         ChoiceTarget::RepositoryType => {
                             let was_local = repository_is_local(&yaml);
                             let new_type = &choice.options[choice.selected];
@@ -4223,10 +4433,25 @@ pub fn run(
                         let close_browser = true;
                         match &browser.target {
                             BrowserTarget::TargetDirectory => {
-                                target = Some(browser.current.clone())
+                                target = Some(browser.current.clone());
+                                match prepare_checkout(&mut tui, root, &yaml, &mut target) {
+                                    Ok(prepared) => checkout_prepared |= prepared,
+                                    Err(error) => notice = error.message,
+                                }
                             }
                             BrowserTarget::Specification(field) => {
-                                if let Ok(relative) = browser.current.strip_prefix(root) {
+                                if let Some(relative) = browser
+                                    .root_limit
+                                    .as_ref()
+                                    .and_then(|owner| browser.current.strip_prefix(owner).ok())
+                                    .filter(|path| !path.as_os_str().is_empty())
+                                {
+                                    if field == "specification"
+                                        && relative.components().count() != 1
+                                    {
+                                        notice = "Select a single directory directly under the specification root.".into();
+                                        continue;
+                                    }
                                     set_specification_path(
                                         &mut yaml,
                                         field,
@@ -4955,11 +5180,13 @@ pub fn run(
             KeyCode::Esc if column_focus == 0 => {}
             KeyCode::Esc if column_focus == 1 => column_focus = 0,
             KeyCode::Up | KeyCode::Down if column_focus == 0 && active_tab == 0 => {
+                let mut next_section = section_index;
                 if move_selection(
-                    &mut selected_section,
+                    &mut next_section,
                     key_event.code == KeyCode::Down,
-                    PROJECT_SETTING_SECTIONS.len(),
+                    section_order.len(),
                 ) {
+                    selected_section = section_order[next_section];
                     field_cursor = 0;
                 }
             }
@@ -4985,8 +5212,18 @@ pub fn run(
             KeyCode::Enter | KeyCode::Right if column_focus == 1 && active_tab == 0 => {
                 notice.clear();
                 match selected_section {
-                    0 => {
-                        let field = ["id", "name", "version"][field_cursor.min(2)];
+                    0 if field_cursor == 2 && !layout_locked => {
+                        inspector = InspectorState::Choice(ChoiceState {
+                            target: ChoiceTarget::ProjectLayout,
+                            options: vec!["Single Repository".into(), "Dual Repository".into()],
+                            selected: usize::from(!single_repository(&yaml)),
+                        });
+                    }
+                    0 if field_cursor == 2 => {
+                        notice = "Project Layout is fixed after setup. See the manual repository migration procedure.".into();
+                    }
+                    0 if field_cursor < 4 => {
+                        let field = ["id", "name", "", "version"][field_cursor];
                         let initial = get(&yaml, field).map(string).unwrap_or_default();
                         inspector = InspectorState::Input(InputForm::scalar(
                             FormTarget::Information(field.into()),
@@ -4994,7 +5231,7 @@ pub fn run(
                             initial,
                         ));
                     }
-                    1 => {}
+                    0 | 1 => {}
                     2 => {
                         let count = get(&yaml, "project")
                             .and_then(|project| get(project, "environmentVariables"))
@@ -5024,41 +5261,84 @@ pub fn run(
                             ));
                         }
                     }
-                    3 if field_cursor < 2 => {
-                        let group = if field_cursor == 0 { "arc42" } else { "adr" };
-                        let current = get(&yaml, "project")
-                            .and_then(|project| get(project, "documentation"))
-                            .and_then(|docs| get(docs, group))
-                            .and_then(|doc| get(doc, "path"))
-                            .map(string)
-                            .unwrap_or_default();
-                        let preferred = root.join(current);
-                        let start = if preferred.is_dir() {
-                            preferred
-                        } else {
-                            root.to_path_buf()
-                        };
-                        inspector = InspectorState::Browser(BrowserState {
-                            target: BrowserTarget::Specification(group.into()),
-                            current: start,
-                            root_limit: Some(root.to_path_buf()),
-                            selected: 0,
-                            creating_directory: false,
-                            directory_name: Vec::new(),
-                            directory_cursor: 0,
-                        });
-                    }
                     3 => {
-                        let current = get(&yaml, "project")
-                            .and_then(|project| get(project, "specification"))
-                            .and_then(|spec| get(spec, "type"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("openspec");
-                        inspector = InspectorState::Choice(ChoiceState {
-                            target: ChoiceTarget::SpecificationFramework,
-                            options: vec!["openspec".into(), "speckit".into()],
-                            selected: usize::from(current == "speckit"),
-                        });
+                        let offset = usize::from(!single_repository(&yaml));
+                        let index = field_cursor.checked_sub(offset);
+                        match index {
+                            None => {
+                                inspector = InspectorState::Choice(ChoiceState {
+                                    target: ChoiceTarget::SpecificationLocation,
+                                    options: vec!["Config".into(), "Code".into()],
+                                    selected: usize::from(specification_in_code(&yaml)),
+                                });
+                            }
+                            Some(2) => {
+                                let framework = get(&yaml, "project")
+                                    .and_then(|p| get(p, "specification"))
+                                    .and_then(|spec| get(spec, "type"))
+                                    .and_then(Value::as_str);
+                                inspector = InspectorState::Choice(ChoiceState {
+                                    target: ChoiceTarget::SpecificationFramework,
+                                    options: vec!["openspec".into(), "speckit".into()],
+                                    selected: usize::from(framework == Some("speckit")),
+                                });
+                            }
+                            Some(index) => {
+                                let project = get(&yaml, "project");
+                                let (group, current) = if index < 2 {
+                                    let group = if index == 0 { "arc42" } else { "adr" };
+                                    (
+                                        group,
+                                        project
+                                            .and_then(|p| get(p, "documentation"))
+                                            .and_then(|docs| get(docs, group))
+                                            .and_then(|doc| get(doc, "path")),
+                                    )
+                                } else {
+                                    let spec = project.and_then(|p| get(p, "specification"));
+                                    if spec
+                                        .and_then(|spec| get(spec, "type"))
+                                        .and_then(Value::as_str)
+                                        == Some("speckit")
+                                    {
+                                        notice =
+                                            "Spec Kit uses .specify in the specification root."
+                                                .into();
+                                        continue;
+                                    }
+                                    ("specification", spec.and_then(|spec| get(spec, "path")))
+                                };
+                                let owner = match specification_root_for_editor(
+                                    root,
+                                    &yaml,
+                                    target.as_deref(),
+                                ) {
+                                    Ok(owner) => owner,
+                                    Err(error) => {
+                                        notice = error.message;
+                                        continue;
+                                    }
+                                };
+                                let start = current
+                                    .and_then(Value::as_str)
+                                    .and_then(|relative| {
+                                        config::canonical(&owner.join(relative)).ok()
+                                    })
+                                    .filter(|candidate| {
+                                        candidate.is_dir() && config::inside(candidate, &owner)
+                                    })
+                                    .unwrap_or_else(|| owner.clone());
+                                inspector = InspectorState::Browser(BrowserState {
+                                    target: BrowserTarget::Specification(group.into()),
+                                    current: start,
+                                    root_limit: Some(owner),
+                                    selected: 0,
+                                    creating_directory: false,
+                                    directory_name: Vec::new(),
+                                    directory_cursor: 0,
+                                });
+                            }
+                        }
                     }
                     _ => match field_cursor.min(3) {
                         0 => {
@@ -5136,7 +5416,10 @@ pub fn run(
                 }
             }
             KeyCode::Char(' ') if column_focus == 1 && active_tab == 0 && selected_section == 3 => {
-                toggle_setting(&mut yaml, selected_section, field_cursor);
+                let offset = usize::from(!single_repository(&yaml));
+                if let Some(index @ 0..=2) = field_cursor.checked_sub(offset) {
+                    toggle_setting(&mut yaml, selected_section, index);
+                }
             }
             KeyCode::Char('a') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
                 let index = get(&yaml, "project")
@@ -5990,9 +6273,10 @@ mod project_settings_form_tests {
         assert!(environment[0].contains("MODE"));
         assert!(environment[0].contains("dev"));
         let specification = project_settings_form_rows(&yaml, 3, None);
-        assert!(specification[0].contains("docs/arc42"));
-        assert!(specification[1].contains("docs/adr"));
-        assert!(specification[2].contains("openspec"));
+        assert!(specification[0].contains("Config"));
+        assert!(specification[1].contains("docs/arc42"));
+        assert!(specification[2].contains("docs/adr"));
+        assert!(specification[3].contains("openspec"));
     }
 }
 

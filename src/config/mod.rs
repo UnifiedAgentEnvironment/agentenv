@@ -9,8 +9,8 @@ pub const API_VERSION: &str = "uae@v2";
 pub const PROJECT_MANIFEST: &str = ".agentenv/project.yaml";
 
 pub(crate) use diagnostics::ConfigSource;
-pub use directories::prepare_private_directories;
-pub use parser::load_for_apply;
+pub(crate) use directories::specification_trees;
+pub use directories::{prepare_specification_directories, specification_directory_plan};
 pub use parser::{
     load, normalize_manifest, public_manifest, serialize_manifest, valid_identifier, validate_text,
 };
@@ -21,8 +21,8 @@ pub use source::{
 };
 pub use types::{
     Config, DocumentSource, Documentation, EnvVar, GitSource, Manifest, Marketplace,
-    MarketplaceType, Plugin, ProfileDeclaration, Project, ProjectPath, Repository,
-    SkillDeclaration, SpecSystem, Specification,
+    MarketplaceType, Plugin, ProfileDeclaration, Project, ProjectLayout, ProjectPath, Repository,
+    SkillDeclaration, SpecSystem, Specification, SpecificationLocation,
 };
 
 pub(crate) use version::version_matches;

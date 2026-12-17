@@ -72,7 +72,7 @@ impl Fixture {
             private,
             bin,
         };
-        f.write_manifest(&format!("kind: project\napiVersion: uae@v2\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n  paths:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n    - path: backend" } else { " []" }));
+        f.write_manifest(&format!("apiVersion: uae@v2\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n  paths:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n    - path: backend" } else { " []" }));
         f
     }
     fn write_manifest(&self, text: &str) {
@@ -290,7 +290,7 @@ fn public_project_layout_applies_documentation_guidance() {
     for path in ["docs/arc42", "docs/adr"] {
         fs::create_dir_all(f.private.join(path)).unwrap();
     }
-    f.write_manifest("kind: project\napiVersion: uae@v2\nid: example\nname: Example Project\nversion: 1.0.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables:\n  - key: PROJECT_FLAG\n    value: 1\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  profiles: []\n  skills: []\n  paths: []\n");
+    f.write_manifest("apiVersion: uae@v2\nid: example\nname: Example Project\nversion: 1.0.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables:\n  - key: PROJECT_FLAG\n    value: 1\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  profiles: []\n  skills: []\n  paths: []\n");
     let parsed = agentenv::config::load(&f.private).unwrap();
     assert_eq!(parsed.manifest.agents, ["codex", "claude-code"]);
     assert_eq!(parsed.manifest.project.environment_variables.len(), 1);
@@ -515,8 +515,7 @@ fn root_plugin_error_reports_exact_nested_line() {
 fn manifest_accepts_project_plugins_with_native_marketplace_names() {
     let f = Fixture::new(true);
     f.write_manifest(
-        r#"kind: project
-apiVersion: uae@v2
+        r#"apiVersion: uae@v2
 id: config-project
 name: Config Project
 agents: [codex, claude-code]
@@ -2496,4 +2495,511 @@ fn remote_profile_marketplace_loads_git_revision() {
     assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
         .unwrap()
         .contains("Use Java conventions."));
+}
+
+fn git_fixture(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit_fixture(root: &Path) {
+    git_fixture(root, &["add", "-A"]);
+    git_fixture(
+        root,
+        &[
+            "-c",
+            "user.name=AgentEnv Test",
+            "-c",
+            "user.email=agentenv@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "test fixture",
+        ],
+    );
+}
+
+#[test]
+fn layout_and_location_defaults_are_independent() {
+    use agentenv::config::{load, ProjectLayout, SpecificationLocation};
+    let f = Fixture::new(false);
+    let base = manifest_text(&f);
+    let loaded = load(&f.private).unwrap();
+    assert_eq!(loaded.manifest.layout, ProjectLayout::Dual);
+    assert_eq!(
+        loaded.manifest.specification_location(),
+        SpecificationLocation::Config
+    );
+    let legacy = format!("kind: project\n{base}");
+    f.write_manifest(&legacy);
+    assert_eq!(
+        load(&f.private).unwrap().manifest.layout,
+        ProjectLayout::Dual
+    );
+    let exported = agentenv::config::public_manifest(serde_yaml::from_str(&legacy).unwrap());
+    assert!(exported.get("kind").is_none());
+    f.write_manifest(&format!("specificationLocation: code\n{base}"));
+    let loaded = load(&f.private).unwrap();
+    assert_eq!(loaded.manifest.layout, ProjectLayout::Dual);
+    assert_eq!(
+        loaded.manifest.specification_location(),
+        SpecificationLocation::Code
+    );
+    f.write_manifest(&format!("projectLayout: dual\n{base}"));
+    assert_eq!(
+        load(&f.private).unwrap().manifest.specification_location(),
+        SpecificationLocation::Config
+    );
+    f.write_manifest(&format!(
+        "projectLayout: single\nspecificationLocation: code\n{base}"
+    ));
+    assert_eq!(
+        load(&f.private)
+            .unwrap_err()
+            .context
+            .unwrap()
+            .field
+            .as_deref(),
+        Some("project.repository")
+    );
+    let single = base.replace(
+        "  repository:\n    type: github\n    source: acme/demo\n    ref: main\n",
+        "",
+    );
+    f.write_manifest(&format!(
+        "projectLayout: single\nspecificationLocation: code\n{single}"
+    ));
+    assert_eq!(
+        load(&f.private)
+            .unwrap_err()
+            .context
+            .unwrap()
+            .field
+            .as_deref(),
+        Some("specificationLocation")
+    );
+}
+
+#[test]
+fn single_checkout_derives_all_roots_without_origin() {
+    let f = Fixture::new(false);
+    git_fixture(&f.private, &["init", "-q"]);
+    let single = manifest_text(&f).replace(
+        "  repository:\n    type: github\n    source: acme/demo\n    ref: main\n",
+        "",
+    );
+    f.write_manifest(&format!("projectLayout: single\n{single}"));
+    fs::write(
+        f.private.join(".agentenv/agents/codex/config.toml"),
+        "config_dir = \"<PROJECT CONFIG DIR>\"\ncode_dir = \"<PROJECT REPOSITORY DIR>\"\n",
+    )
+    .unwrap();
+    let wrong = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!wrong.status.success());
+    assert!(!f.private.join(".agents").exists());
+    let preview = f.json(&f.private, &["--json", "apply", "--dry-run"]);
+    assert!(preview["changes"]
+        .to_string()
+        .contains("specification root"));
+    assert!(!f.private.join("openspec/specs").exists());
+    assert!(!f.private.join(".agents").exists());
+    let apply = f.json(&f.private, &["--json", "apply"]);
+    let root = agentenv::config::canonical(&f.private).unwrap();
+    assert_eq!(apply["target"], root.to_str().unwrap());
+    assert!(root.join("openspec/specs").is_dir());
+    assert!(!root.join("openspec").is_symlink());
+    let toml: toml_edit::DocumentMut = fs::read_to_string(root.join(".agents/codex/config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(toml["config_dir"].as_str(), root.to_str());
+    assert_eq!(toml["code_dir"].as_str(), root.to_str());
+    let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|line| line == "/.agents/"));
+    assert!(!exclude.lines().any(|line| line.starts_with("/openspec")));
+    f.json(&root, &["--json", "apply"]);
+    assert_eq!(f.json(&root, &["--json", "doctor"])["status"], "valid");
+    assert!(f.run_loaded(&root, &["start", "codex"]).status.success());
+}
+
+#[test]
+fn dual_code_uses_owned_target_specifications_and_detects_binding_drift() {
+    let f = Fixture::new(true);
+    let yaml = manifest_text(&f).replace("  paths:", "  documentation:\n    arc42: {enabled: true, path: docs/arc42}\n    adr: {enabled: true, path: docs/adr}\n  paths:");
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: code\n{yaml}"
+    ));
+    fs::create_dir_all(f.repo.join("openspec")).unwrap();
+    fs::write(f.repo.join("openspec/kept.md"), "code-owned\n").unwrap();
+    commit_fixture(&f.repo);
+    let dry = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert!(dry["changes"].to_string().contains("docs/adr"));
+    assert!(!f.repo.join("docs").exists());
+    f.apply();
+    f.json(&f.private, &["--json", "apply"]);
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    assert!(f.repo.join("openspec/specs").is_dir());
+    assert!(f.repo.join("docs/arc42").is_dir());
+    assert!(!f.private.join("docs").exists());
+    assert!(!f.repo.join("frontend/openspec").exists());
+    assert_eq!(
+        fs::read_to_string(f.repo.join("openspec/kept.md")).unwrap(),
+        "code-owned\n"
+    );
+    let exclude = fs::read(f.repo.join(".git/info/exclude")).unwrap();
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: config\n{yaml}"
+    ));
+    for args in [
+        vec!["--json", "apply"],
+        vec!["--json", "apply", "--dry-run"],
+        vec!["--json", "doctor"],
+    ] {
+        let output = f.run(&f.private, &args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Specification location mismatch"));
+    }
+    assert!(!f.run_loaded(&f.repo, &["start", "codex"]).status.success());
+    assert_eq!(fs::read(f.repo.join(".git/info/exclude")).unwrap(), exclude);
+    assert!(!f.private.join("docs").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dual_rejects_linked_worktrees_and_duplicate_origins() {
+    let f = Fixture::new(false);
+    git_fixture(&f.repo, &["remote", "remove", "origin"]);
+    commit_fixture(&f.repo);
+    let linked = f._tmp.path().join("linked");
+    git_fixture(
+        &f.repo,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let linked_manifest = linked.join(".agentenv/project.yaml");
+    fs::create_dir_all(linked_manifest.parent().unwrap()).unwrap();
+    fs::write(&linked_manifest, manifest_text(&f)).unwrap();
+    let linked_output = f.run(
+        &linked,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    let stdout = String::from_utf8_lossy(&linked_output.stdout);
+    assert!(stdout.contains("share a Git common directory"), "{stdout}");
+    assert!(!linked.join(".agents").exists());
+    git_fixture(
+        &f.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/demo.git",
+        ],
+    );
+    git_fixture(&f.private, &["init", "-q"]);
+    git_fixture(
+        &f.private,
+        &["remote", "add", "origin", "git@github.com:acme/demo.git"],
+    );
+    let alias_output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    let stdout = String::from_utf8_lossy(&alias_output.stdout);
+    assert!(stdout.contains("declared code origin"), "{stdout}");
+    assert!(!f.private.join(".agents").exists());
+}
+
+#[test]
+fn specification_move_worker() {
+    use agentenv::config::SpecificationLocation;
+    let Some(root) = std::env::var_os("AGENTENV_TEST_MOVE_ROOT") else {
+        return;
+    };
+    let location =
+        if std::env::var_os("AGENTENV_TEST_MOVE_LOCATION").as_deref() == Some("code".as_ref()) {
+            SpecificationLocation::Code
+        } else {
+            SpecificationLocation::Config
+        };
+    let plan = agentenv::workspace::plan_specification_move(Path::new(&root), location).unwrap();
+    println!("{}", plan.preview().join("\n"));
+    match std::env::var("AGENTENV_TEST_MOVE_ACTION").as_deref() {
+        Ok("execute") => agentenv::workspace::execute_specification_move(&plan).unwrap(),
+        Ok("stale") => {
+            fs::write(
+                Path::new(&root).join("openspec/decision.md"),
+                "edited after preview\n",
+            )
+            .unwrap();
+            let error = agentenv::workspace::execute_specification_move(&plan).unwrap_err();
+            assert!(
+                error.message.contains("worktree must be clean")
+                    || error.message.contains("move plan changed")
+            );
+        }
+        _ => {}
+    }
+}
+
+fn specification_move(f: &Fixture, location: &str, action: &str) -> Output {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "specification_move_worker", "--nocapture"])
+        .env("AGENTENV_TEST_MOVE_ROOT", &f.private)
+        .env("AGENTENV_TEST_MOVE_LOCATION", location)
+        .env("AGENTENV_TEST_MOVE_ACTION", action)
+        .env("AGENTENV_USER_HOME", &f.home)
+        .output()
+        .unwrap()
+}
+
+fn assert_move(output: Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout.into_owned()
+}
+
+#[test]
+fn moves_openspec_docs_and_ignored_content_in_both_directions() {
+    let f = Fixture::new(true);
+    git_fixture(&f.private, &["init", "-q"]);
+    let yaml = manifest_text(&f).replace("  paths:", "  documentation:\n    arc42: {enabled: true, path: openspec/architecture}\n    adr: {enabled: true, path: docs/adr}\n  paths:");
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: config\n{yaml}"
+    ));
+    fs::create_dir_all(f.private.join("openspec/architecture")).unwrap();
+    fs::create_dir_all(f.private.join("docs/adr")).unwrap();
+    fs::write(
+        f.private.join("openspec/architecture/overview.md"),
+        "architecture\n",
+    )
+    .unwrap();
+    fs::write(f.private.join("docs/adr/001.md"), "decision\n").unwrap();
+    fs::write(f.private.join("openspec/ignored.bin"), [0, 1, 255]).unwrap();
+    fs::write(f.private.join(".gitignore"), "/openspec/ignored.bin\n").unwrap();
+    fs::write(f.repo.join("README.md"), "code\n").unwrap();
+    fs::write(f.repo.join("frontend/module"), "code\n").unwrap();
+    fs::write(f.repo.join("backend/module"), "code\n").unwrap();
+    commit_fixture(&f.private);
+    commit_fixture(&f.repo);
+    f.apply();
+    let before = manifest_text(&f);
+    let exclude = fs::read_to_string(f.repo.join(".git/info/exclude")).unwrap();
+    fs::write(
+        f.repo.join(".git/info/exclude"),
+        format!("{exclude}/personal-cache\n"),
+    )
+    .unwrap();
+    let index = fs::read(f.repo.join(".git/index")).unwrap();
+    let preview = assert_move(specification_move(&f, "code", "preview"));
+    assert!(preview.contains("ignored.bin"));
+    assert!(preview.contains("Review the files entering the code checkout"));
+    assert!(f.repo.join("openspec").is_symlink());
+    assert_eq!(manifest_text(&f), before);
+
+    assert_move(specification_move(&f, "code", "execute"));
+    assert!(!f.private.join("openspec").exists());
+    assert!(!f.repo.join("openspec").is_symlink());
+    assert!(!f.repo.join("frontend/openspec").exists());
+    assert_eq!(
+        fs::read(f.repo.join("openspec/ignored.bin")).unwrap(),
+        [0, 1, 255]
+    );
+    assert_eq!(
+        manifest_text(&f),
+        before.replace(
+            "specificationLocation: config",
+            "specificationLocation: code"
+        )
+    );
+    assert_eq!(fs::read(f.repo.join(".git/index")).unwrap(), index);
+    assert!(fs::read_to_string(f.repo.join(".git/info/exclude"))
+        .unwrap()
+        .contains("/personal-cache"));
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    commit_fixture(&f.repo);
+    commit_fixture(&f.private);
+
+    let index = fs::read(f.repo.join(".git/index")).unwrap();
+    let result = assert_move(specification_move(&f, "config", "execute"));
+    assert!(result.contains("stage these code checkout deletions"));
+    assert_eq!(fs::read(f.repo.join(".git/index")).unwrap(), index);
+    assert!(f.repo.join("openspec").is_symlink());
+    assert!(f.repo.join("frontend/openspec").is_symlink());
+    assert_eq!(
+        fs::read_to_string(f.private.join("docs/adr/001.md")).unwrap(),
+        "decision\n"
+    );
+    assert_eq!(
+        fs::read(f.private.join("openspec/ignored.bin")).unwrap(),
+        [0, 1, 255]
+    );
+    assert_eq!(manifest_text(&f), before);
+    git_fixture(&f.repo, &["add", "-u", "--", "openspec", "docs/adr"]);
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn specification_move_refuses_dirty_stale_or_ignored_destinations() {
+    let f = Fixture::new(false);
+    git_fixture(&f.private, &["init", "-q"]);
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: config\n{}",
+        manifest_text(&f)
+    ));
+    let decision = f.private.join("openspec/decision.md");
+    fs::write(&decision, "original\n").unwrap();
+    commit_fixture(&f.private);
+    commit_fixture(&f.repo);
+    f.apply();
+    let manifest = manifest_text(&f);
+    let exclude_path = f.repo.join(".git/info/exclude");
+    let exclude = fs::read_to_string(&exclude_path).unwrap();
+
+    let dirty = f.repo.join("untracked");
+    fs::write(&dirty, "unrelated\n").unwrap();
+    let blocked = specification_move(&f, "code", "execute");
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("worktree must be clean"));
+    fs::remove_file(dirty).unwrap();
+
+    assert_move(specification_move(&f, "code", "stale"));
+    assert_eq!(
+        fs::read_to_string(&decision).unwrap(),
+        "edited after preview\n"
+    );
+    fs::write(&decision, "original\n").unwrap();
+
+    let ignore = format!("{exclude}/openspec/*.md\n");
+    fs::write(&exclude_path, &ignore).unwrap();
+    let blocked = specification_move(&f, "code", "execute");
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Git exclusion would hide"));
+    assert_eq!(fs::read_to_string(&exclude_path).unwrap(), ignore);
+    fs::write(&exclude_path, &exclude).unwrap();
+
+    let linked = f._tmp.path().join("shared-worktree");
+    git_fixture(
+        &f.repo,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let blocked = specification_move(&f, "code", "preview");
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Git exclusion would hide"));
+
+    assert_eq!(manifest_text(&f), manifest);
+    assert_eq!(fs::read_to_string(&decision).unwrap(), "original\n");
+    assert!(f.repo.join("openspec").is_symlink());
+}
+
+#[test]
+fn speckit_relocation_moves_both_trees_without_creating_links() {
+    let f = Fixture::new(false);
+    git_fixture(&f.private, &["init", "-q"]);
+    let yaml = manifest_text(&f)
+        .replace("path: openspec", "path: .specify")
+        .replace("type: openspec", "type: speckit");
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: config\n{yaml}"
+    ));
+    for (path, content) in [
+        (".specify/metadata", "tool data"),
+        ("specs/contract.md", "specification"),
+    ] {
+        let source = f.private.join(path);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(source, content).unwrap();
+    }
+    commit_fixture(&f.private);
+    commit_fixture(&f.repo);
+    f.apply();
+    assert_move(specification_move(&f, "code", "execute"));
+    assert!(!f.private.join(".specify").exists());
+    assert!(!f.private.join("specs").exists());
+    assert_eq!(
+        fs::read_to_string(f.repo.join(".specify/metadata")).unwrap(),
+        "tool data"
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.join("specs/contract.md")).unwrap(),
+        "specification"
+    );
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    #[cfg(unix)]
+    {
+        fs::write(
+            f.bin.join("codex"),
+            "#!/bin/sh\nprintf '%s' \"$SPECIFY_INIT_DIR\"\n",
+        )
+        .unwrap();
+        let started = f.run_loaded(&f.repo, &["--quiet", "start", "codex"]);
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&started.stdout),
+            agentenv::config::canonical(&f.repo)
+                .unwrap()
+                .to_string_lossy()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn specification_move_refuses_symlinks_and_an_occupied_destination() {
+    let f = Fixture::new(false);
+    git_fixture(&f.private, &["init", "-q"]);
+    let yaml = manifest_text(&f)
+        .replace("path: openspec", "path: .specify")
+        .replace("type: openspec", "type: speckit");
+    f.write_manifest(&format!(
+        "projectLayout: dual\nspecificationLocation: config\n{yaml}"
+    ));
+    fs::create_dir_all(f.private.join(".specify")).unwrap();
+    let link = f.private.join(".specify/unsafe");
+    std::os::unix::fs::symlink(&f.repo, &link).unwrap();
+    commit_fixture(&f.private);
+    fs::create_dir(f.repo.join(".specify")).unwrap();
+    fs::write(f.repo.join(".specify/foreign"), "keep\n").unwrap();
+    commit_fixture(&f.repo);
+    f.apply();
+    let symlink = specification_move(&f, "code", "execute");
+    assert!(!symlink.status.success());
+    assert!(String::from_utf8_lossy(&symlink.stderr).contains("review symlinks"));
+    fs::remove_file(&link).unwrap();
+    commit_fixture(&f.private);
+    let occupied = specification_move(&f, "code", "execute");
+    assert!(!occupied.status.success());
+    assert!(String::from_utf8_lossy(&occupied.stderr).contains("destination is occupied"));
+    assert_eq!(
+        fs::read_to_string(f.repo.join(".specify/foreign")).unwrap(),
+        "keep\n"
+    );
 }

@@ -81,20 +81,6 @@ pub(crate) fn read_agent_file(
     }
 }
 
-pub(super) fn private_path(root: &Path, relative: &str, is_dir: bool) -> Result<PathBuf> {
-    let path = canonical(&root.join(safe_relative(relative, "specification.path")?))?;
-    if !inside(&path, root)
-        || if is_dir {
-            !path.is_dir()
-        } else {
-            !path.is_file()
-        }
-    {
-        return Err(err(11, format!("Private source {relative} is unavailable or escapes {}. Create it inside the private project.", root.display())));
-    }
-    Ok(path)
-}
-
 pub fn git_source(value: &str) -> Result<GitSource> {
     if value.trim() != value || value.chars().any(char::is_control) || value.is_empty() {
         return Err(err(11, "Git source is empty or contains whitespace/control characters. Use owner/repo, https://host/owner/repo.git, or git@host:owner/repo.git."));
@@ -196,7 +182,9 @@ pub fn marketplace_source(config: &Config, entry: &Marketplace) -> Result<String
 }
 
 pub fn repository_source(config: &Config) -> Result<String> {
-    let repository = &config.manifest.project.repository;
+    let Some(repository) = &config.manifest.project.repository else {
+        return Ok(String::new());
+    };
     let base = match repository.source_type {
         MarketplaceType::Marketplace => return Err(err(11, "Invalid repository source type")),
         MarketplaceType::Local => {
@@ -240,7 +228,9 @@ pub fn repository_source(config: &Config) -> Result<String> {
 
 /// Resolve a local repository directly to its working directory.
 pub fn local_repository(config: &Config) -> Result<Option<PathBuf>> {
-    let repository = &config.manifest.project.repository;
+    let Some(repository) = &config.manifest.project.repository else {
+        return Ok(None);
+    };
     if repository.source_type != MarketplaceType::Local {
         return Ok(None);
     }

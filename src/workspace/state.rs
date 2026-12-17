@@ -1,4 +1,6 @@
-use crate::config::{canonical, inside, load, repository_source};
+use crate::config::{
+    canonical, inside, load, repository_source, Config, ProjectLayout, SpecificationLocation,
+};
 use crate::{err, home, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -75,6 +77,10 @@ pub struct Workspace {
     pub project_id: String,
     pub manifest_digest: String,
     pub repository_source: String,
+    #[serde(default)]
+    pub project_layout: ProjectLayout,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specification_location: Option<SpecificationLocation>,
     pub target_root: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
     pub links: Vec<Link>,
@@ -197,15 +203,56 @@ pub fn state_dir(workspace: &Workspace) -> Result<PathBuf> {
     Ok(home()?.join(".agentenv/workspaces").join(&workspace.id))
 }
 
-fn state_path(workspace: &Workspace) -> Result<PathBuf> {
+pub(super) fn recovery_dir(workspace: &Workspace) -> Result<PathBuf> {
+    Ok(state_dir(workspace)?.join("specification-move"))
+}
+
+pub fn validate_binding(
+    config: &Config,
+    workspace: &Workspace,
+    target: Option<&Path>,
+) -> Result<()> {
+    let recovery = recovery_dir(workspace)?;
+    if recovery.exists() {
+        return Err(err(
+            19,
+            format!(
+                "Specification relocation requires recovery. Review the recovery record at {}.",
+                recovery.display()
+            ),
+        ));
+    }
+    let Some(bound) = &workspace.target_root else {
+        return Ok(());
+    };
+    if workspace.project_layout != config.manifest.layout {
+        return Err(err(10, format!("Project layout mismatch: registered {:?}, manifest {:?}. Follow the manual repository migration procedure.", workspace.project_layout, config.manifest.layout)));
+    }
+    if workspace.specification_location.unwrap_or_default()
+        != config.manifest.specification_location()
+    {
+        return Err(err(10, format!("Specification location mismatch: registered {:?}, manifest {:?}. Review the specification move and workspace registration.", workspace.specification_location.unwrap_or_default(), config.manifest.specification_location())));
+    }
+    if target.is_some_and(|target| target != bound) {
+        return Err(err(10, format!("This private project is already bound to another checkout: {}. Use that checkout, or review the machine-local registration before rebinding.", bound.display())));
+    }
+    Ok(())
+}
+
+pub(super) fn state_path(workspace: &Workspace) -> Result<PathBuf> {
     Ok(state_dir(workspace)?.join("workspace.json"))
+}
+
+pub(super) fn encode(workspace: &Workspace) -> Result<Vec<u8>> {
+    let mut contents = serde_json::to_vec_pretty(workspace)
+        .map_err(|e| err(1, format!("Cannot serialize workspace: {e}")))?;
+    contents.push(b'\n');
+    Ok(contents)
 }
 
 pub(super) fn save(workspace: &Workspace) -> Result<()> {
     let path = state_path(workspace)?;
-    let mut contents = serde_json::to_vec_pretty(workspace)
-        .map_err(|e| err(1, format!("Cannot serialize workspace: {e}")))?;
-    contents.push(b'\n');
+    let contents = encode(workspace)?;
     if fs::read(&path).is_ok_and(|previous| previous == contents) {
         return Ok(());
     }
@@ -255,6 +302,9 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         project_id: config.manifest.id.clone(),
         manifest_digest: config.digest.clone(),
         repository_source: repository_source(&config)?,
+        project_layout: config.manifest.layout,
+        specification_location: (config.manifest.layout == ProjectLayout::Dual)
+            .then(|| config.manifest.specification_location()),
         target_root: None,
         project_roots: Vec::new(),
         links: Vec::new(),

@@ -2,16 +2,47 @@ use crate::{err, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectLayout {
+    Single,
+    #[default]
+    Dual,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpecificationLocation {
+    #[default]
+    Config,
+    Code,
+}
+
+impl Manifest {
+    pub fn specification_location(&self) -> SpecificationLocation {
+        self.specification_location.unwrap_or_default()
+    }
+
+    pub fn specification_in_checkout(&self) -> bool {
+        self.layout == ProjectLayout::Single
+            || self.specification_location() == SpecificationLocation::Code
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    pub kind: String,
+    pub kind: Option<String>,
     #[serde(rename = "apiVersion")]
     pub api_version: String,
     pub id: String,
     pub name: String,
     #[serde(default = "default_project_version")]
     pub version: String,
+    #[serde(default, rename = "projectLayout")]
+    pub layout: ProjectLayout,
+    #[serde(rename = "specificationLocation")]
+    pub specification_location: Option<SpecificationLocation>,
     pub agents: Vec<String>,
     #[serde(default)]
     pub marketplaces: Vec<Marketplace>,
@@ -64,7 +95,7 @@ pub enum MarketplaceType {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
-    pub repository: Repository,
+    pub repository: Option<Repository>,
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,
     pub specification: Specification,
@@ -191,7 +222,6 @@ pub struct Config {
     pub root: PathBuf,
     pub manifest: Manifest,
     pub digest: String,
-    pub spec_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -200,6 +230,16 @@ pub struct GitSource {
     pub source: String,
     pub repository: String,
     pub reference: Option<String>,
+}
+
+impl Config {
+    pub fn specification_root<'a>(&'a self, target: &'a std::path::Path) -> &'a std::path::Path {
+        if self.manifest.specification_location() == SpecificationLocation::Code {
+            target
+        } else {
+            &self.root
+        }
+    }
 }
 
 impl EnvVar {

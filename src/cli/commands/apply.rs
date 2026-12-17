@@ -35,32 +35,38 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let private = private
         .or_else(|| registered.as_ref().map(|w| w.config_root.clone()))
         .unwrap_or(cwd()?);
-    let config = if dry_run {
-        config::load(&private)?
-    } else {
-        config::load_for_apply(&private)?
-    };
-    let local = config::local_repository(&config)?;
-    let target_arg = local
-        .clone()
-        .or(target_arg)
-        .or_else(|| registered.as_ref().and_then(|w| w.target_root.clone()));
-    if args.json && target_arg.is_none() {
+    let config = config::load(&private)?;
+    let registered = workspace::get(&config.root)?;
+    let target = workspace::resolve_target(&config, registered.as_ref(), target_arg.as_deref())?;
+    let target =
+        match target {
+            Some(path) => path,
+            None if args.json => return Err(err(
+                2,
+                "JSON apply requires a registered workspace or --target PROJECT_REPOSITORY_DIR.",
+            )),
+            None if dry_run => {
+                return Err(err(
+                    2,
+                    "Dry run requires an existing --target PROJECT_REPOSITORY_DIR.",
+                ))
+            }
+            None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
+        };
+    if registered
+        .as_ref()
+        .and_then(|workspace| workspace.target_root.as_ref())
+        .is_some()
+        && !target.exists()
+    {
         return Err(err(
-            2,
-            "JSON apply requires a registered workspace or --target PROJECT_REPOSITORY_DIR.",
+            10,
+            format!(
+                "Registered checkout {} is missing. Restore it before applying.",
+                target.display()
+            ),
         ));
     }
-    let target = match target_arg {
-        Some(path) => path,
-        None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
-    };
-    let config = if dry_run {
-        config
-    } else {
-        config::prepare_private_directories(&config)?;
-        config::load(&config.root)?
-    };
     let mut progress = if !args.json && !args.quiet {
         console::tui::Progress::start_with_config(
             "APPLY",
@@ -85,8 +91,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     } else {
         None
     };
-    let (target, mut changes) = if let Some(local) = local {
-        (local, Vec::new())
+    let (target, mut changes) = if config.manifest.layout == config::ProjectLayout::Single
+        || config::local_repository(&config)?.is_some()
+    {
+        (target, Vec::new())
     } else if dry_run {
         if !target.exists() {
             return Err(err(11, "Apply dry run requires an existing checkout."));
@@ -99,6 +107,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         view.note(format!("Target: {}", target.display()))?;
         view.advance()?;
     }
+    workspace::validate_checkout(&config, &target)?;
     let current = workspace::preview(&config.root)?;
     if let Some(view) = &mut progress {
         view.note("Reconciling managed files and links")?;
@@ -198,7 +207,8 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         args,
         "apply",
         json!({"workspace": updated.project_id, "target": updated.target_root,
-        "dryRun": dry_run, "changes": changes}),
+        "projectLayout": updated.project_layout, "specificationLocation": updated.specification_location,
+        "specificationRoot": config.specification_root(&target), "dryRun": dry_run, "changes": changes}),
         0,
     );
     Ok(0)

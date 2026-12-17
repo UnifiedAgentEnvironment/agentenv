@@ -1,7 +1,7 @@
 use super::guidance;
 use super::mapping::{
-    exclude_path, excluded, exclusion, exclusion_for_copy, link_valid, project_roots, read_copy,
-    repository_matches, specification_links, validate_checkout_path,
+    exclude_path, excluded, exclusion, exclusion_for_copy, ignored_specification_paths, link_valid,
+    project_roots, read_copy, specification_links, validate_checkout, validate_checkout_path,
 };
 use super::skills;
 use super::state::{CopyRecord, Workspace};
@@ -57,6 +57,33 @@ fn check_workspace(
             17,
         ));
     };
+    if let Err(error) = super::validate_binding(&config, workspace, Some(target)) {
+        return Ok((vec![Check::fail("workspace.binding", error.message)], 17));
+    }
+    let specification_root = config.specification_root(target);
+    let specification_error =
+        crate::config::specification_directory_plan(&config, specification_root);
+    let specification_ok = specification_error.as_ref().is_ok_and(Vec::is_empty);
+    let specification_message = match specification_error {
+        Ok(missing) if !missing.is_empty() => format!(
+            "Missing specification directories under {}. Run agentenv apply.",
+            specification_root.display()
+        ),
+        Ok(_) => format!("Specification root: {}", specification_root.display()),
+        Err(error) => error.message,
+    };
+    checks.push(Check::new(
+        "specification.root",
+        specification_ok,
+        specification_message,
+    ));
+    let paths = ignored_specification_paths(&config, target)?;
+    if !paths.is_empty() {
+        checks.push(Check::skip(
+            "specification.gitExclusions",
+            format!("Git excludes repository-owned specification paths: {}. Review the matching ignore rules.", paths.join(", ")),
+        ));
+    }
     progress("Check repository and workspace state")?;
     checks.push(Check::new(
         "workspace.source",
@@ -70,7 +97,7 @@ fn check_workspace(
     ));
     checks.push(Check::new(
         "repository.origin",
-        repository_matches(target, &config).is_ok(),
+        validate_checkout(&config, target).is_ok(),
         "Target Git origin matches project.repository. Correct the origin or project.yaml if this fails.",
     ));
     let roots = match project_roots(&config, target) {

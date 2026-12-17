@@ -92,6 +92,7 @@ pub fn launch_with_report(
             return Err(err(10, format!("Project root {} is not bound to the selected workspace. Run 'agentenv apply --target {}'.", root.display(), root.display())));
         }
         let loaded = crate::config::load(&workspace.config_root)?;
+        workspace::validate_binding(&loaded, workspace, Some(&root))?;
         if !loaded
             .manifest
             .agents
@@ -156,10 +157,7 @@ pub fn launch_with_report(
         if config.manifest.project.specification.enabled
             && config.manifest.project.specification.system == SpecSystem::Speckit
         {
-            command.env(
-                "SPECIFY_INIT_DIR",
-                config.spec_dir.parent().unwrap_or(&config.root),
-            );
+            command.env("SPECIFY_INIT_DIR", config.specification_root(&root));
         }
     }
     command

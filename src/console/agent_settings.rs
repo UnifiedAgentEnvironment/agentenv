@@ -321,7 +321,11 @@ impl AgentSettings {
             .iter()
             .map(|section| (*section).to_owned())
             .collect();
-        rows[1] = "▾ Agents".into();
+        let agents_row = sections
+            .iter()
+            .position(|label| *label == "Agents")
+            .expect("Agents section");
+        rows[agents_row] = "▾ Agents".into();
         for (index, agent) in self.drafts.iter().enumerate() {
             let branch = if index + 1 == self.drafts.len() {
                 "└─"
@@ -329,14 +333,17 @@ impl AgentSettings {
                 "├─"
             };
             let marker = if agent.active(yaml) { "[✓]" } else { "[ ]" };
-            rows.insert(2 + index, format!("  {branch} {marker} {}", agent.label));
+            rows.insert(
+                agents_row + 1 + index,
+                format!("  {branch} {marker} {}", agent.label),
+            );
         }
         tui::config_tree_list(
             frame,
             navigation,
             "PROJECT SETTINGS",
             &rows,
-            2 + menu.selected,
+            agents_row + 1 + menu.selected,
             !menu.fields_focused,
             crate::ui::theme::INSPECTOR_ACCENT,
         );
