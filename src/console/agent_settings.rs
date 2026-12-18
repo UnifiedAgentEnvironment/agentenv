@@ -25,9 +25,7 @@ impl AgentHandler for Codex {
     const SETTINGS: &'static str = "config.toml";
 
     fn validate_settings(text: &str) -> std::result::Result<(), String> {
-        text.parse::<toml_edit::DocumentMut>()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        crate::profiles::validate_native_settings(Self::ID, text)
     }
 }
 
@@ -39,13 +37,7 @@ impl AgentHandler for ClaudeCode {
     const SETTINGS: &'static str = "settings.json";
 
     fn validate_settings(text: &str) -> std::result::Result<(), String> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if value.is_object() {
-            Ok(())
-        } else {
-            Err("Claude Code settings must contain a JSON object".into())
-        }
+        crate::profiles::validate_native_settings(Self::ID, text)
     }
 }
 

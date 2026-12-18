@@ -63,15 +63,17 @@ fn prepare_specification_root(config: &config::Config) -> Result<()> {
 pub(crate) fn run(args: &Args) -> Result<i32> {
     let mut root = None;
     let mut target = None;
+    let mut marketplace = None;
     let mut values = args.command[1..].iter();
     while let Some(value) = values.next() {
         match value.as_str() {
-            "--target" => {
-                target = Some(PathBuf::from(
-                    values
-                        .next()
-                        .ok_or_else(|| err(2, "--target needs a path"))?,
-                ))
+            "--target" | "--marketplace" => {
+                let path = values.next().filter(|path| !path.starts_with('-'))
+                    .ok_or_else(|| err(2, format!("{value} needs a path")))?;
+                let slot = if value == "--target" { &mut target } else { &mut marketplace };
+                if slot.replace(PathBuf::from(path)).is_some() {
+                    return Err(err(2, format!("{value} may only be specified once")));
+                }
             }
             other if other.starts_with('-') => {
                 return Err(err(2, format!("Unknown config option '{other}'")))
@@ -80,10 +82,33 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             _ => {
                 return Err(err(
                     2,
-                    "Usage: agentenv config [PROJECT_CONFIG_DIR] [--target DIR]",
+                    "Usage: agentenv config [PROJECT_CONFIG_DIR] [--target DIR] | agentenv config --marketplace DIR",
                 ))
             }
         }
+    }
+    if let Some(marketplace) = marketplace {
+        if root.is_some() || target.is_some() {
+            return Err(err(
+                2,
+                "--marketplace cannot be combined with a project directory or --target",
+            ));
+        }
+        if !marketplace.is_dir() {
+            return Err(err(
+                2,
+                format!(
+                    "Marketplace directory does not exist or is not a directory: {}",
+                    marketplace.display()
+                ),
+            ));
+        }
+        if args.json || !console::is_interactive() {
+            return Err(err(2, "agentenv config requires an interactive terminal."));
+        }
+        let marketplace = config::canonical(&marketplace)?;
+        console::marketplace_screen::run(&marketplace)?;
+        return Ok(0);
     }
     if args.json || !console::is_interactive() {
         return Err(err(2, "agentenv config requires an interactive terminal."));

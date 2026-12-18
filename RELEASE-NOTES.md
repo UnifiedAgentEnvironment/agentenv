@@ -31,11 +31,19 @@ Back up the configuration and selections first. Review the [V2 configuration gui
 - Provide agent-specific instruction templates at the root or under `paths/<project-path>/` in each agent's configuration directory. Apply adds profile guidance and skill-scope instructions to the generated files.
 - Merge project-native Codex and Claude settings after Marketplace defaults. Preserve unrelated settings and validate edits in the configuration interface.
 
+### Marketplace configuration
+
+- Open `agentenv config --marketplace DIR` to edit catalog metadata and profiles in a dedicated two-tab terminal interface. Edit profile paths, information, agent files, command rules, and AI and Git hooks.
+- Store Codex and Claude Code instructions and native settings under each profile's `agents/<agent-id>/` directory. Instructions apply only to the matching agent and scope.
+- Move legacy Marketplace-wide agent files and shared profile `AGENTS.md` snippets into the relevant profiles. Use a forced profile for shared defaults. Legacy files are reported with migration guidance.
+- Merge forced and root-selected profile settings in catalog order before project settings and command rules. Report skipped path-only settings.
+- Validate drafts and detect external changes before saving. ID changes warn about project references. Removing a profile declaration preserves its files. Edited YAML may be reformatted and lose comments.
+
 ### Portable command rules
 
 - Declare `project.commandRules` in the project manifest or `commandRules` in a Marketplace profile. Rules support `allow`, `ask`, and `deny`, optional agent filters, and an optional justification. Omitting the filter applies a rule to all configured agents.
 - Rules use literal command prefixes with an optional trailing `*`. Validation rejects unsupported shell syntax and `project.paths[].commandRules`.
-- Edit project rules in **Path Configuration → / (global) → Command Rules**. Add, edit, or remove rules and configure their decisions and agents. Profile rules appear under **Profiles → Hooks / Command Rules**.
+- Edit project rules in **Path Configuration → / (global) → Command Rules**. Add, edit, or remove rules and configure their decisions and agents. Edit profile rules under **Profiles → Command Rules** in `agentenv config --marketplace DIR`.
 - Forced and root-selected profiles contribute rules. Optional-profile `allow` rules require explicit per-rule approval in the configuration editor. Changed rules require new approval. Optional `ask` and `deny` rules apply without approval. Path-only rules are skipped and reported.
 - For each agent and normalized prefix, the most restrictive decision wins. Apply merges Claude Code rules into native permissions using Bash on macOS and Linux or PowerShell on Windows. Codex receives `allow`, `prompt`, and `forbidden` prefix rules in `rules/agentenv-managed.rules`.
 - Reconciliation removes stale AgentEnv-owned permissions and preserves unrelated native entries and Codex `default.rules`. Dry-run previews changes and skipped rules. Doctor reports output drift.

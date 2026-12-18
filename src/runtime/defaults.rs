@@ -1,8 +1,8 @@
 use super::home::agent_home;
-use super::marketplaces::{applies, atomic_json};
+use super::marketplaces::atomic_json;
 use super::native_rules::{self, OwnedPermissions};
 use crate::command_rules::{self, CommandRule};
-use crate::config::{canonical, marketplace_source, read_agent_file, Config, MarketplaceType};
+use crate::config::{read_agent_file, Config};
 use crate::workspace::Workspace;
 use crate::{err, profiles, Result};
 use serde_json::Value;
@@ -57,6 +57,62 @@ fn expanded(text: &str, config: &Config, repository: &Path) -> String {
     };
     text.replace("<PROJECT CONFIG DIR>", &path(&config.root))
         .replace("<PROJECT REPOSITORY DIR>", &path(repository))
+}
+
+fn expanded_settings(
+    text: &str,
+    agent: &str,
+    config: &Config,
+    repository: &Path,
+) -> Result<String> {
+    let expanded_text = expanded(text, config, repository);
+    if agent != "codex" || expanded_text.parse::<DocumentMut>().is_ok() {
+        return Ok(expanded_text);
+    }
+    // A single repository resolves both placeholders to the same table key.
+    // Merge those tables before expanding string values.
+    fn overlay(current: &mut Item, incoming: &Item) {
+        match (current.as_table_like_mut(), incoming.as_table_like()) {
+            (Some(current), Some(incoming)) => {
+                for (key, value) in incoming.iter() {
+                    if let Some(existing) = current.get_mut(key) {
+                        overlay(existing, value);
+                    } else {
+                        current.insert(key, value.clone());
+                    }
+                }
+            }
+            _ => *current = incoming.clone(),
+        }
+    }
+    fn expand_keys(item: &mut Item, config: &Config, repository: &Path) {
+        let Some(table) = item.as_table_like_mut() else {
+            return;
+        };
+        let keys = table
+            .iter()
+            .map(|(key, _)| key.to_owned())
+            .collect::<Vec<_>>();
+        for key in keys {
+            let Some(mut value) = table.remove(&key) else {
+                continue;
+            };
+            expand_keys(&mut value, config, repository);
+            let name = key
+                .replace("<PROJECT CONFIG DIR>", &config.root.to_string_lossy())
+                .replace("<PROJECT REPOSITORY DIR>", &repository.to_string_lossy());
+            if let Some(existing) = table.get_mut(&name) {
+                overlay(existing, &value);
+            } else {
+                table.insert(&name, value);
+            }
+        }
+    }
+    let mut document = text
+        .parse::<DocumentMut>()
+        .map_err(|e| err(11, format!("Invalid Codex settings: {e}")))?;
+    expand_keys(document.as_item_mut(), config, repository);
+    Ok(expanded(&document.to_string(), config, repository))
 }
 
 struct JsonPlan {
@@ -260,7 +316,12 @@ struct NativeDefaults {
     changes: Vec<String>,
 }
 
-fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<NativeDefaults> {
+fn collect_defaults(
+    agent: &str,
+    repository: &Path,
+    config: &Config,
+    active: &[profiles::ActiveProfile],
+) -> Result<NativeDefaults> {
     let agent_id = if agent == "claude" {
         "claude-code"
     } else {
@@ -271,30 +332,49 @@ fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<N
     let destination = home.join(filename);
     let mut sources = Vec::new();
     let mut changes = Vec::new();
-    for entry in config
-        .manifest
-        .marketplaces
-        .iter()
-        .filter(|entry| entry.agentenv && applies(&entry.agents, agent))
-    {
-        let staging = if entry.source_type == MarketplaceType::Local {
-            None
-        } else {
-            Some(profiles::git_root(entry)?)
-        };
-        let root = if let Some(staging) = &staging {
-            canonical(staging.path())?
-        } else {
-            canonical(Path::new(&marketplace_source(config, entry)?))?
-        };
-        if let Some((path, source)) = read_agent_file(&root, agent_id, filename)? {
-            sources.push((path, expanded(&source, config, repository)));
-            changes.push(format!(
-                "Applied {agent_id} defaults from Marketplace '{}' to {}",
-                entry.source,
-                destination.display()
-            ));
+    let mut ordered = active.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|p| p.profile.catalog_order);
+    for profile in ordered {
+        if !profile.profile.agents.is_empty()
+            && !profile.profile.agents.iter().any(|a| a == agent_id)
+        {
+            continue;
         }
+        let Some(text) = profile
+            .profile
+            .agent_files
+            .get(agent_id)
+            .and_then(|f| f.settings.as_ref())
+        else {
+            continue;
+        };
+        if profile.scope != "." {
+            let selected_at_root = active.iter().any(|other| {
+                other.scope == "."
+                    && other.profile.id == profile.profile.id
+                    && other.profile.marketplace == profile.profile.marketplace
+            });
+            if !selected_at_root {
+                changes.push(format!(
+                    "Skipped {agent_id} settings from profile {} at {}: agent home is shared",
+                    profile.profile.id, profile.scope
+                ));
+            }
+            continue;
+        }
+        let label = PathBuf::from(format!(
+            "profile {}@{}/agents/{agent_id}/{filename}",
+            profile.profile.id, profile.profile.marketplace
+        ));
+        sources.push((
+            label,
+            expanded_settings(text, agent_id, config, repository)?,
+        ));
+        changes.push(format!(
+            "Applied {agent_id} settings from profile {} to {}",
+            profile.profile.id,
+            destination.display()
+        ));
     }
     if let Some((path, source)) = read_agent_file(&config.root, agent_id, filename)? {
         changes.push(format!(
@@ -302,7 +382,10 @@ fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<N
             path.display(),
             destination.display()
         ));
-        sources.push((path, expanded(&source, config, repository)));
+        sources.push((
+            path,
+            expanded_settings(&source, agent_id, config, repository)?,
+        ));
     }
     Ok(NativeDefaults { sources, changes })
 }
@@ -312,8 +395,9 @@ pub(super) fn sync_defaults(
     repository: &Path,
     config: &Config,
     rules: &[CommandRule],
+    active: &[profiles::ActiveProfile],
 ) -> Result<Vec<String>> {
-    let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config)?;
+    let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config, active)?;
     let home = agent_home(agent, &config.root);
     let destination = home.join(settings_filename(if agent == "claude" {
         "claude-code"
@@ -365,6 +449,12 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
         };
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
         changes.extend(
+            collect_defaults(native, repository, config, &workspace.active_profiles)?
+                .changes
+                .into_iter()
+                .filter(|message| message.starts_with("Skipped ")),
+        );
+        changes.extend(
             resolution
                 .skipped
                 .into_iter()
@@ -383,7 +473,8 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
             {
                 continue;
             }
-            let NativeDefaults { sources, .. } = collect_defaults(native, repository, config)?;
+            let NativeDefaults { sources, .. } =
+                collect_defaults(native, repository, config, &workspace.active_profiles)?;
             let plan = plan_json(
                 &home.join("settings.json"),
                 &sources,
@@ -641,5 +732,18 @@ mod tests {
         assert!(result.is_err() && missing_result.is_err());
         assert_eq!(restored, original);
         assert!(!created);
+    }
+    #[test]
+    fn single_repository_expands_and_merges_project_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let root = crate::config::canonical(root.path()).unwrap();
+        let manifest = "apiVersion: uae@v2\nid: demo\nname: Demo\nprojectLayout: single\nagents: [codex]\nmarketplaces: []\nproject:\n  specification: {type: openspec, path: openspec}\n  paths: []\n";
+        let config = crate::config::validate_text(&root, manifest).unwrap();
+        let source = "[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = 'trusted'\n[projects.\"<PROJECT REPOSITORY DIR>\"]\nother = true\n";
+        let text = expanded_settings(source, "codex", &config, &root).unwrap();
+        let document: DocumentMut = text.parse().unwrap();
+        let project = &document["projects"][root.to_str().unwrap()];
+        assert_eq!(project["trust_level"].as_str(), Some("trusted"));
+        assert_eq!(project["other"].as_bool(), Some(true));
     }
 }

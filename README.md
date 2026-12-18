@@ -99,9 +99,9 @@ Interactive config, apply, doctor, workspace cleanup, and workspace selection us
 
 A teammate with a fresh machine can run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentenv/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive apply from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the project lead's choices.
 
-A Marketplace entry with `agentenv: true` can include `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. Apply merges these files into the isolated local agent homes. Marketplace values override matching local values; other local values stay in place. JSON objects merge recursively. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in Marketplace values for the canonical paths. When several Marketplaces set the same value, the last declared one wins. The target option is `--target`.
+A Marketplace profile can provide native settings under its own `agents/` directory. Apply merges settings from forced and root-selected profiles in Marketplace declaration and catalog order, then merges project settings with highest precedence. Path-only settings are skipped and reported because the agent home is shared. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in native settings for canonical paths. The target option is `--target`.
 
-The config checkout can also provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. Every apply merges them into the corresponding agent homes after Marketplace defaults. The same path placeholders work in project settings. JSON objects and TOML tables merge recursively. Project arrays and scalar values replace the matching values, and unrelated keys are preserved.
+The config checkout can also provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. JSON objects and TOML tables merge recursively. Arrays and scalar values replace matching values, and unrelated keys are preserved.
 
 Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and F10 or Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
 
@@ -191,14 +191,23 @@ SSH remotes use the machine's Git and SSH configuration. Git-backed repositories
 
 When saving from the configuration UI, `artefacts` records the catalog kinds found in the resolved Marketplace (`agents`, `plugins`, `mcp`, `skills`). Unresolved or absent kinds are omitted. The `agentenv` and `plugins` switches still control profile and native plugin integration.
 
+## Edit a Marketplace
+
+Run `agentenv config --marketplace DIR` to edit an existing Marketplace's `DIR/.agentenv/marketplace.yaml` and its profiles. This mode is independent of project configuration and cannot be combined with a project directory or `--target`.
+
+**Marketplace Settings → Information** edits the catalog ID and name and displays the read-only API version. **Profiles** expands each declaration into Relative Path, Information, Agents, Command Rules, AI Hooks, and Git Hooks. Paths are relative to `.agentenv/`. Agent activation controls the presence of that profile's instruction and settings files. It leaves project agent activation, hooks, and rules unchanged.
+
+Use Tab to switch pages, arrow keys and Enter to navigate, and Esc or Left to return. F7 and F8 add and remove entries. F5 and F6 reorder profile declarations. Enter opens an agent file preview for editing, and F2 applies the file edit to the draft. Shift+Up/Down scrolls the preview.
+
+F2 saves the Marketplace and exits. F10 offers Save & Exit, Exit without Saving, and Continue Editing. The editor validates the draft and checks for external changes before writing. Removing a declaration keeps its files. Changing an existing ID warns about project references, which remain unchanged. Editing YAML may reformat it and remove comments in the edited file. Unedited YAML files retain their original bytes.
+
 ## Command rules
 
 Declare portable shell-command prefixes under `project.commandRules` or in a Marketplace profile.
 In `agentenv config`, open **Path Configuration → / (global) → Command Rules**.
 Use `a` to add, Enter to edit, and `x` to remove a project rule. The editor
 offers the command, decision, agents, and optional justification. Save the rule
-to return to the list, then save the configuration with F2. Profile rules
-remain under **Profiles → Hooks / Command Rules** for approval.
+to return to the list, then save the configuration with F2. Profile rules are edited in `agentenv config --marketplace DIR` under **Profiles → Command Rules**. Project users approve optional profile rules in the project editor.
 
 ```yaml
 project:
@@ -229,7 +238,13 @@ Set `agentenv: true` on a Marketplace entry to load its `.agentenv/marketplace.y
   profiles/
     java/
       profile.yaml
-      AGENTS.md
+      agents/
+        codex/
+          AGENTS.md
+          config.toml
+        claude-code/
+          CLAUDE.md
+          settings.json
       scripts/
         session-context.sh
         verify.sh
@@ -266,11 +281,11 @@ gitHooks:
     command: '"$AGENTENV_PROFILE_ROOT/scripts/verify.sh"'
 ```
 
-The optional `AGENTS.md` in a profile is merged into the managed `AGENTS.md` at the scope where the profile is active. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+Each optional agent instruction file contributes only to that agent's generated instructions at the scope where the profile is active. Native settings are applied for forced and root-selected profiles. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
 
 Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
 
-A Marketplace entry's optional `agents` list limits native plugin registration and generated AI hooks to those agents. Profile snippets and Git hooks remain project-level content.
+A Marketplace entry's optional `agents` list limits native plugin registration, generated AI hooks, and profile instructions and settings to those agents. Git hooks remain repository-wide.
 
 Config writes optional profile selections and individually accepted hook IDs to the private project's `.agentenv/selections.yaml`:
 
@@ -329,7 +344,7 @@ AgentEnv finds each named `SKILL.md` in its source and copies the containing ski
 
 ## Private instruction templates
 
-Place root templates at `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md`. For a configured project path, use the same filename under the agent's `paths/<project-path>/` directory. Each template starts that agent's generated file at the corresponding location in the checkout. AgentEnv appends applicable profile guidance and skill-scope rules. A Claude template can include a standalone `@AGENTS.md` to import the generated file in the same scope. Where both agent-specific templates are absent, AgentEnv uses this import for shared generated guidance when Claude Code is configured.
+Place root templates at `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md`. For a configured project path, use the same filename under the agent's `paths/<project-path>/` directory. Each template starts that agent's generated file at the corresponding location in the checkout. AgentEnv appends applicable profile guidance and skill-scope rules. A Claude template can include a standalone `@AGENTS.md` to import the generated file in the same scope. When profile instructions differ by agent, AgentEnv expands the import with the corresponding Claude Code guidance to keep profile instructions separate.
 
 Additional Markdown files beside an agent's template are copied byte for byte to the same checkout scope. If two enabled agents supply the same destination filename, their copies must agree. AgentEnv keeps templates untouched and excludes managed checkout files and directories through Git-local `info/exclude`.
 

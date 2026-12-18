@@ -5,6 +5,8 @@ mod command_rule_editor;
 pub mod config_screen;
 pub mod format;
 mod input;
+mod marketplace_draft;
+pub mod marketplace_screen;
 mod table_layout;
 mod text_editor;
 pub mod tui;

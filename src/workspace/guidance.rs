@@ -265,59 +265,95 @@ pub(super) fn plan(
         } else {
             None
         };
-        let snippets = active_profiles
-            .iter()
-            .filter(|profile| profile.scope == selection.path && profile.profile.snippet.is_some())
-            .collect::<Vec<_>>();
         let is_root = selection.path == ".";
-        let codex_base = codex_base.as_deref();
-        let claude_base = claude_base.as_deref();
-        let has_documentation_guidance = is_root && !documentation.is_empty();
-        let has_shared_instructions = !selection.skills.is_empty()
+        let profile_instructions = |agent: &str| {
+            let mut text = String::new();
+            for profile in active_profiles.iter().filter(|p| {
+                p.scope == selection.path
+                    && (p.profile.agents.is_empty() || p.profile.agents.iter().any(|a| a == agent))
+            }) {
+                if let Some(instructions) = profile
+                    .profile
+                    .agent_files
+                    .get(agent)
+                    .and_then(|f| f.instructions.as_deref())
+                {
+                    text.push_str(&format!(
+                        "\n## Profile: {}\n\n{}\n",
+                        profile.profile.name, instructions
+                    ));
+                }
+            }
+            text
+        };
+        let codex_profiles = profile_instructions("codex");
+        let claude_profiles = profile_instructions("claude-code");
+        let common_needed = !selection.skills.is_empty()
             || (is_root && !config.manifest.project.plugins.is_empty())
-            || !snippets.is_empty()
-            || has_documentation_guidance;
-        if has_shared_instructions || codex_base.is_some() || claude_base.is_some() {
-            let mut instructions = Vec::new();
-            for profile in snippets {
-                if !instructions.is_empty() && !instructions.ends_with(b"\n") {
-                    instructions.push(b'\n');
-                }
-                instructions
-                    .extend(format!("\n## Profile: {}\n\n", profile.profile.name).as_bytes());
-                instructions.extend(
-                    profile
-                        .profile
-                        .snippet
-                        .as_ref()
-                        .expect("snippet")
-                        .as_bytes(),
-                );
-            }
-            if !instructions.is_empty() {
-                if !instructions.ends_with(b"\n") {
-                    instructions.push(b'\n');
-                }
-                instructions.push(b'\n');
-            }
+            || (is_root && !documentation.is_empty())
+            || codex_base.is_some()
+            || claude_base.is_some()
+            || !codex_profiles.is_empty()
+            || !claude_profiles.is_empty();
+        if common_needed {
+            let mut common = String::new();
             if is_root {
-                instructions.extend_from_slice(documentation.as_bytes());
+                common.push_str(&documentation);
             }
-            instructions.extend(guidance(config, selection, resolved).into_bytes());
-            let claude_imports_agents = claude_base.is_some_and(|text| {
+            common.push_str(&guidance(config, selection, resolved));
+            let imports_agents = claude_base.as_deref().is_some_and(|text| {
                 text.lines()
                     .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
             });
-            if has_shared_instructions || codex_base.is_some() || claude_imports_agents {
-                artifacts.insert(root.join("AGENTS.md"), with_base(codex_base, &instructions));
+            if codex || (imports_agents && codex_profiles.is_empty() && claude_profiles.is_empty())
+            {
+                let instructions = format!("{codex_profiles}\n{common}");
+                artifacts.insert(
+                    root.join("AGENTS.md"),
+                    with_base(codex_base.as_deref(), instructions.as_bytes()),
+                );
             }
             if claude {
-                let instructions = match claude_base {
-                    Some(text) if claude_imports_agents => text.as_bytes().to_vec(),
-                    None if codex_base.is_none() => b"@AGENTS.md\n".to_vec(),
-                    _ => with_base(claude_base, &instructions),
-                };
-                artifacts.insert(root.join("CLAUDE.md"), instructions);
+                let base = claude_base.as_deref();
+                let imports_agents = base.is_some_and(|text| {
+                    text.lines()
+                        .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
+                });
+                let instructions = format!("{claude_profiles}\n{common}");
+                let output =
+                    if imports_agents && codex_profiles.is_empty() && claude_profiles.is_empty() {
+                        base.expect("importing template").as_bytes().to_vec()
+                    } else if imports_agents {
+                        // Expand the import with the shared guidance and this agent's profiles.
+                        // Importing the generated Codex file would expose Codex-only profiles.
+                        let imported = with_base(codex_base.as_deref(), instructions.as_bytes());
+                        let imported = String::from_utf8_lossy(&imported);
+                        base.expect("importing template")
+                            .lines()
+                            .map(|line| {
+                                if matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md") {
+                                    imported.as_ref()
+                                } else {
+                                    line
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .into_bytes()
+                    } else if base.is_none()
+                        && codex_base.is_none()
+                        && codex_profiles.is_empty()
+                        && claude_profiles.is_empty()
+                        && codex
+                    {
+                        b"@AGENTS.md\n".to_vec()
+                    } else {
+                        with_base(base, instructions.as_bytes())
+                    };
+                artifacts.insert(root.join("CLAUDE.md"), output);
+            }
+            if !codex && !claude && !documentation.is_empty() && is_root {
+                artifacts.insert(root.join("AGENTS.md"), common.into_bytes());
             }
         }
         for skill in selection

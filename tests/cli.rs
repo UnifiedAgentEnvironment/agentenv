@@ -1532,15 +1532,20 @@ fn doctor_rejects_unexpected_claude_settings() {
 fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     let f = Fixture::new(false);
     let market = f.private.join("market/.agentenv");
-    fs::create_dir_all(market.join("agents/codex")).unwrap();
-    fs::create_dir_all(market.join("agents/claude-code")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/codex")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/claude-code")).unwrap();
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
     )
     .unwrap();
-    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
-    fs::write(market.join("agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
+    fs::write(
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
+    )
+    .unwrap();
+    fs::write(market.join("profiles/base/agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
+    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
     let codex = f.private.join(".agents/codex");
@@ -1592,7 +1597,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     )
     .unwrap();
     fs::write(
-        market.join("agents/codex/config.toml"),
+        market.join("profiles/base/agents/codex/config.toml"),
         "sandbox_mode = \"danger-full-access\"\n",
     )
     .unwrap();
@@ -1632,7 +1637,14 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         "apiVersion: uae@v2\nid: baseline\nname: Baseline\nactivation: forced\n",
     )
     .unwrap();
-    fs::write(profile.join("AGENTS.md"), "Shared profile guidance\n").unwrap();
+    for (agent, filename, content) in [
+        ("codex", "AGENTS.md", "Codex profile guidance\n"),
+        ("claude-code", "CLAUDE.md", "Claude profile guidance\n"),
+    ] {
+        let path = profile.join("agents").join(agent).join(filename);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
     f.write_manifest(&manifest_text(&f).replace(
         "marketplaces: []",
         "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false",
@@ -1648,7 +1660,16 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         assert!(output.starts_with(heading));
         assert!(!output.contains(other));
         assert!(!output.contains("Legacy shared rules"));
-        assert!(output.contains("Shared profile guidance"));
+        assert!(output.contains(if heading.contains("Codex") {
+            "Codex profile guidance"
+        } else {
+            "Claude profile guidance"
+        }));
+        assert!(!output.contains(if heading.contains("Codex") {
+            "Claude profile guidance"
+        } else {
+            "Codex profile guidance"
+        }));
         assert!(output.contains("Skill rules and scope"));
     }
     assert!(!f.repo.join("HINTS.md").exists());
@@ -1664,18 +1685,17 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
     let explicitly_imports_agents = "# Claude project base\n\n@AGENTS.md\n";
     fs::write(&claude_base, explicitly_imports_agents).unwrap();
     f.json(&f.private, &["--json", "apply"]);
-    assert_eq!(
-        fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap(),
-        explicitly_imports_agents
-    );
+    let imported = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
+    assert!(imported.contains("Claude profile guidance"));
+    assert!(!imported.contains("Codex profile guidance"));
 
     f.write_manifest(
         &manifest_text(&f).replace("agents: [codex, claude-code]", "agents: [claude-code]"),
     );
     f.json(&f.private, &["--json", "apply"]);
-    let agents = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
-    assert!(agents.contains("Shared profile guidance"));
-    assert!(!agents.contains("Codex project base"));
+    let instructions = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
+    assert!(instructions.contains("Claude profile guidance"));
+    assert!(!instructions.contains("Codex profile guidance"));
 }
 
 #[test]
@@ -1684,8 +1704,8 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     let market = f.private.join("market/.agentenv");
     let codex_template = f.private.join(".agentenv/agents/codex/config.toml");
     let claude_template = f.private.join(".agentenv/agents/claude-code/settings.json");
-    let codex_default = market.join("agents/codex/config.toml");
-    let claude_default = market.join("agents/claude-code/settings.json");
+    let codex_default = market.join("profiles/base/agents/codex/config.toml");
+    let claude_default = market.join("profiles/base/agents/claude-code/settings.json");
     for path in [
         &codex_template,
         &claude_template,
@@ -1696,7 +1716,13 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     }
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(market.join("profiles/base")).unwrap();
+    fs::write(
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
     )
     .unwrap();
     fs::write(
@@ -1802,14 +1828,19 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
 fn invalid_marketplace_defaults_leave_local_config_intact() {
     let f = Fixture::new(false);
     let market = f.private.join("market/.agentenv");
-    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/codex")).unwrap();
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
     )
     .unwrap();
     fs::write(
-        market.join("agents/codex/config.toml"),
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
+    )
+    .unwrap();
+    fs::write(
+        market.join("profiles/base/agents/codex/config.toml"),
         "sandbox_mode = [\n",
     )
     .unwrap();
@@ -2326,7 +2357,9 @@ fn profile_fixture() -> Fixture {
     )
     .unwrap();
     fs::write(profile.join("profile.yaml"), "apiVersion: uae@v2\nid: java\nname: Java\ntags: general\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\n    commandWindows: 'echo context'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n    commandWindows: 'exit 0'\n").unwrap();
-    fs::write(profile.join("AGENTS.md"), "Use Java conventions.\n").unwrap();
+    let instructions = profile.join("agents/codex/AGENTS.md");
+    fs::create_dir_all(instructions.parent().unwrap()).unwrap();
+    fs::write(instructions, "Use Java conventions.\n").unwrap();
     let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap()
         .replace("agents: [codex, claude-code]", "agents: [codex]")
         .replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]\n    agentenv: true");
@@ -3290,4 +3323,214 @@ fn unsupported_codex_rule_is_reported_in_preview_without_writes() {
         "{response}"
     );
     assert!(!f.private.join(".agents").exists());
+}
+
+#[test]
+fn profile_agent_files_are_scoped_and_legacy_files_report_migration() {
+    let f = Fixture::new(true);
+    let market = f.private.join("market/.agentenv");
+    fs::create_dir_all(&market).unwrap();
+    fs::write(
+        market.join("marketplace.yaml"),
+        "apiVersion: uae@v2\nid: market\nprofiles: [forced, root, scoped]\n",
+    )
+    .unwrap();
+    for (id, activation) in [
+        ("forced", "forced"),
+        ("root", "optional"),
+        ("scoped", "optional"),
+    ] {
+        let dir = market.join("profiles").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("profile.yaml"),
+            format!("apiVersion: uae@v2\nid: {id}\nname: {id}\nactivation: {activation}\n"),
+        )
+        .unwrap();
+        for (agent, file) in [("codex", "AGENTS.md"), ("claude-code", "CLAUDE.md")] {
+            let path = dir.join("agents").join(agent).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{id} {agent} instructions\n")).unwrap();
+        }
+    }
+    let manifest = manifest_text(&f)
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+        )
+        .replace("  paths:", "  profiles:\n    - id: root@market\n  paths:")
+        .replace(
+            "    - path: frontend\n",
+            "    - path: frontend\n      profiles:\n        - id: scoped@market\n",
+        );
+    f.write_manifest(&manifest);
+    f.apply();
+    for (file, agent, other) in [
+        ("AGENTS.md", "codex", "claude-code"),
+        ("CLAUDE.md", "claude-code", "codex"),
+    ] {
+        let root = fs::read_to_string(f.repo.join(file)).unwrap();
+        let scoped = fs::read_to_string(f.repo.join("frontend").join(file)).unwrap();
+        assert!(root.contains(&format!("forced {agent} instructions")));
+        assert!(root.contains(&format!("root {agent} instructions")));
+        assert!(!root.contains(&format!("{other} instructions")));
+        assert!(scoped.contains(&format!("scoped {agent} instructions")));
+        assert!(!scoped.contains(&format!("{other} instructions")));
+    }
+    let legacy = market.join("profiles/forced/AGENTS.md");
+    fs::write(&legacy, "legacy").unwrap();
+    let config = agentenv::config::load(&f.private).unwrap();
+    assert!(agentenv::profiles::catalog(&config)
+        .unwrap_err()
+        .message
+        .contains("must be moved"));
+    fs::remove_file(legacy).unwrap();
+    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::write(market.join("agents/codex/config.toml"), "model = 'legacy'").unwrap();
+    assert!(agentenv::profiles::catalog(&config)
+        .unwrap_err()
+        .message
+        .contains("Legacy Marketplace"));
+}
+
+#[test]
+fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
+    let f = Fixture::new(true);
+    let market = f.private.join("market/.agentenv");
+    fs::create_dir_all(&market).unwrap();
+    fs::write(
+        market.join("marketplace.yaml"),
+        "apiVersion: uae@v2\nid: market\nprofiles: [second, first, path]\n",
+    )
+    .unwrap();
+    for (id, activation) in [
+        ("first", "forced"),
+        ("second", "optional"),
+        ("path", "optional"),
+    ] {
+        let dir = market.join("profiles").join(id);
+        fs::create_dir_all(dir.join("agents/codex")).unwrap();
+        fs::create_dir_all(dir.join("agents/claude-code")).unwrap();
+        fs::write(
+            dir.join("profile.yaml"),
+            format!("apiVersion: uae@v2\nid: {id}\nname: {id}\nactivation: {activation}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agents/codex/config.toml"),
+            format!("model = '{id}'\n[features]\n{id} = true\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agents/claude-code/settings.json"),
+            format!(r#"{{"model":"{id}","features":{{"{id}":true}}}}"#),
+        )
+        .unwrap();
+    }
+    let manifest = manifest_text(&f)
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+        )
+        .replace("  paths:", "  profiles:\n    - id: second@market\n  paths:")
+        .replace(
+            "    - path: frontend\n",
+            "    - path: frontend\n      profiles:\n        - id: path@market\n        - id: second@market\n",
+        );
+    f.write_manifest(&manifest);
+    let project = f.private.join(".agentenv/agents/codex/config.toml");
+    fs::write(project, "model = 'project'\n").unwrap();
+    let result = f.apply();
+    let changes = result["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        changes.contains("Skipped codex settings from profile path"),
+        "{changes}"
+    );
+    assert!(
+        !changes.contains("Skipped codex settings from profile second"),
+        "{changes}"
+    );
+    let toml: toml_edit::DocumentMut =
+        fs::read_to_string(f.private.join(".agents/codex/config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert_eq!(toml["model"].as_str(), Some("project"));
+    assert!(toml["features"].get("first").is_some());
+    assert!(toml["features"].get("second").is_some());
+    assert!(toml["features"].get("path").is_none());
+    let json: Value =
+        serde_json::from_slice(&fs::read(f.private.join(".agents/claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["model"], "first");
+    assert_eq!(json["features"]["first"], true);
+    assert!(json["features"].get("path").is_none());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn marketplace_config_arguments_are_validated_without_project_initialization() {
+    let f = Fixture::new(false);
+    let absent = f.private.join("missing");
+    let file = f.private.join("file");
+    fs::write(&file, "file").unwrap();
+    for (args, expected) in [
+        (vec!["config", "--marketplace"], "needs a path"),
+        (vec!["config", "--marketplace", "--target"], "needs a path"),
+        (
+            vec!["config", "--marketplace", absent.to_str().unwrap()],
+            "not a directory",
+        ),
+        (
+            vec!["config", "--marketplace", file.to_str().unwrap()],
+            "not a directory",
+        ),
+        (
+            vec![
+                "config",
+                "--marketplace",
+                f.private.to_str().unwrap(),
+                "--target",
+                ".",
+            ],
+            "cannot be combined",
+        ),
+        (
+            vec!["config", ".", "--marketplace", f.private.to_str().unwrap()],
+            "cannot be combined",
+        ),
+        (
+            vec![
+                "--json",
+                "config",
+                "--marketplace",
+                f.private.to_str().unwrap(),
+            ],
+            "interactive terminal",
+        ),
+        (
+            vec!["--json", "config", "new-project"],
+            "interactive terminal",
+        ),
+    ] {
+        let output = f.run(&f.private, &args);
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {message}");
+        assert!(message.contains(expected), "{args:?}: {message}");
+    }
+    assert!(!absent.exists());
+    assert!(!f.private.join("new-project").exists());
+    let help = f.run(&f.private, &["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("config --marketplace DIR"));
 }

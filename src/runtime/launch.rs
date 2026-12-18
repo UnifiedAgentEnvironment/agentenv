@@ -45,7 +45,13 @@ pub fn prepare_workspace(
                 .into_iter()
                 .map(|message| format!("Skipped {agent}: {message}")),
         );
-        changes.extend(sync_defaults(native, root, config, &resolution.rules)?);
+        changes.extend(sync_defaults(
+            native,
+            root,
+            config,
+            &resolution.rules,
+            &workspace.active_profiles,
+        )?);
     }
     Ok(changes)
 }
