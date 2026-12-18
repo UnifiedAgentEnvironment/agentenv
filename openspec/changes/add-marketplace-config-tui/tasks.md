@@ -1,18 +1,26 @@
 # Tasks
 
-## 1. Catalog model and validation
+## 1. Framework and profile contract
 
-- [ ] 1.1 Extract path-based catalog validation from profile discovery while preserving existing loading behavior. Verify with catalog tests for valid declarations, duplicate IDs, missing profiles, mismatched IDs, and escaping paths.
-- [ ] 1.2 Add an editable catalog representation that retains optional names, declaration order, and shorthand or explicit paths. Verify round trips and rejection of unsupported versions, malformed YAML, and unrecognized fields.
-- [ ] 1.3 Add conflict-aware, safe catalog saving with validation before writes. Verify tests for new catalogs, external changes, symlink destinations, and failed validation leaving files intact.
+- [ ] 1.1 Align the Framework Marketplace and project contracts with profile-local `agents/<agent-id>/` files. Verify the documented directory trees, precedence, scope, and migration instructions.
+- [ ] 1.2 Extract path-based catalog and profile validation and add an editable representation for catalog metadata, profile YAML, and agent files. Verify IDs, duplicates, paths, native settings, hooks, rules, and round trips.
+- [ ] 1.3 Load agent-specific profile instructions and settings, detect legacy shared files with migration guidance, and preserve project agent files. Verify discovery and validation tests.
 
-## 2. CLI and terminal editor
+## 2. Runtime integration and examples
 
-- [ ] 2.1 Route `config --marketplace DIR` before project initialization and update CLI help. Verify argument tests for missing or invalid directories, conflicting arguments, and unchanged project mode.
-- [ ] 2.2 Build the catalog view using shared terminal components, with editable ID and name and add, edit, remove, and reorder actions for profiles. Verify editor-state tests for both declaration forms and preserved ordering.
-- [ ] 2.3 Add F2 and F10 save, discard, and continue flows with validation errors and an ID-change warning. Verify tests that invalid drafts stay open and cancellation writes nothing.
+- [ ] 2.1 Generate instructions per agent at each selected scope. Verify forced, root-selected, and path-selected profiles never leak instructions between agents.
+- [ ] 2.2 Merge root profile settings in documented order before project settings and command rules. Verify precedence, path-only warnings, ownership, and repeated apply.
+- [ ] 2.3 Migrate the dummy Marketplace's defaults and shared snippets into the appropriate profiles. Verify isolated apply and doctor with the migrated example.
 
-## 3. Documentation and integration
+## 3. Marketplace CLI and TUI
 
-- [ ] 3.1 Document `agentenv config --marketplace DIR`, its catalog-only scope, profile prerequisites, and YAML formatting behavior in the README and release notes. Check examples against the CLI help.
-- [ ] 3.2 Verify a saved catalog is accepted by existing profile discovery and a project config can still be edited independently. Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`.
+- [ ] 3.1 Route `config --marketplace DIR` before project initialization and update help. Verify missing or invalid directories, conflicting arguments, and unchanged project mode.
+- [ ] 3.2 Build Marketplace Settings and Profiles tabs using project TUI navigation. Verify metadata editing, profile add, edit, remove, reorder, and relative paths.
+- [ ] 3.3 Add the expanded profile menu with Relative Path, Information, Agents, Command Rules, AI Hooks, and Git Hooks. Verify focus, navigation, and profile metadata editing.
+- [ ] 3.4 Reuse agent file previews and editors, rule controls, and hook forms. Verify native settings validation and edits for Codex and Claude Code.
+- [ ] 3.5 Implement safe multi-file save, conflict detection, F2 and F10 actions, and ID-change warnings. Verify invalid drafts and cancellation leave files intact.
+
+## 4. Documentation and integration
+
+- [ ] 4.1 Document the command, two tabs, profile file layout, migration, scope, and YAML formatting behavior in the README and release notes. Check examples against CLI help.
+- [ ] 4.2 Verify the saved catalog and profiles work with discovery and project config remains independent. Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`.
