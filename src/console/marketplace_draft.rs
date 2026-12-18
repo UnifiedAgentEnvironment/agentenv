@@ -75,6 +75,10 @@ fn read_file(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 impl MarketplaceDraft {
+    pub fn catalog_directory(&self) -> PathBuf {
+        self.root.join(".agentenv")
+    }
+
     pub fn load(root: &Path) -> Result<Self> {
         let root = canonical(root)?;
         if !root.is_dir() {
@@ -236,7 +240,14 @@ impl MarketplaceDraft {
         if portable.contains(':') {
             return Err(err(11, "Profile directory must be relative"));
         }
-        let dir = safe_relative(&portable, "Profile directory")?;
+        let dir = if portable == "." {
+            if !self.profiles[index].agents.is_empty() {
+                return Err(err(11, "Profiles with agents need a subdirectory"));
+            }
+            PathBuf::new()
+        } else {
+            safe_relative(&portable, "Profile directory")?
+        };
         if self.catalog.profiles[index].parts().1.parent() == Some(dir.as_path()) {
             return Ok(());
         }
@@ -246,7 +257,7 @@ impl MarketplaceDraft {
             .profiles
             .iter()
             .enumerate()
-            .any(|(i, d)| i != index && d.parts().1 == path)
+            .any(|(i, d)| i != index && d.parts().1.parent() == Some(dir.as_path()))
         {
             return Err(err(11, "Another profile already uses this directory"));
         }
@@ -319,6 +330,13 @@ impl MarketplaceDraft {
         }
         for (declaration, profile) in self.catalog.profiles.iter().zip(&self.profiles) {
             let (id, path) = declaration.parts();
+            if path
+                .parent()
+                .is_some_and(|parent| parent.as_os_str().is_empty())
+                && !profile.agents.is_empty()
+            {
+                return Err(err(11, "Profiles with agents need a subdirectory"));
+            }
             let relative = Path::new(".agentenv").join(&path);
             checked(&self.root, &relative)?;
             validate_profile(&profile.file, &id, &relative)?;
@@ -600,6 +618,27 @@ mod tests {
             .path()
             .join(".agentenv/custom/location/agents/codex/AGENTS.md")
             .exists());
+        assert_eq!(
+            MarketplaceDraft::load(root.path()).unwrap().profiles[0]
+                .file
+                .id,
+            "one"
+        );
+    }
+
+    #[test]
+    fn root_directory_is_available_for_profiles_without_agents() {
+        let root = fixture();
+        let mut draft = MarketplaceDraft::load(root.path()).unwrap();
+        assert!(draft.change_path(0, ".").is_err());
+        draft.profiles[0].agents.clear();
+        draft.change_path(0, ".").unwrap();
+        draft.save().unwrap();
+        assert!(root.path().join(".agentenv/profile.yaml").is_file());
+        let mut reopened = MarketplaceDraft::load(root.path()).unwrap();
+        assert!(reopened.profiles[0].agents.is_empty());
+        reopened.change_path(0, "profiles/new").unwrap();
+        reopened.save().unwrap();
         assert_eq!(
             MarketplaceDraft::load(root.path()).unwrap().profiles[0]
                 .file

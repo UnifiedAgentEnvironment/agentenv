@@ -45,9 +45,14 @@ pub(super) struct CommandRuleEditor {
     field: usize,
     mode: Mode,
     error: Option<String>,
+    marketplace: bool,
 }
 
 impl CommandRuleEditor {
+    pub fn can_toggle(&self) -> bool {
+        matches!(self.mode, Mode::Agents { .. })
+    }
+
     pub fn new(index: Option<usize>, rule: Option<CommandRule>) -> Self {
         Self {
             index,
@@ -60,7 +65,96 @@ impl CommandRuleEditor {
             field: 0,
             mode: Mode::Fields,
             error: None,
+            marketplace: false,
         }
+    }
+
+    pub fn marketplace(index: Option<usize>, rule: Option<CommandRule>) -> Self {
+        Self {
+            marketplace: true,
+            ..Self::new(index, rule)
+        }
+    }
+
+    pub fn marketplace_table_row(&self) -> [String; 4] {
+        [
+            agents_label(self.rule.agents.as_deref()),
+            self.rule.command.clone(),
+            decision_label(self.rule.decision).into(),
+            self.rule.justification.clone().unwrap_or_default(),
+        ]
+    }
+
+    /// Fields and current selection for the marketplace details panel.
+    pub fn marketplace_details(&self) -> (Vec<(String, String)>, Option<usize>, Option<&str>) {
+        let mut command = self.rule.command.clone();
+        let mut justification = self.rule.justification.clone().unwrap_or_default();
+        let mut agents = agents_label(self.rule.agents.as_deref());
+        let mut decision = decision_label(self.rule.decision).to_owned();
+        if let Mode::Text { chars, cursor } = &self.mode {
+            let mut shown = chars.clone();
+            shown.insert(*cursor, '▏');
+            if self.field == 0 {
+                command = shown.iter().collect();
+            } else {
+                justification = shown.iter().collect();
+            }
+        }
+        if let Mode::Decision(index) = self.mode {
+            decision = DECISIONS
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    if i == index {
+                        format!("[{}]", decision_label(*d))
+                    } else {
+                        decision_label(*d).into()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+        }
+        if let Mode::Agents {
+            selected,
+            agents: ref values,
+        } = self.mode
+        {
+            let mut options = vec![format!(
+                "{} {}",
+                if selected == 0 { "▸" } else { " " },
+                if values.is_none() {
+                    "[✓] All configured"
+                } else {
+                    "[ ] All configured"
+                }
+            )];
+            options.extend(AGENTS.iter().enumerate().map(|(i, (id, name))| {
+                let checked = values.as_ref().is_some_and(|v| v.iter().any(|a| a == id));
+                format!(
+                    "{} {} {name}",
+                    if selected == i + 1 { "▸" } else { " " },
+                    if checked { "[✓]" } else { "[ ]" }
+                )
+            }));
+            agents = options.join("\n");
+        }
+        let selected = match self.field {
+            2 => Some(0),
+            0 => Some(1),
+            1 => Some(2),
+            3 => Some(3),
+            _ => None,
+        };
+        (
+            vec![
+                ("Agents".into(), agents),
+                ("Command".into(), command),
+                ("Decision".into(), decision),
+                ("Justification".into(), justification),
+            ],
+            selected,
+            self.error.as_deref(),
+        )
     }
 
     fn accept_mode(&mut self) {
@@ -160,6 +254,16 @@ impl CommandRuleEditor {
             },
             Mode::Fields => match key.code {
                 KeyCode::Esc => return EditorAction::Cancel,
+                KeyCode::Up | KeyCode::Down if self.marketplace => {
+                    let order = [2, 0, 1, 3];
+                    let current = order.iter().position(|f| *f == self.field).unwrap_or(0);
+                    let next = if key.code == KeyCode::Up {
+                        current.saturating_sub(1)
+                    } else {
+                        (current + 1).min(order.len() - 1)
+                    };
+                    self.field = order[next];
+                }
                 KeyCode::Up => self.field = self.field.saturating_sub(1),
                 KeyCode::Down => self.field = (self.field + 1).min(4),
                 KeyCode::Enter | KeyCode::Right => {

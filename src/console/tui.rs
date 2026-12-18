@@ -1538,7 +1538,7 @@ fn config_list_with_tree(
             };
             let branch = tree
                 .then(|| {
-                    ["  ├─ ", "  └─ "]
+                    ["  ├─ ", "  └─ ", "  │  ├─ ", "  │  └─ "]
                         .iter()
                         .find_map(|prefix| item.strip_prefix(prefix).map(|name| (*prefix, name)))
                 })
@@ -1559,7 +1559,12 @@ fn config_list_with_tree(
                 Modifier::empty()
             });
             if let Some((prefix, name)) = branch {
-                spans.push(Span::styled(prefix.trim_start(), text_style));
+                spans.clear();
+                spans.push(Span::styled(prefix.trim(), text_style));
+                spans.push(Span::styled(
+                    if active { "▸ " } else { "  " },
+                    Style::default().fg(if active { LIME } else { PANEL }),
+                ));
                 spans.push(Span::styled(name, text_style));
             } else if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
                 .iter()
@@ -1754,6 +1759,40 @@ pub fn config_grid_table<const N: usize>(
     focused: bool,
     accent: Color,
 ) {
+    render_config_grid_table(
+        frame, area, title, headers, rows, selected, focused, accent, false,
+    );
+}
+
+/// Render a bounded table with a scrollbar and keep the selected row visible.
+#[allow(clippy::too_many_arguments)]
+pub fn config_scrolling_grid_table<const N: usize>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; N],
+    rows: &[[String; N]],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    render_config_grid_table(
+        frame, area, title, headers, rows, selected, focused, accent, true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_config_grid_table<const N: usize>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; N],
+    rows: &[[String; N]],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+    scrolling: bool,
+) {
     let block = theme::config_panel(accent);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1784,10 +1823,30 @@ pub fn config_grid_table<const N: usize>(
             cells
         })
         .collect::<Vec<_>>();
-    let widths = column_widths(
+    let mut widths = column_widths(
         &headers.each_ref().map(String::as_str),
         cells.iter().map(|row| row.each_ref().map(String::as_str)),
     );
+    if scrolling && N > 1 {
+        // Leave room for every header and the flexible final column on narrow terminals.
+        let spacing = 2usize.saturating_mul(N - 1);
+        let minimums: Vec<_> = headers
+            .iter()
+            .map(|h| Span::raw(h.as_str()).width())
+            .collect();
+        let mut remaining =
+            usize::from(content.width).saturating_sub(spacing + minimums[N - 1].min(12));
+        for i in 0..N - 1 {
+            let reserve: usize = minimums[i + 1..N - 1].iter().sum();
+            let desired = match widths[i] {
+                Constraint::Length(width) => usize::from(width),
+                _ => 0,
+            };
+            let width = desired.min(remaining.saturating_sub(reserve));
+            widths[i] = Constraint::Length(width.min(u16::MAX as usize) as u16);
+            remaining = remaining.saturating_sub(width);
+        }
+    }
     let header = Row::new(headers)
         .style(
             Style::default()
@@ -1796,6 +1855,7 @@ pub fn config_grid_table<const N: usize>(
                 .add_modifier(Modifier::BOLD),
         )
         .bottom_margin(1);
+    let cells_len = cells.len();
     let rows = cells
         .into_iter()
         .enumerate()
@@ -1821,6 +1881,9 @@ pub fn config_grid_table<const N: usize>(
     };
     let mut state = TableState::default().with_offset(offset);
     frame.render_stateful_widget(table, content, &mut state);
+    if scrolling {
+        config_scrollbar(frame, area, content, cells_len, offset, visible);
+    }
 }
 
 pub fn config_profile_table(
@@ -3108,9 +3171,9 @@ mod chrome_border_tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 3)].symbol(), "▾");
-        assert_eq!(buffer[(2, 4)].symbol(), "▸");
-        assert_eq!(buffer[(4, 4)].symbol(), "├");
-        assert_eq!(buffer[(4, 5)].symbol(), "└");
+        assert_eq!(buffer[(2, 4)].symbol(), "├");
+        assert_eq!(buffer[(4, 4)].symbol(), "▸");
+        assert_eq!(buffer[(2, 5)].symbol(), "└");
     }
 
     #[test]
