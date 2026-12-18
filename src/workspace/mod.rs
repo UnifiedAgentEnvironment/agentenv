@@ -1,5 +1,6 @@
 mod diagnostics;
 mod guidance;
+mod hook_settings;
 mod mapping;
 mod relocation;
 mod skills;

@@ -131,6 +131,19 @@ fn check_workspace(
             error.code = 17;
             error
         })?;
+    match super::hook_settings::plan(&available, target, &active_profiles, workspace) {
+        Ok(plan) => {
+            let mut current = plan.ownership == workspace.hook_settings
+                && plan.legacy.is_none()
+                && plan.files.iter().all(|file| file.before == file.after);
+            let exclude = exclude_path(target)?;
+            for relative in &plan.exclusions {
+                current &= excluded(&exclude, &exclusion_for_copy(relative)?)?;
+            }
+            checks.push(Check::new("hooks.settings", current, "Native project hook settings match the selection. Run agentenv apply to reconcile drift."));
+        }
+        Err(error) => checks.push(Check::fail("hooks.settings", error.message)),
+    }
     let expected = specification_links(&config, &roots, target);
     let copies: Vec<_> = planned
         .iter()
@@ -255,7 +268,23 @@ fn check_workspace(
             current,
             detail,
         ));
+        if native == "codex" {
+            let (current, detail) =
+                match crate::runtime::codex_hooks_enabled(&config, target, &active_profiles) {
+                    Ok(current) => (
+                        current,
+                        "Codex hooks are enabled in the effective configuration.".to_owned(),
+                    ),
+                    Err(error) => (false, error.message),
+                };
+            checks.push(Check::new("hooks.codex", current, detail));
+        }
         if native == "claude" {
+            let (current, detail) = match crate::runtime::claude_hooks_current(workspace, &config) {
+                Ok(current) => (current, "Managed Claude hooks match project selections. Run agentenv apply to reconcile drift.".to_owned()),
+                Err(error) => (false, error.message),
+            };
+            checks.push(Check::new("hooks.claude", current, detail));
             checks.push(Check::new(
                 "claude.settings",
                 crate::runtime::claude_home_clean(&config),

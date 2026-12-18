@@ -53,6 +53,9 @@ pub fn prepare_workspace(
             &workspace.active_profiles,
         )?);
     }
+    if !config.manifest.agents.iter().any(|a| a == "claude-code") {
+        super::defaults::cleanup_claude_hooks(config)?;
+    }
     Ok(changes)
 }
 
@@ -128,6 +131,9 @@ pub fn launch_with_report(
             return Err(err(code, "Managed workspace has drift. Run 'agentenv doctor' for failing checks, then 'agentenv apply'."));
         }
     }
+    if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
+        super::defaults::validate_hook_launch(native, args, workspace, config)?;
+    }
     let managed_home = ensure_home(native, config_root)?;
     if native == "claude" && config.is_none() && managed_home.join("settings.json").exists() {
         return Err(err(15, format!("Unregistered Claude home {} contains settings.json. Remove it or register a private project that declares the required marketplace/plugins.", managed_home.display())));
@@ -153,6 +159,10 @@ pub fn launch_with_report(
     let launch_dir = root.clone();
     let mut command = Command::new(executable);
     command.current_dir(&launch_dir).env("PWD", &launch_dir);
+    command.env_remove("AGENTENV_HOOK_INVOCATION_DIR");
+    if invocation.starts_with(&root) {
+        command.env("AGENTENV_HOOK_INVOCATION_DIR", &invocation);
+    }
     if let Some(config) = &config {
         for var in &config.manifest.project.environment_variables {
             command.env(&var.key, var.string_value()?);
@@ -178,10 +188,19 @@ pub fn launch_with_report(
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR");
     if native == "codex" {
-        command
-            .env("CODEX_HOME", managed_home)
-            .args(["--no-daemon", "--disable", "daemon_auto_start"])
-            .args(args);
+        command.env("CODEX_HOME", &managed_home).args([
+            "--no-daemon",
+            "--disable",
+            "daemon_auto_start",
+        ]);
+        if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
+            if let Some(override_value) =
+                super::defaults::codex_hook_override(workspace, config, &managed_home)?
+            {
+                command.args(["-c", &override_value]);
+            }
+        }
+        command.args(args);
     } else {
         command
             .env("CLAUDE_CONFIG_DIR", managed_home)

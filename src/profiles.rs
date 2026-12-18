@@ -877,10 +877,20 @@ pub fn execute(encoded: &str, args: &[String]) -> Result<i32> {
     let invocation: Invocation = serde_json::from_slice(&bytes)
         .map_err(|e| err(2, format!("Invalid profile hook invocation: {e}")))?;
     let scope = canonical(&invocation.scope)?;
-    if !canonical(&std::env::current_dir().map_err(|e| err(2, e.to_string()))?)?.starts_with(&scope)
+    let cwd = canonical(&std::env::current_dir().map_err(|e| err(2, e.to_string()))?)?;
+    // Managed agents start at the repository root. Retain the selected invocation
+    // directory for scoped hooks while respecting a native working directory change.
+    let effective = if cwd.starts_with(&scope) {
+        cwd
+    } else if let Some(selected) = std::env::var_os("AGENTENV_HOOK_INVOCATION_DIR")
+        .map(PathBuf::from)
+        .and_then(|path| canonical(&path).ok())
+        .filter(|path| path.starts_with(&scope) && path.starts_with(&cwd))
     {
+        selected
+    } else {
         return Ok(0);
-    }
+    };
     #[cfg(windows)]
     let status = Command::new("cmd")
         .args([
@@ -891,16 +901,80 @@ pub fn execute(encoded: &str, args: &[String]) -> Result<i32> {
                 .unwrap_or(&invocation.command),
         ])
         .args(args)
+        .current_dir(&effective)
         .env("AGENTENV_PROFILE_ROOT", &invocation.profile_root)
         .status();
     #[cfg(not(windows))]
     let status = Command::new("sh")
         .args(["-c", &invocation.command, "--"])
         .args(args)
+        .current_dir(&effective)
         .env("AGENTENV_PROFILE_ROOT", &invocation.profile_root)
         .status();
     let status = status.map_err(|e| err(15, format!("Cannot run profile hook: {e}")))?;
     Ok(status.code().unwrap_or(1))
+}
+
+pub(crate) fn supports_hook_matcher(agent: &str, event: &str) -> bool {
+    !matches!(event, "UserPromptSubmit" | "Stop") && !(agent == "codex" && event == "Interrupt")
+}
+
+/// Render the same scoped command for each applicable native agent.
+pub(crate) fn ai_hook_settings(
+    config: &Config,
+    root: &Path,
+    active: &[ActiveProfile],
+    agent: &str,
+) -> Result<Option<serde_json::Value>> {
+    if !config.manifest.agents.iter().any(|a| a == agent) {
+        return Ok(None);
+    }
+    let mut events: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+    for profile in active {
+        if !profile.profile.agents.is_empty() && !profile.profile.agents.iter().any(|a| a == agent)
+        {
+            continue;
+        }
+        let scope = if profile.scope == "." {
+            root.to_path_buf()
+        } else {
+            root.join(&profile.scope)
+        };
+        for hook in &profile.profile.ai_hooks {
+            if !profile.hooks.contains(&format!("ai:{}", hook.id))
+                || (!hook.agents.is_empty() && !hook.agents.iter().any(|a| a == agent))
+            {
+                continue;
+            }
+            if !AI_EVENTS.contains(&hook.event.as_str()) {
+                return Err(err(
+                    11,
+                    format!("Unsupported {agent} hook {} event {}", hook.id, hook.event),
+                ));
+            }
+            if hook.matcher.is_some() && !supports_hook_matcher(agent, &hook.event) {
+                return Err(err(
+                    11,
+                    format!(
+                        "{agent} hook {}: {} does not support a matcher",
+                        hook.id, hook.event
+                    ),
+                ));
+            }
+            let encoded = encode(&Invocation {
+                scope: scope.clone(),
+                profile_root: asset_root(root, &profile.profile),
+                command: hook.command.clone(),
+                command_windows: hook.command_windows.clone(),
+            })?;
+            let mut group = serde_json::json!({"hooks": [{"type": "command", "command": format!("agentenv _profile-hook {encoded}")}]});
+            if let Some(matcher) = &hook.matcher {
+                group["matcher"] = serde_json::Value::String(matcher.clone());
+            }
+            events.entry(hook.event.clone()).or_default().push(group);
+        }
+    }
+    Ok((!events.is_empty()).then(|| serde_json::json!({"hooks": events})))
 }
 
 pub fn hook_artifacts(
@@ -916,50 +990,10 @@ pub fn hook_artifacts(
             artifacts.insert(destination.join(relative), bytes.clone());
         }
     }
-    for (agent, file) in [
-        ("codex", ".codex/hooks.json"),
-        ("claude-code", ".claude/settings.json"),
-    ] {
-        if !config.manifest.agents.iter().any(|a| a == agent) {
-            continue;
-        }
-        let mut events: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
-        for profile in active {
-            if !profile.profile.agents.is_empty()
-                && !profile.profile.agents.iter().any(|a| a == agent)
-            {
-                continue;
-            }
-            let scope = if profile.scope == "." {
-                root.clone()
-            } else {
-                root.join(&profile.scope)
-            };
-            for hook in &profile.profile.ai_hooks {
-                if !profile.hooks.contains(&format!("ai:{}", hook.id))
-                    || (!hook.agents.is_empty() && !hook.agents.iter().any(|a| a == agent))
-                {
-                    continue;
-                }
-                let encoded = encode(&Invocation {
-                    scope: scope.clone(),
-                    profile_root: asset_root(root, &profile.profile),
-                    command: hook.command.clone(),
-                    command_windows: hook.command_windows.clone(),
-                })?;
-                let mut group = serde_json::json!({"hooks": [{"type": "command", "command": format!("agentenv _profile-hook {encoded}")}]});
-                if let Some(matcher) = &hook.matcher {
-                    group["matcher"] = serde_json::Value::String(matcher.clone());
-                }
-                events.entry(hook.event.clone()).or_default().push(group);
-            }
-        }
-        if !events.is_empty() {
-            let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({"hooks": events}))
-                .map_err(|e| err(11, e.to_string()))?;
-            bytes.push(b'\n');
-            artifacts.insert(root.join(file), bytes);
-        }
+    if let Some(settings) = ai_hook_settings(config, root, active, "codex")? {
+        let mut bytes = serde_json::to_vec_pretty(&settings).map_err(|e| err(11, e.to_string()))?;
+        bytes.push(b'\n');
+        artifacts.insert(root.join(".codex/hooks.json"), bytes);
     }
     let mut git_events: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for profile in active {

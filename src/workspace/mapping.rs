@@ -923,6 +923,8 @@ pub fn apply_with_progress(
     };
     progress("Planning managed files and links")?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
+    let native_plan = super::hook_settings::plan(&available, &target, &active_profiles, workspace)?;
+    crate::runtime::preflight_hooks(&config, &target, &active_profiles)?;
     let hooks_path = planned
         .keys()
         .any(|path| path.starts_with(target.join(".agentenv/git-hooks")))
@@ -944,6 +946,9 @@ pub fn apply_with_progress(
         }
     }
     let mut exclusions = BTreeSet::new();
+    for relative in &native_plan.exclusions {
+        exclusions.insert(exclusion_for_copy(relative)?);
+    }
     if config.manifest.layout == ProjectLayout::Single {
         exclusions.insert("/.agents/".into());
     }
@@ -1038,10 +1043,37 @@ pub fn apply_with_progress(
         }
         exclusions.insert(exclusion_for_copy(relative)?);
     }
+    for file in &native_plan.files {
+        if desired
+            .iter()
+            .any(|link| file.path.starts_with(&link.target) || link.target.starts_with(&file.path))
+        {
+            return Err(err(
+                14,
+                format!(
+                    "Native settings {} conflicts with the specification mapping.",
+                    file.path.display()
+                ),
+            ));
+        }
+        if file.before != file.after {
+            changes.push(format!(
+                "Update native hook settings {}",
+                file.path.display()
+            ));
+            edits.push(CopyEdit {
+                path: file.path.clone(),
+                previous: file.before.clone(),
+                next: file.after.clone(),
+            });
+        }
+    }
     let stale_files = workspace
         .copies
         .iter()
-        .filter(|record| !planned.contains_key(&record.path))
+        .filter(|record| {
+            !planned.contains_key(&record.path) && native_plan.legacy.as_ref() != Some(&record.path)
+        })
         .cloned()
         .chain(
             workspace
@@ -1100,6 +1132,7 @@ pub fn apply_with_progress(
     updated.links = desired;
     updated.generated.clear();
     updated.copies = copies;
+    updated.hook_settings = native_plan.ownership.clone();
     updated.selections = resolved.selections;
     updated.exclusions = owned_exclusions;
     updated.git_hooks_path = hooks_path;
@@ -1133,7 +1166,11 @@ pub fn apply_with_progress(
             edit.path.display()
         ))?;
         let relative = edit.path.strip_prefix(&target).expect("checkout copy");
-        validate_checkout_path(&edit.path, relative, &target)?;
+        if native_plan.files.iter().any(|file| file.path == edit.path) {
+            validate_parent(&edit.path, &target)?;
+        } else {
+            validate_checkout_path(&edit.path, relative, &target)?;
+        }
         if let Some(next) = &edit.next {
             write_copy(&edit.path, next, edit.previous.as_deref())?;
             #[cfg(unix)]
@@ -1165,6 +1202,13 @@ pub fn apply_with_progress(
         }
         applied.generated.retain(|owned| owned.path != edit.path);
         applied.copies.retain(|owned| owned.path != edit.path);
+        if edit.path == target.join(".claude/settings.json") {
+            applied.hook_settings.claude = updated.hook_settings.claude.clone();
+            applied.hook_settings.claude_created = updated.hook_settings.claude_created;
+        } else if edit.path == target.join(".codex/config.toml") {
+            applied.hook_settings.codex = updated.hook_settings.codex.clone();
+            applied.hook_settings.codex_created = updated.hook_settings.codex_created;
+        }
         if let Some(copy) = updated.copies.iter().find(|copy| copy.path == edit.path) {
             applied.copies.push(copy.clone());
         }

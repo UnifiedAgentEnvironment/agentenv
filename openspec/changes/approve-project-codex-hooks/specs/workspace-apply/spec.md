@@ -2,19 +2,19 @@
 
 ### Requirement: Generate project-local Codex hook trust state
 
-For configured Codex hooks with matching explicit approvals, apply SHALL write native `hooks.state` entries in `<targetdir>/.codex/config.toml`, with `enabled = true` and the matching `trusted_hash`. Each entry SHALL use the key and hash that Codex computes for the final generated `.codex/hooks.json` handler. AgentEnv SHALL account for the actual source path, event, group and handler order, matcher and rendered command. It SHALL not create trust entries for unrelated, unselected or unapproved hooks.
+For configured Codex hooks enabled by the project, apply SHALL write native `hooks.state` entries in `<targetdir>/.codex/config.toml`, with `enabled = true` and the matching `trusted_hash`. Each entry SHALL use the key and hash that Codex computes for the final generated `.codex/hooks.json` handler. AgentEnv SHALL account for the actual source path, event, group and handler order, matcher and rendered command. It SHALL not create trust entries for unrelated or unselected hooks.
 
 #### Scenario: Generate a matching entry
 
-- **WHEN** apply generates a selected and approved Codex hook
+- **WHEN** apply generates an enabled Codex hook
 - **THEN** the target configuration contains its native key and matching `trusted_hash`
 - **AND** the hash matches Codex discovery for the generated hook
 
 #### Scenario: Remove or change a selected hook
 
-- **WHEN** a hook is deselected, moved to a different index or changed after approval
-- **THEN** apply removes its unchanged AgentEnv-owned state entry
-- **AND** a changed definition receives no new trust entry until approved
+- **WHEN** a hook is deselected, moved to a different index or changed
+- **THEN** apply removes its unchanged obsolete owned entry
+- **AND** it generates matching state for the current enabled definition
 
 ### Requirement: Reconcile hook state without replacing project settings
 
@@ -32,5 +32,5 @@ AgentEnv SHALL track ownership per generated state entry and preserve unrelated 
 
 #### Scenario: Apply again
 
-- **WHEN** the generated hooks and approved definitions have not changed
+- **WHEN** the generated hooks and project selections have not changed
 - **THEN** a repeated apply produces no changes to the hook state

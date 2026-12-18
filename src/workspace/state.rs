@@ -101,6 +101,8 @@ pub struct Workspace {
     #[serde(default)]
     pub copies: Vec<CopyRecord>,
     #[serde(default)]
+    pub(crate) hook_settings: crate::hook_settings::Ownership,
+    #[serde(default)]
     pub selections: Vec<super::skills::Selection>,
     #[serde(default)]
     pub exclusions: BTreeSet<String>,
@@ -322,6 +324,7 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         links: Vec::new(),
         generated: Vec::new(),
         copies: Vec::new(),
+        hook_settings: Default::default(),
         selections: Vec::new(),
         exclusions: BTreeSet::new(),
         git_hooks_path: None,

@@ -17,6 +17,8 @@ pub struct MarketplaceInfo {
     pub profile_descriptions: BTreeMap<String, String>,
     pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
+    pub profile_hook_details: BTreeMap<String, BTreeMap<String, crate::profiles::AiHook>>,
+    pub agents: Vec<String>,
     pub profile_rules: BTreeMap<String, Vec<CommandRule>>,
     pub skills: Vec<String>,
     pub artefacts: Vec<String>,
@@ -306,6 +308,18 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                                 }
                             }
                             info.profile_hooks.insert(id.into(), hooks);
+                            let details = profile
+                                .get("aiHooks")
+                                .and_then(Yaml::as_sequence)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|hook| {
+                                    serde_yaml::from_value::<crate::profiles::AiHook>(hook.clone())
+                                        .ok()
+                                })
+                                .map(|hook| (format!("ai:{}", hook.id), hook))
+                                .collect();
+                            info.profile_hook_details.insert(id.into(), details);
                             if let Some(rules) = profile.get("commandRules") {
                                 if let Ok(rules) =
                                     serde_yaml::from_value::<Vec<CommandRule>>(rules.clone())

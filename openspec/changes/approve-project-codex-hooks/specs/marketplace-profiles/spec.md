@@ -1,21 +1,21 @@
 ## ADDED Requirements
 
-### Requirement: Resolve explicit Codex hook approvals
+### Requirement: Resolve enabled hooks for Codex
 
-AgentEnv SHALL accept optional per-hook approval snapshots in private selections and SHALL preserve compatibility with selections containing only hook IDs. Approval identity SHALL include Marketplace source, profile, scope and hook ID. AgentEnv SHALL compare the current hook's event, matcher, commands and agent filter with the approved definition before granting Codex trust. A missing or changed snapshot SHALL prevent automatic trust and SHALL be reported with review guidance. Existing hook activation behavior SHALL remain available.
+AgentEnv SHALL resolve Codex hooks from project selections, including hooks of forced profiles and selected optional hooks. It SHALL respect the configured agents, hook filters and scope. The project selection SHALL authorize native configuration without a second per-hook approval.
 
-#### Scenario: Definition changes under the same ID
+#### Scenario: Enable a hook
 
-- **WHEN** a selected hook's command, event, matcher or agent filter changes after approval
-- **THEN** the previous snapshot does not approve the new definition
-- **AND** AgentEnv reports that the hook requires review
+- **WHEN** a selected hook applies to the configured Codex agent
+- **THEN** AgentEnv renders the hook at its selected scope
 
-#### Scenario: Resolve an eligible hook
+#### Scenario: Apply a forced profile
 
-- **WHEN** a selected hook has a matching approval and includes the configured Codex agent
-- **THEN** AgentEnv makes it eligible for Codex trust at the selected scope
+- **WHEN** a forced profile provides a hook for the configured Codex agent
+- **THEN** AgentEnv includes the hook without an additional selection
 
-#### Scenario: Forced and legacy hooks
+#### Scenario: Change a selected definition
 
-- **WHEN** a forced hook has no explicit approval or a legacy selection contains only an ID
-- **THEN** AgentEnv retains the existing activation behavior without granting automatic Codex trust
+- **WHEN** the current definition of an enabled hook changes
+- **THEN** apply renders the new definition and its matching native trust state
+- **AND** the preview reports the changed output

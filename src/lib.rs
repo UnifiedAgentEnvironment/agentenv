@@ -1,6 +1,7 @@
 pub mod command_rules;
 pub mod config;
 pub mod console;
+mod hook_settings;
 pub mod profiles;
 pub mod project;
 pub mod runtime;

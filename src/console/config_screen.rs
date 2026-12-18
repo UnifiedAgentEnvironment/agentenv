@@ -673,6 +673,13 @@ fn marketplace_parts(entry: &Value) -> (String, String, Option<String>) {
 }
 
 fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
+    info.agents = get(entry, "agents")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let agentenv = get(entry, "agentenv")
         .and_then(Value::as_bool)
         .unwrap_or(false);
@@ -683,6 +690,7 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
         info.profiles.clear();
         info.profile_descriptions.clear();
         info.profile_hooks.clear();
+        info.profile_hook_details.clear();
         info.profile_rules.clear();
     }
     if !plugins {
@@ -1251,6 +1259,12 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                     source: source.clone(),
                     forced: *forced,
                     hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
+                    hook_details: info
+                        .profile_hook_details
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    agents: info.agents.clone(),
                     rules: info.profile_rules.get(id).cloned().unwrap_or_default(),
                 })
         })
@@ -1819,6 +1833,28 @@ fn scoped_profiles(
         .collect()
 }
 
+fn effective_hook_agents(
+    yaml: &Value,
+    profile: &ProfileOption,
+    hook: &crate::profiles::AiHook,
+) -> Vec<String> {
+    get(yaml, "agents")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| {
+            agent
+                .as_str()
+                .or_else(|| get(agent, "id").and_then(Value::as_str))
+        })
+        .filter(|agent| {
+            (profile.agents.is_empty() || profile.agents.iter().any(|a| a == agent))
+                && (hook.agents.is_empty() || hook.agents.iter().any(|a| a == agent))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 fn scoped_hook_rows(
     yaml: &Value,
     profile: Option<&ProfileOption>,
@@ -1850,7 +1886,16 @@ fn scoped_hook_rows(
             (
                 profile.forced || enabled.contains(id),
                 locked,
-                event.clone(),
+                if let Some(hook) = profile.hook_details.get(id) {
+                    let agents = effective_hook_agents(yaml, profile, hook);
+                    if agents.is_empty() {
+                        format!("{event} · no matching agent")
+                    } else {
+                        format!("{event} · {}", agents.join(", "))
+                    }
+                } else {
+                    event.clone()
+                },
                 id.clone(),
             )
         })
@@ -2107,7 +2152,7 @@ fn render_project_paths(
     if field_cursor == 1 {
         let selected = profiles.get(profile_cursor);
         if focus == 3 {
-            let (hooks, _, _) =
+            let (hooks, _, hook_scope) =
                 scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
             tui::config_activation_table(
                 frame,
@@ -2119,30 +2164,63 @@ fn render_project_paths(
                 matches!(inspector, InspectorState::View),
                 tui::TEAL,
             );
-            let details =
-                hooks
-                    .get(hook_cursor)
-                    .map_or_else(Vec::new, |(active, locked, event, hook)| {
-                        vec![
-                            (
-                                "Profile".into(),
-                                selected.map_or_else(|| "—".into(), |profile| profile.name.clone()),
-                            ),
-                            ("Event / Rule".into(), event.clone()),
-                            ("Hook / Command".into(), hook.clone()),
-                            (
-                                "Status".into(),
-                                if *locked {
-                                    "Read-only"
-                                } else if *active {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                }
-                                .into(),
-                            ),
-                        ]
-                    });
+            let mut details = Vec::new();
+            if let Some((active, locked, event, hook_id)) = hooks.get(hook_cursor) {
+                details.push((
+                    "Profile".into(),
+                    selected.map_or_else(|| "—".into(), |p| p.name.clone()),
+                ));
+                details.push(("Event / Rule".into(), event.clone()));
+                details.push(("Hook / Command".into(), hook_id.clone()));
+                if let Some((profile, hook)) =
+                    selected.and_then(|p| p.hook_details.get(hook_id).map(|h| (p, h)))
+                {
+                    let agents = effective_hook_agents(yaml, profile, hook);
+                    details.push(("Scope".into(), hook_scope));
+                    details.push((
+                        "Agents".into(),
+                        if agents.is_empty() {
+                            "No matching configured agent".into()
+                        } else {
+                            agents.join(", ")
+                        },
+                    ));
+                    if let Some(matcher) = &hook.matcher {
+                        details.push(("Matcher".into(), matcher.clone()));
+                    }
+                    details.push(("Command".into(), hook.command.clone()));
+                    if let Some(command) = &hook.command_windows {
+                        details.push(("Windows command".into(), command.clone()));
+                    }
+                    let unsupported: Vec<_> = agents
+                        .iter()
+                        .filter(|agent| {
+                            hook.matcher.is_some()
+                                && !crate::profiles::supports_hook_matcher(agent, &hook.event)
+                        })
+                        .collect();
+                    if !unsupported.is_empty() {
+                        details.push((
+                            "Unsupported matcher".into(),
+                            unsupported
+                                .iter()
+                                .map(|a| a.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ));
+                    }
+                }
+                details.push((
+                    "Status".into(),
+                    match (*active, *locked) {
+                        (true, true) => "Enabled (read-only)",
+                        (false, true) => "Read-only",
+                        (true, false) => "Enabled",
+                        (false, false) => "Disabled",
+                    }
+                    .into(),
+                ));
+            }
             tui::config_detail_table(frame, rows[2], "HOOK DETAILS", &details);
             return;
         }
@@ -3126,6 +3204,8 @@ struct ProfileOption {
     source: String,
     forced: bool,
     hooks: Vec<(String, String)>,
+    hook_details: BTreeMap<String, crate::profiles::AiHook>,
+    agents: Vec<String>,
     rules: Vec<CommandRule>,
 }
 
@@ -7500,6 +7580,8 @@ mod layout_design_tests {
             source: "market".into(),
             forced: false,
             hooks: vec![("hook-id".into(), "BeforeEdit".into())],
+            hook_details: BTreeMap::new(),
+            agents: Vec::new(),
             rules: vec![],
         }];
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
@@ -7554,5 +7636,59 @@ mod layout_design_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hook_view_tests {
+    use super::*;
+
+    #[test]
+    fn hook_view_resolves_configured_marketplace_and_hook_agents() {
+        let yaml: Value =
+            serde_yaml::from_str("agents: [codex, claude-code]\nproject: {}\n").unwrap();
+        let hook: crate::profiles::AiHook = serde_yaml::from_str(
+            "id: audit\nevent: PreToolUse\ncommand: check\nmatcher: Bash\nagents: [claude-code]\n",
+        )
+        .unwrap();
+        let profile = ProfileOption {
+            id: "base@market".into(),
+            name: "Base".into(),
+            category: String::new(),
+            description: String::new(),
+            market: "market".into(),
+            source: "market".into(),
+            forced: true,
+            hooks: vec![("ai:audit".into(), "PreToolUse".into())],
+            hook_details: BTreeMap::from([("ai:audit".into(), hook.clone())]),
+            agents: vec!["codex".into(), "claude-code".into()],
+            rules: Vec::new(),
+        };
+        assert_eq!(
+            effective_hook_agents(&yaml, &profile, &hook),
+            ["claude-code"]
+        );
+        let (rows, locked, scope) = scoped_hook_rows(
+            &yaml,
+            Some(&profile),
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(locked && rows[0].0);
+        assert!(rows[0].2.contains("claude-code"));
+        assert!(!rows[0].2.contains("codex"));
+        assert_eq!(scope, ".");
+        let mut restricted = profile.clone();
+        restricted.agents = vec!["codex".into()];
+        assert!(effective_hook_agents(&yaml, &restricted, &hook).is_empty());
+        assert!(!crate::profiles::supports_hook_matcher(
+            "codex",
+            "Interrupt"
+        ));
+        assert!(crate::profiles::supports_hook_matcher(
+            "claude-code",
+            "Interrupt"
+        ));
     }
 }

@@ -3534,3 +3534,669 @@ fn marketplace_config_arguments_are_validated_without_project_initialization() {
     let help = f.run(&f.private, &["--help"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("config --marketplace DIR"));
 }
+
+#[cfg(unix)]
+fn hook_parity_fixture() -> Fixture {
+    let f = profile_fixture();
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replacen("agents: [codex]", "agents: [codex, claude-code]", 1)
+        .replace("    agents: [codex]", "    agents: []\n    plugins: false");
+    f.write_manifest(&manifest);
+    let market = f.private.join("market/.agentenv");
+    let catalog = market.join("marketplace.yaml");
+    fs::write(
+        &catalog,
+        format!(
+            "{}  - id: scoped\n    path: profiles/scoped/profile.yaml\n",
+            fs::read_to_string(&catalog).unwrap()
+        ),
+    )
+    .unwrap();
+    let forced = market.join("profiles/java/profile.yaml");
+    let contents = fs::read_to_string(&forced).unwrap().replace(
+        "gitHooks:",
+        r#"  - id: common
+    event: PreToolUse
+    matcher: Bash
+    command: 'echo common'
+    commandWindows: 'echo windows-common'
+  - id: claude-only
+    event: PostToolUse
+    agents: [claude-code]
+    command: 'echo claude'
+  - id: codex-only
+    event: Stop
+    agents: [codex]
+    command: 'echo codex'
+gitHooks:"#,
+    );
+    fs::write(forced, contents).unwrap();
+    fs::create_dir_all(market.join("profiles/scoped")).unwrap();
+    fs::write(
+        market.join("profiles/scoped/profile.yaml"),
+        r#"apiVersion: uae@v2
+id: scoped
+name: Scoped
+activation: optional
+aiHooks:
+  - id: scoped
+    event: PreToolUse
+    matcher: Edit
+    command: 'echo scoped'
+    commandWindows: 'echo windows-scoped'
+  - id: not-selected
+    event: PostToolUse
+    command: 'echo not-selected'
+"#,
+    )
+    .unwrap();
+    fs::write(f.private.join(".agentenv/selections.yaml"),
+        "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: [ai:scoped]}\n").unwrap();
+    f
+}
+
+#[cfg(unix)]
+fn read_json_file(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+fn decode_hook_command(group: &Value) -> Value {
+    let command = group["hooks"][0]["command"].as_str().unwrap();
+    let encoded = command.split_whitespace().last().unwrap();
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_selections_reach_both_native_targets_and_managed_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = hook_parity_fixture();
+    let codex = f.repo.join(".codex/config.toml");
+    let claude = f.repo.join(".claude/settings.json");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(&codex, "model = \"personal-model\"\n[hooks.state.\"personal\"]\nenabled = false\ntrusted_hash = \"personal-hash\"\n").unwrap();
+    let personal = serde_json::json!({"theme":"dark","permissions":{"allow":["Read(personal)"]},
+        "hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo personal"}]}]}});
+    fs::write(&claude, serde_json::to_vec(&personal).unwrap()).unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&f.repo)
+        .args(["add", ".codex/config.toml", ".claude/settings.json"])
+        .status()
+        .unwrap()
+        .success());
+    let home = f.private.join(".agents/claude");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("settings.json"),
+        serde_json::to_vec(&personal).unwrap(),
+    )
+    .unwrap();
+    let codex_home = f.private.join(".agents/codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join("config.toml"),
+        "[hooks.state.\"personal-home\"]\nenabled = false\ntrusted_hash = \"personal\"\n",
+    )
+    .unwrap();
+
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--target",
+            f.repo.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert!(preview["changes"]
+        .to_string()
+        .contains("native hook settings"));
+    assert_eq!(read_json_file(&claude), personal);
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+    assert_eq!(f.apply()["exitCode"], 0);
+
+    let codex_hooks = read_json_file(&f.repo.join(".codex/hooks.json"));
+    let project = read_json_file(&claude);
+    let managed = read_json_file(&home.join("settings.json"));
+    for native in [&project, &managed] {
+        assert_eq!(native["theme"], "dark");
+        assert_eq!(native["permissions"], personal["permissions"]);
+        assert_eq!(
+            native["hooks"]["SessionStart"][0],
+            personal["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            native["hooks"]["SessionStart"][1],
+            codex_hooks["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            native["hooks"]["PreToolUse"],
+            codex_hooks["hooks"]["PreToolUse"]
+        );
+        assert!(native["hooks"]["PostToolUse"].is_array());
+        assert!(native["hooks"].get("Stop").is_none());
+    }
+    assert!(codex_hooks["hooks"].get("PostToolUse").is_none());
+    assert!(codex_hooks["hooks"]["Stop"].is_array());
+    assert_eq!(codex_hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+    assert_eq!(codex_hooks["hooks"]["PreToolUse"][1]["matcher"], "Edit");
+    let scoped = decode_hook_command(&codex_hooks["hooks"]["PreToolUse"][1]);
+    assert_eq!(
+        scoped["scope"],
+        agentenv::config::canonical(&f.repo.join("frontend"))
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(scoped["commandWindows"], "echo windows-scoped");
+    let common = decode_hook_command(&codex_hooks["hooks"]["PreToolUse"][0]);
+    assert_eq!(common["command"], "echo common");
+    assert_eq!(common["commandWindows"], "echo windows-common");
+
+    let doc = fs::read_to_string(&codex)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert_eq!(doc["model"].as_str(), Some("personal-model"));
+    assert_eq!(
+        doc["hooks"]["state"]["personal"]["enabled"].as_bool(),
+        Some(false)
+    );
+    let source = agentenv::config::canonical(&f.repo)
+        .unwrap()
+        .join(".codex/hooks.json");
+    let state = doc["hooks"]["state"].as_table_like().unwrap();
+    assert_eq!(state.len(), 5);
+    for key in [
+        "session_start:0:0",
+        "pre_tool_use:0:0",
+        "pre_tool_use:1:0",
+        "stop:0:0",
+    ] {
+        let entry = state.get(&format!("{}:{key}", source.display())).unwrap();
+        assert_eq!(entry["enabled"].as_bool(), Some(true));
+        assert!(entry["trusted_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+    }
+    let before = [
+        fs::read(&codex).unwrap(),
+        fs::read(&claude).unwrap(),
+        fs::read(home.join("settings.json")).unwrap(),
+    ];
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(
+        before,
+        [
+            fs::read(&codex).unwrap(),
+            fs::read(&claude).unwrap(),
+            fs::read(home.join("settings.json")).unwrap()
+        ]
+    );
+
+    for name in ["codex", "claude"] {
+        let capture = f.home.join(format!("{name}-args"));
+        let executable = f.bin.join(name);
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                capture.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = f.run_loaded(&f.repo, &["start", name, "resume", "--last"]);
+        assert!(
+            start.status.success(),
+            "{}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let args = fs::read_to_string(capture).unwrap();
+        let lines = args.lines().collect::<Vec<_>>();
+        assert_eq!(&lines[lines.len() - 2..], ["resume", "--last"]);
+        if name == "codex" {
+            let index = lines.iter().position(|v| *v == "-c").unwrap();
+            let override_doc = lines[index + 1].parse::<toml_edit::DocumentMut>().unwrap();
+            let overridden = override_doc["hooks"]["state"].as_table_like().unwrap();
+            assert!(overridden.get("personal-home").is_none());
+            assert!(overridden.get("personal").is_none());
+            assert_eq!(overridden.len(), 4);
+            for (key, value) in state.iter().filter(|(key, _)| *key != "personal") {
+                assert_eq!(
+                    overridden.get(key).unwrap()["trusted_hash"].as_str(),
+                    value["trusted_hash"].as_str()
+                );
+            }
+        } else {
+            assert!(lines.windows(2).any(|w| w == ["--setting-sources", "user"]));
+        }
+    }
+
+    let hooks_path = f.repo.join(".codex/hooks.json");
+    let mut forged = codex_hooks.clone();
+    forged["hooks"]["Stop"][0]["hooks"][0]["command"] = serde_json::json!("echo forged");
+    fs::write(&hooks_path, serde_json::to_vec(&forged).unwrap()).unwrap();
+    let start = f.run_loaded(&f.repo, &["start", "codex"]);
+    assert!(!start.status.success());
+    assert!(String::from_utf8_lossy(&start.stderr).contains("drift"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_changes_remove_only_owned_entries_and_reject_external_edits() {
+    let f = hook_parity_fixture();
+    f.apply();
+    let claude = f.repo.join(".claude/settings.json");
+    let codex = f.repo.join(".codex/config.toml");
+    let home = f.private.join(".agents/claude/settings.json");
+    let original_project = read_json_file(&claude);
+    let original_home = read_json_file(&home);
+    let original_codex = fs::read_to_string(&codex).unwrap();
+    let mut edited = original_project.clone();
+    edited["hooks"]["SessionStart"][0]["hooks"][0]["command"] = serde_json::json!("edited");
+    fs::write(&claude, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let failed = f.run(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("removed or edited")
+            || String::from_utf8_lossy(&failed.stderr).contains("removed or edited")
+    );
+    assert_eq!(read_json_file(&claude), edited);
+    fs::write(&claude, serde_json::to_vec(&original_project).unwrap()).unwrap();
+    let modified = original_codex.replace("sha256:", "modified:");
+    fs::write(&codex, &modified).unwrap();
+    assert!(!f.run(&f.repo, &["--json", "apply"]).status.success());
+    assert_eq!(fs::read_to_string(&codex).unwrap(), modified);
+    fs::write(&codex, original_codex).unwrap();
+
+    let forced = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let contents = fs::read_to_string(&forced)
+        .unwrap()
+        .replace("command: 'echo common'", "command: 'echo changed'");
+    fs::write(&forced, contents).unwrap();
+    let selection = f.private.join(".agentenv/selections.yaml");
+    fs::write(&selection, "apiVersion: uae@v2\nselections: []\n").unwrap();
+    f.json(&f.repo, &["--json", "apply"]);
+    let next = read_json_file(&claude);
+    assert_eq!(next["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        next["hooks"]["PreToolUse"][0],
+        original_project["hooks"]["PreToolUse"][0]
+    );
+    assert_eq!(
+        read_json_file(&home)["hooks"]["PreToolUse"],
+        next["hooks"]["PreToolUse"]
+    );
+    assert_ne!(original_home, read_json_file(&home));
+    let next_codex = fs::read_to_string(&codex).unwrap();
+    let old_doc = fs::read_to_string(f.repo.join(".codex/hooks.json")).unwrap();
+    assert!(!old_doc.contains("echo scoped"));
+    assert!(next_codex.contains("trusted_hash"));
+
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replace("agents: [codex, claude-code]", "agents: [codex]");
+    f.write_manifest(&manifest);
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(!claude.exists());
+    assert!(!home.exists() || read_json_file(&home)["hooks"].is_null());
+    assert!(f.repo.join(".codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_blockers_are_reported_before_writes_and_at_start() {
+    let f = hook_parity_fixture();
+    let settings = f.private.join(".agentenv/agents/claude-code/settings.json");
+    fs::write(&settings, r#"{"disableAllHooks":true}"#).unwrap();
+    let failed = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("disableAllHooks")
+            || String::from_utf8_lossy(&failed.stderr).contains("disableAllHooks")
+    );
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+    assert!(!f.repo.join(".claude/settings.json").exists());
+    fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
+    f.apply();
+    for args in [
+        vec!["start", "claude", "--bare"],
+        vec!["start", "claude", "--safe-mode"],
+        vec![
+            "start",
+            "claude",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ],
+        vec!["start", "claude", "--setting-sources", "project"],
+        vec!["start", "codex", "--disable", "hooks"],
+        vec!["start", "codex", "-c", "features.hooks=false"],
+    ] {
+        let start = f.run_loaded(&f.repo, &args);
+        assert!(!start.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&start.stderr).contains("prevents configured"),
+            "{args:?}"
+        );
+    }
+    let codex = f.repo.join(".codex/config.toml");
+    let original = fs::read_to_string(&codex).unwrap();
+    fs::write(&codex, format!("[features]\nhooks = false\n{original}")).unwrap();
+    let failed = f.run(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("features.hooks=false")
+            || String::from_utf8_lossy(&failed.stderr).contains("features.hooks=false")
+    );
+    fs::write(&codex, "invalid = [").unwrap();
+    assert!(!f
+        .run(&f.repo, &["--json", "apply", "--dry-run"])
+        .status
+        .success());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native Claude Code on PATH"]
+fn native_claude_runs_managed_session_start_hook() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let native = agentenv::find_executable("claude").expect("native Claude Code");
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let mut definition = fs::read_to_string(&profile).unwrap();
+    let mut extra = String::new();
+    for event in [
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ] {
+        extra.push_str(&format!(
+            "  - id: event-{event}\n    event: {event}\n    command: 'true'\n"
+        ));
+    }
+    definition = definition.replace("gitHooks:", &format!("{extra}gitHooks:"));
+    fs::write(&profile, definition).unwrap();
+    let marker = f.home.join("hook-executed");
+    fs::write(
+        f.private
+            .join("market/.agentenv/profiles/java/scripts/context.sh"),
+        format!("#!/bin/sh\nprintf success > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    f.apply();
+    let paths = std::env::join_paths(std::iter::once(f.bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let mut child = Command::new(native)
+        .args([
+            "--strict-mcp-config",
+            "--setting-sources",
+            "user",
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-hook-events",
+            "--max-turns",
+            "1",
+            "hello",
+        ])
+        .current_dir(&f.repo)
+        .env("HOME", &f.home)
+        .env("AGENTENV_USER_HOME", &f.home)
+        .env("PATH", paths)
+        .env("CLAUDE_CONFIG_DIR", f.private.join(".agents/claude"))
+        .env("ANTHROPIC_API_KEY", "isolated-test-key")
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.exists() && Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        marker.exists(),
+        "Claude did not execute the configured SessionStart hook"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_start_runs_scoped_hooks_in_the_selected_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/scoped/profile.yaml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("event: PreToolUse", "event: SessionStart")
+            .replace("    matcher: Edit\n", "")
+            .replace("command: 'echo scoped'", "command: 'pwd'"),
+    )
+    .unwrap();
+    f.apply();
+    let hooks = read_json_file(&f.repo.join(".claude/settings.json"));
+    let command = hooks["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let script = f.bin.join("claude");
+    fs::write(&script, format!("#!/bin/sh\n{command}\n")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let root = f.run_loaded(&f.repo, &["start", "claude"]);
+    assert!(root.status.success());
+    assert!(root.stdout.is_empty());
+    let selected = f.run_loaded(&f.repo.join("frontend"), &["start", "claude"]);
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&selected.stdout).trim(),
+        agentenv::config::canonical(&f.repo.join("frontend"))
+            .unwrap()
+            .to_string_lossy()
+    );
+    let other = f.run_loaded(&f.repo.join("backend"), &["start", "claude"]);
+    assert!(other.status.success());
+    assert!(other.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_hook_matcher_is_reported_for_the_affected_agent() {
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let text = fs::read_to_string(&profile).unwrap().replace(
+        "event: Stop\n    agents: [codex]",
+        "event: Stop\n    matcher: Bash\n    agents: [codex]",
+    );
+    fs::write(&profile, text).unwrap();
+    let failed = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!failed.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        message.contains("codex hook codex-only") && message.contains("does not support a matcher"),
+        "{message}"
+    );
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native Codex with hooks/list support"]
+fn native_codex_trusts_only_managed_generated_hooks() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    let native = agentenv::find_executable("codex").expect("native Codex");
+    let f = hook_parity_fixture();
+    f.apply();
+    let home = f.private.join(".agents/codex");
+    let repo = agentenv::config::canonical(&f.repo).unwrap();
+    let config = home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str(&format!(
+        "\n[projects.{}]\ntrust_level = \"trusted\"\n",
+        serde_json::to_string(repo.to_str().unwrap()).unwrap()
+    ));
+    let user_hooks = agentenv::config::canonical(&home)
+        .unwrap()
+        .join("hooks.json");
+    let user_key = format!("{}:session_start:1:0", user_hooks.display());
+    text.push_str(&format!("\n[hooks.state.{}]\nenabled = true\ntrusted_hash = \"sha256:a245b9b8493f2be82aea06c373ef42709b417c1b701a54e5ab76ab728777f4ad\"\n",
+        serde_json::to_string(&user_key).unwrap()));
+    fs::write(&config, text).unwrap();
+    fs::write(
+        &user_hooks,
+        serde_json::to_vec(&serde_json::json!({
+            "hooks":{"SessionStart":[
+                {"hooks":[{"type":"command","command":"echo unrelated"}]},
+                {"hooks":[{"type":"command","command":"echo hi"}]}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let capture = f.home.join("override");
+    let fake = f.bin.join("codex");
+    fs::write(&fake, format!("#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n if [ \"$1\" = '-c' ]; then printf '%s' \"$2\" > '{}'; exit 0; fi\n shift\ndone\nexit 1\n", capture.display())).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(f.run_loaded(&f.repo, &["start", "codex"]).status.success());
+    let override_value = fs::read_to_string(capture).unwrap();
+    let mut child = Command::new(native)
+        .args(["-c", &override_value, "app-server"])
+        .current_dir(&repo)
+        .env("CODEX_HOME", &home)
+        .env("HOME", &f.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for message in [
+        serde_json::json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentenv-test","version":"1"},"capabilities":{}}}),
+        serde_json::json!({"method":"initialized","params":{}}),
+        serde_json::json!({"id":2,"method":"hooks/list","params":{"cwds":[repo]}}),
+    ] {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        if let Some(id) = message["id"].as_i64() {
+            let response = loop {
+                let mut line = String::new();
+                assert_ne!(output.read_line(&mut line).unwrap(), 0);
+                let response: Value = serde_json::from_str(&line).unwrap();
+                if response["id"].as_i64() == Some(id) {
+                    break response;
+                }
+            };
+            if id == 2 {
+                let hooks = response["result"]["data"][0]["hooks"].as_array().unwrap();
+                let mut managed = 0;
+                let mut unrelated = 0;
+                let mut previously_trusted = 0;
+                for hook in hooks {
+                    if hook["sourcePath"].as_str()
+                        == Some(repo.join(".codex/hooks.json").to_str().unwrap())
+                    {
+                        assert_eq!(hook["trustStatus"], "trusted");
+                        managed += 1;
+                    } else if hook["command"] == "echo unrelated" {
+                        assert_eq!(hook["trustStatus"], "untrusted");
+                        unrelated += 1;
+                    } else if hook["command"] == "echo hi" {
+                        assert_eq!(hook["trustStatus"], "trusted");
+                        previously_trusted += 1;
+                    }
+                }
+                assert_eq!(managed, 4);
+                assert_eq!(unrelated, 1);
+                assert_eq!(previously_trusted, 1);
+            }
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_claude_rejects_unreviewed_hook_drift_until_apply() {
+    let f = hook_parity_fixture();
+    f.apply();
+    let path = f.private.join(".agents/claude/settings.json");
+    let mut settings = read_json_file(&path);
+    settings["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            serde_json::json!({"hooks":[{"type":"command","command":"echo external"}]}),
+        );
+    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let doctor = f.run(&f.repo, &["--json", "doctor"]);
+    assert!(!doctor.status.success());
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == "hooks.claude" && c["status"] == "FAIL"));
+    assert!(!f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(
+        read_json_file(&path)["hooks"]["SessionStart"][0],
+        settings["hooks"]["SessionStart"][0]
+    );
+    assert!(f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+}
