@@ -1,5 +1,14 @@
 //! Shared terminal surface for interactive AgentEnv commands.
-use super::table_layout::{aligned_rows, column_widths, key_column_width, pad_label};
+use super::directory_browser;
+use super::selection::{self, checkbox, ChoiceAction};
+use super::table_layout::{aligned_rows, key_column_width, pad_label};
+pub use super::tables::{
+    config_activation_table, config_grid_table, config_key_value_table, config_profile_table,
+    config_readonly_hooks, config_scrolling_grid_table, config_settings_table, config_table,
+    ActivationTableRow,
+};
+use super::text_input::TextBuffer;
+use super::tree::TreeRow;
 use crate::ui::theme;
 use crate::{err, Result};
 use crossterm::event::{
@@ -15,15 +24,15 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
-    Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
+    Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
+    Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut result = Vec::new();
     for line in text.split('\n') {
@@ -70,8 +79,6 @@ pub const FOCUS: Color = theme::SELECTED;
 pub const CHROME: Color = Color::Rgb(18, 50, 60);
 
 type Backend = CrosstermBackend<io::Stderr>;
-
-pub type ActivationTableRow = (bool, bool, String, String);
 
 pub fn available() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
@@ -173,13 +180,10 @@ impl Tui {
         selected: usize,
         initial: &str,
     ) -> Result<Option<String>> {
-        let mut value = initial.chars().collect::<Vec<_>>();
-        let mut cursor = value.len();
+        let mut buffer = TextBuffer::new(initial);
         let pinned = self.pinned_navigation.clone();
         loop {
-            let mut shown = value.clone();
-            shown.insert(cursor, '▌');
-            let row = shown.iter().collect::<String>();
+            let row = buffer.shown();
             self.draw(|frame| {
                 let body = shell(
                     frame,
@@ -204,36 +208,15 @@ impl Tui {
                     list_focus(frame, right, "VALUE", &[row], 0, ACCENT, true);
                 }
             })?;
-            let key = self.key()?;
-            match key.code {
-                KeyCode::Enter => {
-                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+            match self.input()? {
+                Input::Key(key) if key.code == KeyCode::Enter => {
+                    return Ok(Some(buffer.value().trim().to_owned()));
                 }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left if cursor == 0 => return Ok(None),
-                KeyCode::Left => cursor -= 1,
-                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
-                KeyCode::Home => cursor = 0,
-                KeyCode::End => cursor = value.len(),
-                KeyCode::Backspace if cursor > 0 => {
-                    value.remove(cursor - 1);
-                    cursor -= 1;
+                Input::Key(key) if key.code == KeyCode::Esc => return Ok(None),
+                Input::Key(key) if key.code == KeyCode::Left && buffer.at_start() => {
+                    return Ok(None)
                 }
-                KeyCode::Delete if cursor < value.len() => {
-                    value.remove(cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear();
-                    cursor = 0;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    value.insert(cursor, c);
-                    cursor += 1;
-                }
-                _ => {}
+                input => buffer.input(input),
             }
         }
     }
@@ -299,20 +282,16 @@ impl Tui {
                     list_focus(frame, right, "OPTIONS", &rows, cursor, ACCENT, true);
                 }
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(choices.len().saturating_sub(1)),
-                KeyCode::Char(' ') if multi => {
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Toggle if multi => {
                     if active.contains(&cursor) {
                         active.retain(|i| *i != cursor);
                     } else {
                         active.push(cursor);
                     }
                 }
-                KeyCode::Enter | KeyCode::Right => {
-                    return Ok(Some(if multi { active } else { vec![cursor] }))
-                }
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+                ChoiceAction::Accept => return Ok(Some(if multi { active } else { vec![cursor] })),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -324,28 +303,22 @@ impl Tui {
         question: &str,
         choices: &[&str],
     ) -> Result<Option<usize>> {
-        let options = choices.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let mut cursor = 0;
         loop {
             self.draw(|frame| {
-                let body = shell(
+                let body = config_shell(
                     frame,
+                    "config",
+                    "Enter Select  ·  Esc Back",
                     section,
-                    "CONFIRM",
-                    question,
-                    "↑↓ Move  ·  Enter Confirm  ·  ← / Esc Back",
-                    "Project configuration",
+                    "",
                     "Review",
                 );
-                let [left, right] = columns(body);
-                details(frame, left, "SUMMARY", &[question.to_owned()]);
-                list(frame, right, "CHOOSE AN ACTION", &options, cursor, ACCENT);
+                choice_dialog(frame, body, " CONFIRM ", question, choices, cursor);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Accept => return Ok(Some(cursor)),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -418,11 +391,12 @@ impl Tui {
                 let height = regions[1].height as usize;
                 let wrapped = wrap_diagnostic(&text, width);
                 max_scroll = wrapped.len().saturating_sub(height).min(u16::MAX as usize) as u16;
-                frame.render_widget(
-                    Paragraph::new(wrapped.join("\n"))
-                        .scroll((scroll.min(max_scroll), 0))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                render_text_viewport(
+                    frame,
+                    content,
                     regions[1],
+                    wrapped.into_iter().map(Line::raw).collect(),
+                    usize::from(scroll),
                 );
             })?;
             match self.key()?.code {
@@ -481,11 +455,12 @@ impl Tui {
                     .len()
                     .saturating_sub(regions[1].height as usize)
                     .min(u16::MAX as usize) as u16;
-                frame.render_widget(
-                    Paragraph::new(lines.join("\n"))
-                        .scroll((scroll.min(max_scroll), 0))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                render_text_viewport(
+                    frame,
+                    body,
                     regions[1],
+                    lines.into_iter().map(Line::raw).collect(),
+                    usize::from(scroll),
                 );
             })?;
             match self.key()?.code {
@@ -511,10 +486,6 @@ impl Tui {
         config_dir: &str,
         status: &str,
     ) -> Result<Option<usize>> {
-        let options = choices
-            .iter()
-            .map(|choice| (*choice).to_owned())
-            .collect::<Vec<_>>();
         let mut cursor = 0;
         loop {
             self.draw(|frame| {
@@ -527,75 +498,19 @@ impl Tui {
                     status,
                 );
                 let content = config_tabs(frame, body, tabs, active_tab);
-                frame.render_widget(Clear, content);
-                frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
-
-                let width = 72.min(content.width.saturating_sub(4)).max(1);
-                let height = (options.len() as u16 + 7)
-                    .min(content.height.saturating_sub(2))
-                    .max(1);
-                let dialog = Rect::new(
-                    content.x + content.width.saturating_sub(width) / 2,
-                    content.y + content.height.saturating_sub(height) / 2,
-                    width,
-                    height,
-                );
-                let block = Block::default()
-                    .title(" EXIT ")
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(TEAL))
-                    .padding(Padding::new(1, 1, 1, 1))
-                    .style(Style::default().fg(TEXT).bg(PANEL));
-                let inner = block.inner(dialog);
-                frame.render_widget(block, dialog);
-                let content_rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(2),
-                        Constraint::Length(1),
-                        Constraint::Min(1),
-                    ])
-                    .split(inner);
-                frame.render_widget(
-                    Paragraph::new("Exit options")
-                        .wrap(Wrap { trim: true })
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
-                    content_rows[0],
-                );
-                let items = options
-                    .iter()
-                    .cloned()
-                    .map(ListItem::new)
-                    .collect::<Vec<_>>();
-                let mut state = ListState::default();
-                state.select(Some(cursor));
-                frame.render_stateful_widget(
-                    List::new(items)
-                        .highlight_symbol("▸ ")
-                        .highlight_style(Style::default().fg(LIME).add_modifier(Modifier::BOLD))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
-                    content_rows[2],
-                    &mut state,
-                );
+                choice_dialog(frame, content, " EXIT ", "Exit options", choices, cursor);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Accept => return Ok(Some(cursor)),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
     }
 
     pub fn prompt(&mut self, label: &str, initial: &str) -> Result<Option<String>> {
-        let mut value = initial.chars().collect::<Vec<_>>();
-        let mut cursor = value.len();
+        let mut buffer = TextBuffer::new(initial);
         loop {
-            let mut shown = value.clone();
-            shown.insert(cursor, '▌');
-            let shown = shown.iter().collect::<String>();
             self.draw(|frame| {
                 let body = shell(
                     frame,
@@ -608,37 +523,15 @@ impl Tui {
                 );
                 let [left, right] = columns(body);
                 list(frame, left, "FIELD", &[label.to_owned()], 0, TEAL);
-                details(frame, right, "VALUE", &[shown]);
+                let value = config_panel_body(frame, right, "VALUE", TEAL);
+                super::field_panel::render_input(frame, value, &buffer);
             })?;
-            let key = self.key()?;
-            match key.code {
-                KeyCode::Enter => {
-                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+            match self.input()? {
+                Input::Key(key) if key.code == KeyCode::Enter => {
+                    return Ok(Some(buffer.value().trim().to_owned()));
                 }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left => cursor = cursor.saturating_sub(1),
-                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
-                KeyCode::Home => cursor = 0,
-                KeyCode::End => cursor = value.len(),
-                KeyCode::Backspace if cursor > 0 => {
-                    value.remove(cursor - 1);
-                    cursor -= 1;
-                }
-                KeyCode::Delete if cursor < value.len() => {
-                    value.remove(cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear();
-                    cursor = 0;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    value.insert(cursor, c);
-                    cursor += 1;
-                }
-                _ => {}
+                Input::Key(key) if key.code == KeyCode::Esc => return Ok(None),
+                input => buffer.input(input),
             }
         }
     }
@@ -648,22 +541,10 @@ impl Tui {
         let mut cursor = 0usize;
         let mut notice: Option<String> = None;
         loop {
-            let mut dirs = std::fs::read_dir(&current)
-                .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
-                .filter_map(|entry| entry.ok().map(|e| e.path()))
-                .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
-                .collect::<Vec<_>>();
-            dirs.sort();
+            let dirs = directory_browser::directories(&current, None, true)
+                .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?;
             let parent_allowed = current.parent().is_some();
-            let mut rows = vec!["Use this directory".to_owned()];
-            if parent_allowed {
-                rows.push("..  Parent directory".to_owned());
-            }
-            rows.extend(
-                dirs.iter()
-                    .map(|p| format!("{}/", p.file_name().unwrap_or_default().to_string_lossy())),
-            );
-            rows.push("+ New Directory".to_owned());
+            let rows = directory_browser::rows(&dirs, parent_allowed, None);
             cursor = cursor.min(rows.len() - 1);
             let selected_path = match cursor {
                 1 if parent_allowed => current.parent().unwrap_or(&current).to_path_buf(),
@@ -707,49 +588,26 @@ impl Tui {
                 details(frame, right, "DIRECTORY DETAILS", &lines);
             })?;
             let key = self.key()?.code;
-            match key {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left => {
-                    current.pop();
-                    cursor = 0;
-                }
-                KeyCode::Char('n') | KeyCode::Enter | KeyCode::Right
-                    if key == KeyCode::Char('n') || cursor == rows.len() - 1 =>
-                {
-                    if let Some(name) = self.prompt("New directory name", "")? {
-                        let relative = crate::config::safe_relative(&name, "directory name");
-                        if relative
-                            .as_ref()
-                            .map_or(true, |p| p.components().count() != 1)
-                            || name == "."
-                        {
-                            notice = Some("Enter one valid directory name.".into());
-                            continue;
+            match directory_browser::navigate(key, &mut current, &mut cursor, &dirs, parent_allowed)
+            {
+                directory_browser::Action::Cancel => return Ok(None),
+                directory_browser::Action::Select => return Ok(Some(current)),
+                directory_browser::Action::Create => {
+                    self.bracketed_paste(true)?;
+                    let name = self.prompt("New directory name", "");
+                    self.bracketed_paste(false)?;
+                    if let Some(name) = name? {
+                        match directory_browser::create(&current, None, &name) {
+                            Ok(path) => {
+                                current = path;
+                                cursor = 0;
+                                notice = None;
+                            }
+                            Err(error) => notice = Some(error),
                         }
-                        let new_path = current.join(name);
-                        if let Err(e) = std::fs::create_dir(&new_path) {
-                            notice = Some(format!("Cannot create directory: {e}"));
-                            continue;
-                        }
-                        current = new_path;
-                        cursor = 0;
-                        notice = None;
                     }
                 }
-                KeyCode::Enter | KeyCode::Right => match cursor {
-                    0 => return Ok(Some(current)),
-                    1 if parent_allowed => {
-                        current.pop();
-                        cursor = 0;
-                    }
-                    i => {
-                        current = dirs[i - 1 - usize::from(parent_allowed)].clone();
-                        cursor = 0;
-                    }
-                },
-                _ => {}
+                directory_browser::Action::Stay => {}
             }
         }
     }
@@ -774,7 +632,7 @@ impl Tui {
                 .enumerate()
                 .map(|(i, row)| {
                     if multi {
-                        format!("{} {row}", if selected[i] { "[✓]" } else { "[ ]" })
+                        format!("{} {row}", checkbox(selected[i]))
                     } else {
                         row.clone()
                     }
@@ -798,11 +656,9 @@ impl Tui {
                 list(frame, left, "OPTIONS", &display, cursor, TEAL);
                 details(frame, right, "SELECTED", &[rows[cursor].clone()]);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
-                KeyCode::Char(' ') if multi => selected[cursor] = !selected[cursor],
-                KeyCode::Enter | KeyCode::Right => {
+            match selection::choice(self.key()?.code, &mut cursor, rows.len()) {
+                ChoiceAction::Toggle if multi => selected[cursor] = !selected[cursor],
+                ChoiceAction::Accept => {
                     return Ok(Some(if multi {
                         selected
                             .iter()
@@ -813,7 +669,7 @@ impl Tui {
                         vec![cursor]
                     }))
                 }
-                KeyCode::Esc => return Ok(None),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -1024,24 +880,6 @@ impl Progress {
     }
 }
 
-fn config_progress_panel(frame: &mut Frame<'_>, area: Rect, title: &str, accent: Color) -> Rect {
-    let panel = theme::config_panel(accent);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two progress panel regions");
-    frame.render_widget(
-        Paragraph::new(title).style(Style::default().fg(TEAL).add_modifier(Modifier::BOLD)),
-        heading,
-    );
-    content
-}
-
 fn render_config_progress(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1057,7 +895,7 @@ fn render_config_progress(
             Constraint::Min(1),
         ])
         .split(area);
-    let left = config_progress_panel(frame, columns[0], "STEPS", TEAL);
+    let left = config_panel_body(frame, columns[0], "STEPS", TEAL);
     let rows = steps
         .iter()
         .enumerate()
@@ -1087,7 +925,7 @@ fn render_config_progress(
             Constraint::Min(1),
         ])
         .split(columns[2]);
-    let progress_area = config_progress_panel(frame, right_rows[0], "PROGRESS", TEAL);
+    let progress_area = config_panel_body(frame, right_rows[0], "PROGRESS", TEAL);
     frame.render_widget(
         Gauge::default()
             .gauge_style(Style::default().fg(LIME).bg(FOCUS))
@@ -1098,8 +936,7 @@ fn render_config_progress(
             }),
         progress_area,
     );
-    let activity_area =
-        config_progress_panel(frame, right_rows[2], "ACTIVITY", theme::FOCUSED_BORDER);
+    let activity_area = config_panel_body(frame, right_rows[2], "ACTIVITY", theme::FOCUSED_BORDER);
     frame.render_widget(
         Paragraph::new(activity.join("\n"))
             .style(Style::default().fg(TEXT))
@@ -1479,6 +1316,86 @@ pub(super) fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
     );
 }
 
+fn choice_dialog(
+    frame: &mut Frame<'_>,
+    content: Rect,
+    title: &str,
+    question: &str,
+    choices: &[&str],
+    cursor: usize,
+) {
+    frame.render_widget(Clear, content);
+    frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
+    let width = 72.min(content.width.saturating_sub(4)).min(content.width);
+    let question_rows = wrap_diagnostic(question, usize::from(width.saturating_sub(4)))
+        .len()
+        .min(u16::MAX as usize) as u16;
+    let height = (u16::try_from(choices.len().saturating_add(5))
+        .unwrap_or(u16::MAX)
+        .saturating_add(question_rows))
+    .min(content.height.saturating_sub(2))
+    .min(content.height);
+    let dialog = Rect::new(
+        content.x + content.width.saturating_sub(width) / 2,
+        content.y + content.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(TEAL))
+        .padding(Padding::new(1, 1, 1, 1))
+        .style(Style::default().fg(TEXT).bg(PANEL));
+    let inner = block.inner(dialog);
+    frame.render_widget(block, dialog);
+    let content_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(question_rows.max(2)),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(inner);
+    frame.render_widget(
+        Paragraph::new(question)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(TEXT).bg(PANEL)),
+        content_rows[0],
+    );
+    let items = choices
+        .iter()
+        .copied()
+        .map(ListItem::new)
+        .collect::<Vec<_>>();
+    let mut state = ListState::default();
+    state.select(Some(cursor));
+    frame.render_stateful_widget(
+        List::new(items)
+            .highlight_symbol("▸ ")
+            .highlight_style(Style::default().fg(LIME).add_modifier(Modifier::BOLD))
+            .style(Style::default().fg(TEXT).bg(PANEL)),
+        content_rows[2],
+        &mut state,
+    );
+}
+
+pub(super) fn config_panel_body(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    accent: Color,
+) -> Rect {
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+    config_heading(frame, heading, title);
+    content
+}
+
 pub fn config_list(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1488,47 +1405,58 @@ pub fn config_list(
     focused: bool,
     accent: Color,
 ) {
-    config_list_with_tree(frame, area, title, items, selected, focused, accent, false);
+    render_config_list(
+        frame,
+        area,
+        title,
+        items
+            .iter()
+            .map(|item| (item.as_str(), String::new(), true)),
+        selected,
+        focused,
+        accent,
+    );
 }
 
-pub fn config_tree_list(
+pub(super) fn config_tree_list(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    items: &[String],
+    items: &[TreeRow],
     selected: usize,
     focused: bool,
     accent: Color,
 ) {
-    config_list_with_tree(frame, area, title, items, selected, focused, accent, true);
+    render_config_list(
+        frame,
+        area,
+        title,
+        items.iter().map(|item| {
+            (
+                item.label(),
+                item.prefix(),
+                !matches!(item, TreeRow::Expanded(_) | TreeRow::Separator),
+            )
+        }),
+        selected,
+        focused,
+        accent,
+    );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn config_list_with_tree(
+fn render_config_list<'a>(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    items: &[String],
+    items: impl Iterator<Item = (&'a str, String, bool)>,
     selected: usize,
     focused: bool,
     accent: Color,
-    tree: bool,
 ) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
+    let content = config_panel_body(frame, area, title, accent);
     let rows = items
-        .iter()
         .enumerate()
-        .map(|(index, item)| {
+        .map(|(index, (item, prefix, show_marker))| {
             let selected_row = index == selected;
             let active = focused && selected_row;
             let color = if selected_row {
@@ -1536,37 +1464,22 @@ fn config_list_with_tree(
             } else {
                 theme::CONFIG_MUTED
             };
-            let branch = tree
-                .then(|| {
-                    ["  ├─ ", "  └─ ", "  │  ├─ ", "  │  └─ "]
-                        .iter()
-                        .find_map(|prefix| item.strip_prefix(prefix).map(|name| (*prefix, name)))
-                })
-                .flatten();
-            let mut spans = vec![Span::styled(
-                if tree && item.starts_with("▾ ") {
-                    ""
-                } else if active {
-                    "▸ "
-                } else {
-                    "  "
-                },
-                Style::default().fg(if active { LIME } else { PANEL }),
-            )];
             let text_style = Style::default().fg(color).add_modifier(if selected_row {
                 Modifier::BOLD
             } else {
                 Modifier::empty()
             });
-            if let Some((prefix, name)) = branch {
-                spans.clear();
-                spans.push(Span::styled(prefix.trim(), text_style));
+            let mut spans = Vec::new();
+            if !prefix.is_empty() {
+                spans.push(Span::styled(prefix, text_style));
+            }
+            if show_marker {
                 spans.push(Span::styled(
                     if active { "▸ " } else { "  " },
                     Style::default().fg(if active { LIME } else { PANEL }),
                 ));
-                spans.push(Span::styled(name, text_style));
-            } else if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
+            }
+            if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
                 .iter()
                 .find_map(|marker| item.split_once(marker).map(|(a, b)| (a, *marker, b)))
             {
@@ -1581,7 +1494,7 @@ fn config_list_with_tree(
                 ));
                 spans.push(Span::styled(suffix, text_style));
             } else {
-                spans.push(Span::styled(item.as_str(), text_style));
+                spans.push(Span::styled(item, text_style));
             }
             ListItem::new(Line::from(spans)).style(if selected_row {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -1592,379 +1505,22 @@ fn config_list_with_tree(
         .collect::<Vec<_>>();
     let mut state =
         ListState::default().with_selected((selected != usize::MAX).then_some(selected));
+    let count = rows.len();
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
         &mut state,
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 3],
-    rows: &[(String, String, String)],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-
-    let widths = column_widths(
-        &headers,
-        rows.iter().map(|(name, category, activation)| {
-            [name.as_str(), category.as_str(), activation.as_str()]
-        }),
-    );
-    let row_count = rows.len();
-    let rows = rows
-        .iter()
-        .map(|(name, category, activation)| {
-            Row::new([
-                Cell::from(name.as_str()),
-                Cell::from(category.as_str()),
-                Cell::from(activation.as_str()),
-            ])
-            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-    let viewport = content.height.saturating_sub(2) as usize;
-    config_scrollbar(
-        frame,
-        area,
-        content,
-        row_count.saturating_sub(viewport) + 1,
-        state.offset(),
-        viewport,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_activation_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 3],
-    rows: &[ActivationTableRow],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-
-    let widths = column_widths(
-        &headers,
-        rows.iter().map(|(active, _, second, third)| {
-            [
-                if *active { "[✓]" } else { "[ ]" },
-                second.as_str(),
-                third.as_str(),
-            ]
-        }),
-    );
-    let rows = rows
-        .iter()
-        .enumerate()
-        .map(|(index, (active, locked, second, third))| {
-            let status = if *active { "[✓]" } else { "[ ]" };
-            let status_color = if *active && *locked {
-                theme::ERROR
-            } else if *active {
-                LIME
-            } else {
-                theme::CONFIG_MUTED
-            };
-            Row::new([
-                Cell::from(status).style(Style::default().fg(status_color).bg(PANEL)),
-                Cell::from(second.as_str()),
-                Cell::from(third.as_str()),
-            ])
-            .style(
-                Style::default()
-                    .fg(if index == selected {
-                        TEXT
-                    } else {
-                        theme::CONFIG_MUTED
-                    })
-                    .bg(PANEL),
-            )
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_grid_table<const N: usize>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; N],
-    rows: &[[String; N]],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    render_config_grid_table(
-        frame, area, title, headers, rows, selected, focused, accent, false,
-    );
-}
-
-/// Render a bounded table with a scrollbar and keep the selected row visible.
-#[allow(clippy::too_many_arguments)]
-pub fn config_scrolling_grid_table<const N: usize>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; N],
-    rows: &[[String; N]],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    render_config_grid_table(
-        frame, area, title, headers, rows, selected, focused, accent, true,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_config_grid_table<const N: usize>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; N],
-    rows: &[[String; N]],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-    scrolling: bool,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let mut headers = headers.map(str::to_owned);
-    headers[0] = format!("  {}", headers[0]);
-    let cells = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let mut cells = row.clone();
-            cells[0] = format!(
-                "{}{}",
-                if focused && index == selected {
-                    "▸ "
-                } else {
-                    "  "
-                },
-                cells[0]
-            );
-            cells
-        })
-        .collect::<Vec<_>>();
-    let mut widths = column_widths(
-        &headers.each_ref().map(String::as_str),
-        cells.iter().map(|row| row.each_ref().map(String::as_str)),
-    );
-    if scrolling && N > 1 {
-        // Leave room for every header and the flexible final column on narrow terminals.
-        let spacing = 2usize.saturating_mul(N - 1);
-        let minimums: Vec<_> = headers
-            .iter()
-            .map(|h| Span::raw(h.as_str()).width())
-            .collect();
-        let mut remaining =
-            usize::from(content.width).saturating_sub(spacing + minimums[N - 1].min(12));
-        for i in 0..N - 1 {
-            let reserve: usize = minimums[i + 1..N - 1].iter().sum();
-            let desired = match widths[i] {
-                Constraint::Length(width) => usize::from(width),
-                _ => 0,
-            };
-            let width = desired.min(remaining.saturating_sub(reserve));
-            widths[i] = Constraint::Length(width.min(u16::MAX as usize) as u16);
-            remaining = remaining.saturating_sub(width);
-        }
+    if count > usize::from(content.height) {
+        config_scrollbar(
+            frame,
+            area,
+            content,
+            count,
+            state.offset(),
+            usize::from(content.height),
+        );
     }
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let cells_len = cells.len();
-    let rows = cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, cells)| {
-            let row = Row::new(cells);
-            if focused && index == selected {
-                row.style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-            } else {
-                row
-            }
-        })
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let visible = content.height.saturating_sub(2) as usize;
-    let offset = if selected == usize::MAX {
-        0
-    } else {
-        selected.saturating_add(1).saturating_sub(visible.max(1))
-    };
-    let mut state = TableState::default().with_offset(offset);
-    frame.render_stateful_widget(table, content, &mut state);
-    if scrolling {
-        config_scrollbar(frame, area, content, cells_len, offset, visible);
-    }
-}
-
-pub fn config_profile_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    rows: &[ActivationTableRow],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let widths = column_widths(
-        &["STATUS", "MARKETPLACE", "NAME"],
-        rows.iter().map(|(active, _, market, name)| {
-            [
-                if *active { "[✓]" } else { "[ ]" },
-                market.as_str(),
-                name.as_str(),
-            ]
-        }),
-    );
-    let header = Row::new(["STATUS", "MARKETPLACE", "NAME"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let rows = rows
-        .iter()
-        .enumerate()
-        .map(|(index, (active, locked, market, name))| {
-            let status = if *active { "[✓]" } else { "[ ]" };
-            let color = if *active && *locked {
-                theme::ERROR
-            } else if *active {
-                LIME
-            } else {
-                theme::CONFIG_MUTED
-            };
-            Row::new([
-                Cell::from(status).style(Style::default().fg(color).bg(PANEL)),
-                Cell::from(market.as_str()),
-                Cell::from(name.as_str()),
-            ])
-            .style(
-                Style::default()
-                    .fg(if index == selected {
-                        TEXT
-                    } else {
-                        theme::CONFIG_MUTED
-                    })
-                    .bg(PANEL),
-            )
-        })
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(1)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
-fn detail_label_width(rows: &[(String, String)], width: usize) -> usize {
-    key_column_width(rows).min(width.saturating_sub(2))
 }
 
 pub fn config_skill_details(
@@ -1981,14 +1537,7 @@ pub fn config_skill_details(
     } else {
         theme::INSPECTOR_ACCENT
     };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(0)])
-        .areas(inner);
-    config_heading(frame, heading, title);
+    let content = config_panel_body(frame, area, title, accent);
     let mut lines = fields
         .iter()
         .enumerate()
@@ -2030,260 +1579,15 @@ pub fn config_skill_details(
     );
 }
 
-pub fn config_readonly_hooks(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    rows: &[(String, String)],
-    selected: usize,
-    focused: bool,
-) {
-    let accent = if focused {
-        TEAL
-    } else {
-        theme::INSPECTOR_ACCENT
-    };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, "PLUGIN HOOKS");
-    let widths = column_widths(
-        &["EVENT", "HOOK"],
-        rows.iter()
-            .map(|(event, hook)| [event.as_str(), hook.as_str()]),
-    );
-    let header = Row::new(["EVENT", "HOOK"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(
-        rows.iter()
-            .map(|(event, hook)| Row::new([event.as_str(), hook.as_str()])),
-        widths,
-    )
-    .header(header)
-    .column_spacing(2)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
 pub fn config_detail_table(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
     rows: &[(String, String)],
 ) {
-    let block = theme::config_panel(theme::INSPECTOR_ACCENT);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let label_width = detail_label_width(rows, content.width as usize);
-    let value_width = (content.width as usize)
-        .saturating_sub(label_width + 1)
-        .max(1);
-    let mut lines = Vec::new();
-    for (key, value) in rows {
-        let wrapped = wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width);
-        for (index, line) in wrapped.into_iter().enumerate() {
-            let label = if index == 0 { key.as_str() } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{} ", pad_label(label, label_width)),
-                    Style::default().fg(theme::TEXT),
-                ),
-                Span::raw(line),
-            ]));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)),
-        content,
-    );
-}
-
-pub fn config_key_value_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    rows: &[(String, String)],
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let widths = column_widths(
-        &["SETTING", "VALUE"],
-        rows.iter()
-            .map(|(key, value)| [key.as_str(), value.as_str()]),
-    );
-    let header = Row::new(["SETTING", "VALUE"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let rows = rows
-        .iter()
-        .map(|(key, value)| Row::new([key.as_str(), value.as_str()]))
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    frame.render_widget(table, content);
-}
-
-/// Render a settings form with an optional leading setting and an add action.
-#[allow(clippy::too_many_arguments)]
-pub fn config_settings_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 2],
-    rows: &[[String; 2]],
-    leading: Option<(&str, &str)>,
-    add_action: Option<&str>,
-    selected: usize,
-    focused: bool,
-) {
-    let accent = if focused {
-        TEAL
-    } else {
-        theme::INSPECTOR_ACCENT
-    };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(0)])
-        .areas(inner);
-    config_heading(frame, heading, title);
-    let leading_count = usize::from(leading.is_some());
-    let leading_height = if leading.is_some() { 2 } else { 0 };
-    let action_height = if add_action.is_some() { 2 } else { 0 };
-    let table_height = (rows.len() + 2).min(u16::MAX as usize) as u16;
-    let available = content
-        .height
-        .saturating_sub(leading_height + action_height);
-    let [lead, table_area, action_area] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(leading_height),
-            Constraint::Length(table_height.min(available)),
-            Constraint::Min(0),
-        ])
-        .areas(content);
-    let selected_style = theme::selected_style();
-    if let Some((label, value)) = leading {
-        let active = focused && selected == 0;
-        let line = Line::from(vec![
-            Span::raw(if active { "▸ " } else { "  " }),
-            Span::raw(aligned_rows(&[(label, value)]).remove(0)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(if active {
-                selected_style
-            } else {
-                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-            }),
-            lead,
-        );
-    }
-    let row_index = selected.checked_sub(leading_count);
-    let cells = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let active = focused && row_index == Some(index);
-            [
-                format!("{}{}", if active { "▸ " } else { "  " }, row[0]),
-                row[1].clone(),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let headers = [format!("  {}", headers[0]), headers[1].to_owned()];
-    let widths = column_widths(
-        &headers.each_ref().map(String::as_str),
-        cells.iter().map(|row| row.each_ref().map(String::as_str)),
-    );
-    let table_rows = cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, cells)| {
-            Row::new(cells).style(if focused && row_index == Some(index) {
-                selected_style
-            } else {
-                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-            })
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(table_rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let visible = table_area.height.saturating_sub(2) as usize;
-    let offset = row_index.map_or(0, |index| {
-        index
-            .saturating_add(1)
-            .saturating_sub(visible.max(1))
-            .min(rows.len().saturating_sub(visible))
-    });
-    let mut state = TableState::default().with_offset(offset);
-    frame.render_stateful_widget(table, table_area, &mut state);
-    if let Some(action) = add_action {
-        if action_area.height > 1 {
-            let active = focused && selected == rows.len() + leading_count;
-            let line = format!("{}{}", if active { "▸ " } else { "  " }, action);
-            let line_area = Rect::new(action_area.x, action_area.y + 1, action_area.width, 1);
-            frame.render_widget(
-                Paragraph::new(line).style(if active {
-                    selected_style
-                } else {
-                    Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-                }),
-                line_area,
-            );
-        }
-    }
+    let width = usize::from(area.width.saturating_sub(2));
+    super::field_panel::DetailFields::new(rows, width, false, None)
+        .render(frame, area, title, None);
 }
 
 /// Draw the scrollbar in the panel's right padding.
@@ -2310,10 +1614,37 @@ pub fn config_scrollbar(
         .thumb_style(thumb_style)
         .begin_style(thumb_style)
         .end_style(thumb_style);
-    let mut state = ScrollbarState::new(length.max(1))
-        .position(position.min(length.saturating_sub(1)))
+    let positions = length.saturating_sub(viewport) + 1;
+    let mut state = ScrollbarState::new(positions)
+        .position(position.min(positions - 1))
         .viewport_content_length(viewport.max(1));
     frame.render_stateful_widget(scrollbar, area, &mut state);
+}
+
+pub(super) fn render_text_viewport(
+    frame: &mut Frame<'_>,
+    panel: Rect,
+    content: Rect,
+    lines: Vec<Line<'_>>,
+    offset: usize,
+) {
+    let count = lines.len();
+    let height = usize::from(content.height);
+    let offset = offset.min(count.saturating_sub(height));
+    frame.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(offset)
+                .take(height)
+                .collect::<Vec<_>>(),
+        )
+        .style(Style::default().fg(TEXT).bg(PANEL)),
+        content,
+    );
+    if count > height {
+        config_scrollbar(frame, panel, content, count, offset, height);
+    }
 }
 
 pub fn config_path_settings(frame: &mut Frame<'_>, area: Rect, relative: &str, resolved: &str) {
@@ -2349,17 +1680,7 @@ pub fn config_text(
     lines: &[String],
     accent: Color,
 ) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
+    let content = config_panel_body(frame, area, title, accent);
     frame.render_widget(
         Paragraph::new(lines.join("\n"))
             .wrap(ratatui::widgets::Wrap { trim: false })
@@ -2438,11 +1759,22 @@ pub fn config_browser(
         );
     }
     let mut state = ListState::default().with_selected(focused.then_some(selected_row));
+    let count = rows.len();
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
         &mut state,
     );
+    if count > usize::from(content.height) {
+        config_scrollbar(
+            frame,
+            area,
+            content,
+            count,
+            state.offset(),
+            usize::from(content.height),
+        );
+    }
 }
 
 pub fn config_information(
@@ -3159,9 +2491,9 @@ mod chrome_border_tests {
                     frame.area(),
                     "PROJECT PATHS",
                     &[
-                        "▾ frontend/".into(),
-                        "  ├─ Profiles".into(),
-                        "  └─ Skills".into(),
+                        TreeRow::Expanded("frontend/".into()),
+                        TreeRow::branch("Profiles", &[], false),
+                        TreeRow::branch("Skills", &[], true),
                     ],
                     1,
                     true,

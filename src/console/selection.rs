@@ -1,0 +1,80 @@
+use crossterm::event::KeyCode;
+
+pub(super) fn checkbox(checked: bool) -> &'static str {
+    if checked {
+        "[✓]"
+    } else {
+        "[ ]"
+    }
+}
+
+pub(super) fn move_selection(selected: &mut usize, down: bool, count: usize) -> bool {
+    let next = if down {
+        selected.saturating_add(1).min(count.saturating_sub(1))
+    } else {
+        selected.saturating_sub(1)
+    };
+    let changed = next != *selected;
+    *selected = next;
+    changed
+}
+
+pub(super) enum ChoiceAction {
+    Stay,
+    Accept,
+    Cancel,
+    Toggle,
+}
+
+pub(super) fn choice(key: KeyCode, selected: &mut usize, count: usize) -> ChoiceAction {
+    match key {
+        KeyCode::Esc | KeyCode::Left => ChoiceAction::Cancel,
+        KeyCode::Enter | KeyCode::Right if count > 0 => ChoiceAction::Accept,
+        KeyCode::Char(' ') if count > 0 => ChoiceAction::Toggle,
+        KeyCode::Up | KeyCode::Down => {
+            move_selection(selected, key == KeyCode::Down, count);
+            ChoiceAction::Stay
+        }
+        _ => ChoiceAction::Stay,
+    }
+}
+
+pub(super) fn edit_checkbox(key: KeyCode, checked: &mut bool) -> ChoiceAction {
+    match key {
+        KeyCode::Esc | KeyCode::Left => ChoiceAction::Cancel,
+        KeyCode::Enter | KeyCode::Right => ChoiceAction::Accept,
+        KeyCode::Char(' ') => {
+            *checked = !*checked;
+            ChoiceAction::Toggle
+        }
+        _ => ChoiceAction::Stay,
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct AvailableActions {
+    pub toggle: bool,
+    pub add: bool,
+    pub delete: bool,
+    pub reorder: bool,
+}
+
+impl AvailableActions {
+    pub fn edit_hints(&self, keys: &mut Vec<&'static str>) {
+        if self.toggle {
+            keys.push("Space Toggle");
+        }
+    }
+
+    pub fn collection_hints(&self, keys: &mut Vec<&'static str>) {
+        if self.reorder {
+            keys.push("F5/F6 Reorder");
+        }
+        if self.add {
+            keys.push("F7 Add (a)");
+        }
+        if self.delete {
+            keys.push("F8 Delete (x)");
+        }
+    }
+}

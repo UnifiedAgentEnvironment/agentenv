@@ -1,7 +1,12 @@
 use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
+use super::directory_browser::{self, portable_path};
+use super::field_panel::{agent_controls, render_fields, render_input, DetailFields};
 use super::marketplace_draft::MarketplaceDraft;
-use super::table_layout::{aligned_rows, key_column_width, pad_label};
+use super::selection::{self, checkbox, AvailableActions, ChoiceAction};
+use super::table_layout::aligned_rows;
 use super::text_editor::{render_text_panel, TextEditor};
+use super::text_input::TextBuffer;
+use super::tree::TreeRow;
 use super::tui::{self, Input, Tui};
 use crate::command_rules::CommandRule;
 use crate::profiles::{
@@ -11,9 +16,6 @@ use crate::profiles::{
 use crate::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::path::{Path, PathBuf};
 
@@ -73,36 +75,27 @@ impl Navigation {
         })
     }
 
-    fn tree(&self, draft: &MarketplaceDraft) -> (Vec<String>, usize) {
+    fn tree(&self, draft: &MarketplaceDraft) -> (Vec<TreeRow>, usize) {
         if self.tab == 0 {
-            return (vec!["Information".into()], 0);
+            return (vec![TreeRow::Root("Information".into())], 0);
         }
         let mut lines = Vec::new();
         let mut selected = 0;
         for (i, profile) in draft.profiles.iter().enumerate() {
             if i == self.profile && self.focus > 0 {
-                lines.push(format!("▾ {}", profile.file.id));
+                lines.push(TreeRow::Expanded(profile.file.id.clone()));
                 for (field, label) in FIELDS.iter().enumerate() {
                     if field == self.field && self.agent.is_none() {
                         selected = lines.len();
                     }
-                    let branch = if field + 1 == FIELDS.len() {
-                        "└─"
-                    } else {
-                        "├─"
-                    };
-                    lines.push(format!("  {branch} {label}"));
+                    let last = field + 1 == FIELDS.len();
+                    lines.push(TreeRow::branch(label, &[], last));
                     if field == 2 && self.field == 2 {
                         for (a, label) in AGENT_LABELS.iter().enumerate() {
                             if self.agent == Some(a) {
                                 selected = lines.len();
                             }
-                            let branch = if a + 1 == AGENTS.len() {
-                                "└─"
-                            } else {
-                                "├─"
-                            };
-                            lines.push(format!("  │  {branch} {label}"));
+                            lines.push(TreeRow::branch(label, &[!last], a + 1 == AGENTS.len()));
                         }
                     }
                 }
@@ -110,16 +103,16 @@ impl Navigation {
                 if i == self.profile {
                     selected = lines.len();
                 }
-                lines.push(profile.file.id.clone());
+                lines.push(TreeRow::Root(profile.file.id.clone()));
             }
         }
         if !lines.is_empty() {
-            lines.push(String::new());
+            lines.push(TreeRow::Separator);
         }
         if self.focus == 0 && self.profile == draft.profiles.len() {
             selected = lines.len();
         }
-        lines.push("+ Add Profile".into());
+        lines.push(TreeRow::Root("+ Add Profile".into()));
         (lines, selected)
     }
 
@@ -157,16 +150,9 @@ impl Navigation {
     }
 
     fn move_row(&mut self, down: bool, draft: &MarketplaceDraft) {
-        fn step(value: &mut usize, down: bool, count: usize) {
-            if down {
-                *value = (*value + 1).min(count.saturating_sub(1));
-            } else {
-                *value = value.saturating_sub(1);
-            }
-        }
         match self.focus {
             0 if self.tab == 1 => {
-                step(&mut self.profile, down, draft.profiles.len() + 1);
+                selection::move_selection(&mut self.profile, down, draft.profiles.len() + 1);
                 self.field = 0;
                 self.row = 0;
                 self.agent = None;
@@ -185,13 +171,15 @@ impl Navigation {
                         self.field = 2;
                         self.agent = Some(AGENTS.len() - 1);
                     }
-                    _ => step(&mut self.field, down, FIELDS.len()),
+                    _ => {
+                        selection::move_selection(&mut self.field, down, FIELDS.len());
+                    }
                 }
                 self.row = 0;
             }
             2 => {
                 let count = self.node(draft).map_or(0, |node| rows(node, draft).len());
-                step(&mut self.row, down, count);
+                selection::move_selection(&mut self.row, down, count);
             }
             _ => {}
         }
@@ -219,10 +207,6 @@ fn relative_path(draft: &MarketplaceDraft, i: usize) -> PathBuf {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .to_path_buf()
-}
-
-fn portable_path(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,10 +303,7 @@ fn rows(node: Node, draft: &MarketplaceDraft) -> Vec<(String, String)> {
             let files = draft.profiles[i].agents.get(AGENTS[a]);
             let (instructions, settings) = agent_filenames(AGENTS[a]).expect("supported agent");
             vec![
-                pair(
-                    "Activate",
-                    if files.is_some() { "[✓]" } else { "[ ]" }.into(),
-                ),
+                pair("Activate", checkbox(files.is_some()).into()),
                 pair("Instructions", instructions.into()),
                 pair("Settings", settings.into()),
             ]
@@ -525,67 +506,6 @@ impl Hook {
     }
 }
 
-#[derive(Default)]
-struct TextBuffer {
-    chars: Vec<char>,
-    cursor: usize,
-}
-
-impl TextBuffer {
-    fn new(text: &str) -> Self {
-        let chars = text.chars().collect::<Vec<_>>();
-        let cursor = chars.len();
-        Self { chars, cursor }
-    }
-
-    fn value(&self) -> String {
-        self.chars.iter().collect()
-    }
-
-    fn shown(&self) -> String {
-        let mut chars = self.chars.clone();
-        chars.insert(self.cursor, '▏');
-        chars.iter().collect()
-    }
-
-    fn input(&mut self, input: Input) {
-        match input {
-            Input::Paste(text) => {
-                let chars = text.chars().filter(|c| !c.is_control()).collect::<Vec<_>>();
-                let count = chars.len();
-                self.chars.splice(self.cursor..self.cursor, chars);
-                self.cursor += count;
-            }
-            Input::Key(key) => match key.code {
-                KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-                KeyCode::Right => self.cursor = (self.cursor + 1).min(self.chars.len()),
-                KeyCode::Home => self.cursor = 0,
-                KeyCode::End => self.cursor = self.chars.len(),
-                KeyCode::Backspace if self.cursor > 0 => {
-                    self.cursor -= 1;
-                    self.chars.remove(self.cursor);
-                }
-                KeyCode::Delete if self.cursor < self.chars.len() => {
-                    self.chars.remove(self.cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.chars.clear();
-                    self.cursor = 0;
-                }
-                KeyCode::Char(c)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.chars.insert(self.cursor, c);
-                    self.cursor += 1;
-                }
-                _ => {}
-            },
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 enum TextTarget {
     NewProfile,
@@ -675,34 +595,14 @@ impl PathBrowser {
     }
 
     fn entries(&self) -> (Vec<String>, Vec<PathBuf>, bool) {
-        let mut directories = std::fs::read_dir(&self.current)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry.file_name() != ".git" && entry.file_type().is_ok_and(|t| t.is_dir())
-            })
-            .map(|entry| entry.path())
-            .filter(|path| crate::config::canonical(path).is_ok_and(|p| p.starts_with(&self.root)))
-            .collect::<Vec<_>>();
-        directories.sort();
-        let parent = self.current != self.root;
-        let mut labels = vec!["Use this directory".into()];
-        if parent {
-            labels.push("..  Parent directory".into());
-        }
-        labels.extend(directories.iter().map(|path| {
-            format!(
-                "▸ {}/",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            )
-        }));
-        let action = self.new_directory.as_ref().map_or_else(
-            || "+ New Directory".into(),
-            |name| format!("+ New Directory: {}", name.shown()),
-        );
-        labels.push(action);
+        let directories = directory_browser::directories(&self.current, Some(&self.root), false)
+            .unwrap_or_default();
+        let parent = self
+            .current
+            .parent()
+            .is_some_and(|path| directory_browser::bounded_directory(&self.root, path).is_some());
+        let name = self.new_directory.as_ref().map(TextBuffer::shown);
+        let labels = directory_browser::rows(&directories, parent, name.as_deref());
         (labels, directories, parent)
     }
 
@@ -715,73 +615,47 @@ impl PathBrowser {
             match code {
                 Some(KeyCode::Esc) => self.new_directory = None,
                 Some(KeyCode::Enter) => {
-                    let name = name.value().trim().to_owned();
-                    if name.is_empty()
-                        || name.contains(['/', '\\', ':'])
-                        || name == "."
-                        || name == ".."
-                    {
-                        *status = "Enter a valid directory name".into();
-                    } else if !crate::config::canonical(&self.current)
-                        .is_ok_and(|p| p.starts_with(&self.root))
-                    {
-                        *status = "Directory is outside the Marketplace".into();
-                    } else {
-                        match std::fs::create_dir(self.current.join(&name)) {
-                            Ok(()) => {
-                                self.new_directory = None;
-                                let (_, directories, parent) = self.entries();
-                                if let Some(index) = directories
-                                    .iter()
-                                    .position(|path| *path == self.current.join(&name))
-                                {
-                                    self.selected = 1 + usize::from(parent) + index;
-                                }
-                                *status = format!("Created directory {name}");
+                    let name = name.value();
+                    match directory_browser::create(&self.current, Some(&self.root), &name) {
+                        Ok(created) => {
+                            self.new_directory = None;
+                            let (_, directories, parent) = self.entries();
+                            if let Some(index) =
+                                directories.iter().position(|path| *path == created)
+                            {
+                                self.selected = 1 + usize::from(parent) + index;
                             }
-                            Err(error) => *status = format!("Cannot create directory: {error}"),
+                            *status = format!("Created directory {}", name.trim());
                         }
+                        Err(error) => *status = error,
                     }
                 }
                 _ => name.input(input),
             }
             return false;
         }
-        let (labels, directories, parent) = self.entries();
-        self.selected = self.selected.min(labels.len().saturating_sub(1));
-        match code {
-            Some(KeyCode::Esc) => return true,
-            Some(KeyCode::Left) if parent => {
-                self.current.pop();
-                self.selected = 0;
-            }
-            Some(KeyCode::Left) => return true,
-            Some(KeyCode::Up) => self.selected = self.selected.saturating_sub(1),
-            Some(KeyCode::Down) => self.selected = (self.selected + 1).min(labels.len() - 1),
-            Some(KeyCode::Char('n' | 'a')) => {
-                self.selected = labels.len() - 1;
-                self.new_directory = Some(TextBuffer::default());
-            }
-            Some(KeyCode::Enter | KeyCode::Right) if self.selected == 0 => {
-                match draft.change_path(self.profile, &self.relative()) {
-                    Ok(()) => return true,
-                    Err(error) => *status = error.message,
+        let Some(code) = code else { return false };
+        let (_, directories, parent) = self.entries();
+        match directory_browser::navigate(
+            code,
+            &mut self.current,
+            &mut self.selected,
+            &directories,
+            parent,
+        ) {
+            directory_browser::Action::Cancel => return true,
+            directory_browser::Action::Create => self.new_directory = Some(TextBuffer::default()),
+            directory_browser::Action::Select => {
+                if directory_browser::bounded_directory(&self.root, &self.current).is_none() {
+                    *status = "Directory is outside the Marketplace".into();
+                } else {
+                    match draft.change_path(self.profile, &self.relative()) {
+                        Ok(()) => return true,
+                        Err(error) => *status = error.message,
+                    }
                 }
             }
-            Some(KeyCode::Enter | KeyCode::Right) if self.selected == labels.len() - 1 => {
-                self.new_directory = Some(TextBuffer::default());
-            }
-            Some(KeyCode::Enter | KeyCode::Right) if parent && self.selected == 1 => {
-                self.current.pop();
-                self.selected = 0;
-            }
-            Some(KeyCode::Enter | KeyCode::Right) => {
-                if let Some(path) = directories.get(self.selected - 1 - usize::from(parent)) {
-                    self.current = path.clone();
-                    self.selected = 0;
-                }
-            }
-            _ => {}
+            directory_browser::Action::Stay => {}
         }
         false
     }
@@ -794,14 +668,18 @@ enum DocumentTarget {
 }
 
 impl DocumentTarget {
-    fn apply(self, text: String, draft: &mut MarketplaceDraft) -> Result<()> {
+    fn creates_agent(self, draft: &MarketplaceDraft) -> bool {
+        matches!(self, Self::Agent(i, a, _) if !draft.profiles[i].agents.contains_key(AGENTS[a]))
+    }
+
+    fn apply(self, text: String, draft: &mut MarketplaceDraft, validate: bool) -> Result<()> {
         match self {
             Self::Description(i) => draft.profiles[i].file.description = text,
             Self::Agent(i, a, settings) => {
                 if relative_path(draft, i) == Path::new(".") {
                     return Err(crate::err(11, "Profiles with agents need a subdirectory"));
                 }
-                if settings {
+                if settings && validate {
                     validate_native_settings(AGENTS[a], &text).map_err(|e| crate::err(11, e))?;
                 }
                 let files = draft.profiles[i]
@@ -902,11 +780,15 @@ impl HookEditor {
             Input::Key(key) => Some(key.code),
             Input::Paste(_) => None,
         };
-        if code == Some(KeyCode::Esc) {
+        if code == Some(KeyCode::Esc)
+            || (code == Some(KeyCode::Left) && !matches!(self.input, Some(HookInput::Text(_))))
+        {
             self.input = None;
             return;
         }
-        if code == Some(KeyCode::Enter) {
+        if code == Some(KeyCode::Enter)
+            || (code == Some(KeyCode::Right) && !matches!(self.input, Some(HookInput::Text(_))))
+        {
             match self.input.take() {
                 Some(HookInput::Text(text)) => self.hook.set_text(self.row, text.value()),
                 Some(HookInput::Event(index)) => {
@@ -932,25 +814,28 @@ impl HookEditor {
         }
         match self.input.as_mut() {
             Some(HookInput::Text(text)) => text.input(input),
-            Some(HookInput::Event(index)) => match code {
-                Some(KeyCode::Up) => *index = index.saturating_sub(1),
-                Some(KeyCode::Down) => {
-                    *index = (*index + 1).min(
+            Some(HookInput::Event(index)) => {
+                if let Some(KeyCode::Up | KeyCode::Down) = code {
+                    selection::move_selection(
+                        index,
+                        code == Some(KeyCode::Down),
                         match self.hook {
                             Hook::Ai(_) => AI_EVENTS.len(),
                             Hook::Git(_) => GIT_EVENTS.len(),
-                        }
-                        .saturating_sub(1),
-                    )
+                        },
+                    );
                 }
-                _ => {}
-            },
-            Some(HookInput::Agents(selected, index)) => match code {
-                Some(KeyCode::Up) => *index = index.saturating_sub(1),
-                Some(KeyCode::Down) => *index = (*index + 1).min(selected.len().saturating_sub(1)),
-                Some(KeyCode::Char(' ')) => selected[*index] = !selected[*index],
-                _ => {}
-            },
+            }
+            Some(HookInput::Agents(selected, index)) => {
+                if let Some(code) = code {
+                    if matches!(
+                        selection::choice(code, index, selected.len()),
+                        ChoiceAction::Toggle
+                    ) {
+                        selected[*index] = !selected[*index];
+                    }
+                }
+            }
             None => {}
         }
     }
@@ -991,7 +876,7 @@ impl HookEditor {
                             format!(
                                 "{} {} {label}",
                                 if i == *cursor { "▸" } else { " " },
-                                if selected[i] { "[✓]" } else { "[ ]" }
+                                checkbox(selected[i])
                             )
                         })
                         .collect::<Vec<_>>()
@@ -1026,34 +911,14 @@ fn render_agent_details(
     a: usize,
     focused: bool,
 ) -> Rect {
-    let [fields, _, preview] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(10),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .areas(right);
-    let mut display = aligned_rows(&rows(Node::Agent(i, a), draft));
-    display.insert(1, String::new());
-    tui::config_list(
+    agent_controls(
         frame,
-        fields,
+        right,
         AGENT_LABELS[a],
-        &display,
-        nav.row + usize::from(nav.row > 0),
+        &rows(Node::Agent(i, a), draft),
+        nav.row,
         focused,
-        if focused { tui::TEAL } else { tui::LINE },
-    );
-    preview
-}
-
-#[derive(Default, Debug, PartialEq, Eq)]
-struct AvailableActions {
-    toggle: bool,
-    add: bool,
-    delete: bool,
-    reorder: bool,
+    )
 }
 
 fn available_actions(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> AvailableActions {
@@ -1103,6 +968,14 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
     if matches!(mode, Mode::Browser(_)) {
         return "Enter Select  ·  ← Parent  ·  N New Directory  ·  Esc Cancel".into();
     }
+    if let Mode::Document(target, ..) = mode {
+        let back = if target.creates_agent(draft) {
+            "Esc Cancel"
+        } else {
+            "Esc Preview"
+        };
+        return format!("{back}  ·  Ctrl+U Clear  ·  F2 Apply  ·  F10 Exit (Ctrl+C)");
+    }
     let actions = available_actions(nav, draft, mode);
     let mut keys = if mode.editing() {
         if actions.toggle {
@@ -1113,116 +986,15 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
     } else {
         vec!["Tab Pages", "Enter Select"]
     };
-    if actions.toggle {
-        keys.push("Space Toggle");
-    }
+    actions.edit_hints(&mut keys);
     if mode.editing() {
         keys.extend(["F2 Apply", "Esc Cancel", "F10 Exit (Ctrl+C)"]);
     } else {
         keys.push("F2 Save");
-        if actions.reorder {
-            keys.push("F5/F6 Reorder");
-        }
-        if actions.add {
-            keys.push("F7 Add (a)");
-        }
-        if actions.delete {
-            keys.push("F8 Delete (x)");
-        }
+        actions.collection_hints(&mut keys);
         keys.push("F10 Exit (Ctrl+C)");
     }
     keys.join("  ·  ")
-}
-
-fn render_information(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    fields: &[(String, String)],
-    selected: usize,
-    focused: bool,
-    edit: Option<&TextBuffer>,
-) {
-    let accent = if focused || edit.is_some() {
-        tui::TEAL
-    } else {
-        tui::LINE
-    };
-    let block = crate::ui::theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .areas(inner);
-    tui::config_heading(frame, heading, "Information");
-    if content.height == 0 || content.width == 0 {
-        return;
-    }
-
-    let label_width = key_column_width(fields).min(usize::from(content.width.saturating_sub(3)));
-    let prefix_width = (label_width + 3).min(usize::from(content.width)) as u16;
-    let scroll = if focused || edit.is_some() {
-        selected
-            .saturating_add(1)
-            .saturating_sub(usize::from(content.height))
-    } else {
-        0
-    };
-    for (index, (key, value)) in fields
-        .iter()
-        .enumerate()
-        .skip(scroll)
-        .take(usize::from(content.height))
-    {
-        let y = content.y + (index - scroll) as u16;
-        let active = (focused || edit.is_some()) && index == selected;
-        let prefix = format!("{} ", pad_label(key, label_width));
-        let label = Line::from(vec![
-            Span::styled(
-                if active { "▸ " } else { "  " },
-                Style::default().fg(tui::LIME),
-            ),
-            Span::styled(
-                prefix,
-                Style::default().fg(if active { tui::TEXT } else { tui::DIM }),
-            ),
-        ]);
-        frame.render_widget(
-            Paragraph::new(label),
-            Rect::new(content.x, y, prefix_width, 1),
-        );
-        let value_area = Rect::new(
-            content.x + prefix_width,
-            y,
-            content.width.saturating_sub(prefix_width),
-            1,
-        );
-        if value_area.width == 0 {
-            continue;
-        }
-        if let Some(input) = edit.filter(|_| active) {
-            let before = input.chars[..input.cursor].iter().collect::<String>();
-            let cursor = Span::raw(before).width();
-            let scroll = cursor.saturating_sub(usize::from(value_area.width.saturating_sub(1)));
-            frame.render_widget(
-                Paragraph::new(input.shown())
-                    .style(Style::default().fg(tui::TEXT).bg(tui::PANEL))
-                    .scroll((0, scroll.min(u16::MAX as usize) as u16)),
-                value_area,
-            );
-        } else {
-            frame.render_widget(
-                Paragraph::new(value.as_str()).style(Style::default().fg(tui::TEXT).add_modifier(
-                    if active {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    },
-                )),
-                value_area,
-            );
-        }
-    }
 }
 
 fn rule_details(rule: &CommandRule) -> Vec<(String, String)> {
@@ -1235,57 +1007,6 @@ fn rule_details(rule: &CommandRule) -> Vec<(String, String)> {
             rule.justification.clone().unwrap_or_default(),
         ),
     ]
-}
-
-// Keep whitespace intact when a command wraps, including while editing it.
-fn wrap_detail(value: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for ch in value.chars() {
-        if ch == '\n' {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-            continue;
-        }
-        let ch_width = Span::raw(ch.to_string()).width();
-        if used > 0 && used + ch_width > width {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        line.push(ch);
-        used += ch_width;
-    }
-    lines.push(line);
-    lines
-}
-
-fn detail_lines(fields: &[(String, String)], width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
-    let label_width = key_column_width(fields).min(width.saturating_sub(5) / 2);
-    let prefix = label_width + 3;
-    let value_width = width.saturating_sub(prefix).max(1);
-    let mut lines = Vec::new();
-    let mut starts = Vec::new();
-    for (key, value) in fields {
-        starts.push(lines.len());
-        if key.is_empty() {
-            lines.push(Line::default());
-            continue;
-        }
-        let value = if value.is_empty() { "—" } else { value };
-        for (i, part) in wrap_detail(value, value_width).into_iter().enumerate() {
-            lines.push(Line::from(vec![
-                Span::styled("  ", Style::default().fg(tui::LIME)),
-                Span::styled(
-                    format!("{} ", pad_label(if i == 0 { key } else { "" }, label_width)),
-                    Style::default().fg(tui::DIM),
-                ),
-                Span::styled(part, Style::default().fg(tui::TEXT)),
-            ]));
-        }
-    }
-    (lines, starts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1302,15 +1023,8 @@ fn render_resource_table<const N: usize>(
     error: Option<&str>,
 ) {
     let width = usize::from(area.width.saturating_sub(2));
-    let (mut lines, starts) = detail_lines(details, width);
-    if let Some(error) = error {
-        lines.push(Line::styled(
-            error.to_owned(),
-            Style::default().fg(tui::RED),
-        ));
-    }
-    let desired = lines.len().saturating_add(4).min(u16::MAX as usize) as u16;
-    let detail_height = desired.min(area.height.saturating_sub(6));
+    let fields = DetailFields::new(details, width, true, error);
+    let detail_height = fields.height().min(area.height.saturating_sub(6));
     let [table_area, _, detail_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1329,54 +1043,9 @@ fn render_resource_table<const N: usize>(
         focused,
         if focused { tui::TEAL } else { tui::LINE },
     );
-    if detail_area.height < 2 {
-        return;
+    if detail_area.height >= 2 {
+        fields.render(frame, detail_area, "Details", selected_field);
     }
-    let block = crate::ui::theme::config_panel(if selected_field.is_some() {
-        tui::TEAL
-    } else {
-        crate::ui::theme::INSPECTOR_ACCENT
-    });
-    let inner = block.inner(detail_area);
-    frame.render_widget(block, detail_area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(0)])
-        .areas(inner);
-    tui::config_heading(frame, heading, "Details");
-    let scroll = if let Some(field) = selected_field.filter(|i| *i < starts.len()) {
-        let start = starts[field];
-        let end = starts.get(field + 1).copied().unwrap_or(lines.len());
-        let cursor = (start..end)
-            .find(|i| {
-                lines[*i]
-                    .spans
-                    .iter()
-                    .any(|span| span.content.contains('▏'))
-            })
-            .unwrap_or(start);
-        cursor.saturating_sub(usize::from(content.height).saturating_sub(1))
-    } else {
-        0
-    };
-    if let Some(field) = selected_field.filter(|i| *i < starts.len()) {
-        let start = starts[field];
-        let end = starts.get(field + 1).copied().unwrap_or(lines.len());
-        for line in &mut lines[start..end] {
-            if let Some(label) = line.spans.first_mut() {
-                label.content = "▸ ".into();
-            }
-            if let Some(label) = line.spans.get_mut(1) {
-                label.style = Style::default().fg(tui::TEXT).add_modifier(Modifier::BOLD);
-            }
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(Style::default().fg(tui::DIM).bg(tui::PANEL))
-            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
-        content,
-    );
 }
 
 fn render_rules(
@@ -1565,9 +1234,10 @@ fn render(
                     Constraint::Min(1),
                 ])
                 .areas(right);
-            render_information(
+            render_fields(
                 frame,
                 info,
+                "Information",
                 &rows(Node::Information(*i), draft),
                 nav.row,
                 false,
@@ -1621,7 +1291,8 @@ fn render(
                 "Add a new profile."
             };
             tui::config_text(frame, list, "Profiles", &[message.into()], tui::LINE);
-            tui::config_text(frame, edit, target.label(), &[input.shown()], tui::TEAL);
+            let value = tui::config_panel_body(frame, edit, target.label(), tui::TEAL);
+            render_input(frame, value, input);
         } else {
             tui::config_text(
                 frame,
@@ -1719,7 +1390,8 @@ fn render(
                 &profile_summary(draft, i),
                 tui::LINE,
             );
-            tui::config_text(frame, edit, target.label(), &[input.shown()], tui::TEAL);
+            let value = tui::config_panel_body(frame, edit, target.label(), tui::TEAL);
+            render_input(frame, value, input);
         } else {
             tui::config_text(
                 frame,
@@ -1820,8 +1492,18 @@ fn render(
                 true,
                 tui::TEAL,
             ),
-            Mode::Text(_, input) => render_information(frame, right, &data, row, true, Some(input)),
-            _ => render_information(frame, right, &data, row, nav.focus == 2, None),
+            Mode::Text(_, input) => {
+                render_fields(frame, right, "Information", &data, row, true, Some(input))
+            }
+            _ => render_fields(
+                frame,
+                right,
+                "Information",
+                &data,
+                row,
+                nav.focus == 2,
+                None,
+            ),
         }
         return;
     }
@@ -1858,7 +1540,8 @@ fn render(
     );
     match mode {
         Mode::Text(target, input) => {
-            tui::config_text(frame, bottom, target.label(), &[input.shown()], tui::TEAL)
+            let value = tui::config_panel_body(frame, bottom, target.label(), tui::TEAL);
+            render_input(frame, value, input);
         }
         Mode::Activation(_, selected) => {
             tui::config_list(
@@ -2134,15 +1817,15 @@ fn edit_key(
                 Mode::Browser(browser)
             }
         }
-        Mode::HookType(i, selected) => match code {
-            Some(KeyCode::Esc) => Mode::View,
-            Some(KeyCode::Enter | KeyCode::Right | KeyCode::F(2)) => {
-                Mode::Hook(HookEditor::new(i, None, Hook::new(selected == 0)))
+        Mode::HookType(i, mut selected) => {
+            match selection::choice(code.unwrap_or(KeyCode::Null), &mut selected, 2) {
+                ChoiceAction::Cancel => Mode::View,
+                action if matches!(action, ChoiceAction::Accept) || code == Some(KeyCode::F(2)) => {
+                    Mode::Hook(HookEditor::new(i, None, Hook::new(selected == 0)))
+                }
+                _ => Mode::HookType(i, selected),
             }
-            Some(KeyCode::Up) => Mode::HookType(i, 0),
-            Some(KeyCode::Down) => Mode::HookType(i, 1),
-            _ => Mode::HookType(i, selected),
-        },
+        }
         Mode::Text(target, mut text) => match code {
             Some(KeyCode::Esc) => Mode::View,
             Some(KeyCode::Enter | KeyCode::F(2)) => match target.apply(text.value(), draft, nav) {
@@ -2158,15 +1841,17 @@ fn edit_key(
             }
         },
         Mode::Document(target, name, mut editor, mut error) => match code {
-            Some(KeyCode::Esc) => Mode::View,
-            Some(KeyCode::F(2)) => match target.apply(editor.text(), draft) {
-                Ok(()) => Mode::View,
-                Err(e) => {
-                    error = e.message;
-                    *status = error.clone();
-                    Mode::Document(target, name, editor, error)
+            Some(KeyCode::Esc) if target.creates_agent(draft) => Mode::View,
+            Some(KeyCode::Esc | KeyCode::F(2)) => {
+                match target.apply(editor.text(), draft, code == Some(KeyCode::F(2))) {
+                    Ok(()) => Mode::View,
+                    Err(e) => {
+                        error = e.message;
+                        *status = error.clone();
+                        Mode::Document(target, name, editor, error)
+                    }
                 }
-            },
+            }
             _ => {
                 error.clear();
                 match input {
@@ -2176,44 +1861,32 @@ fn edit_key(
                 Mode::Document(target, name, editor, error)
             }
         },
-        Mode::Activation(i, mut selected) => match code {
-            Some(KeyCode::Esc) => Mode::View,
-            Some(KeyCode::Enter | KeyCode::F(2)) => {
-                draft.profiles[i].file.activation = if selected == 0 {
-                    Activation::Forced
-                } else {
-                    Activation::Optional
-                };
-                Mode::View
+        Mode::Activation(i, mut selected) => {
+            match selection::choice(code.unwrap_or(KeyCode::Null), &mut selected, 2) {
+                ChoiceAction::Cancel => Mode::View,
+                action if matches!(action, ChoiceAction::Accept) || code == Some(KeyCode::F(2)) => {
+                    draft.profiles[i].file.activation = if selected == 0 {
+                        Activation::Forced
+                    } else {
+                        Activation::Optional
+                    };
+                    Mode::View
+                }
+                _ => Mode::Activation(i, selected),
             }
-            _ => {
-                if code == Some(KeyCode::Up) {
-                    selected = 0;
+        }
+        Mode::Deactivate(i, a, mut selected) => {
+            match selection::choice(code.unwrap_or(KeyCode::Null), &mut selected, 2) {
+                ChoiceAction::Cancel => Mode::View,
+                action if matches!(action, ChoiceAction::Accept) || code == Some(KeyCode::F(2)) => {
+                    if selected == 0 {
+                        draft.profiles[i].agents.remove(AGENTS[a]);
+                    }
+                    Mode::View
                 }
-                if code == Some(KeyCode::Down) {
-                    selected = 1;
-                }
-                Mode::Activation(i, selected)
+                _ => Mode::Deactivate(i, a, selected),
             }
-        },
-        Mode::Deactivate(i, a, mut selected) => match code {
-            Some(KeyCode::Esc) => Mode::View,
-            Some(KeyCode::Enter | KeyCode::F(2)) => {
-                if selected == 0 {
-                    draft.profiles[i].agents.remove(AGENTS[a]);
-                }
-                Mode::View
-            }
-            _ => {
-                if code == Some(KeyCode::Up) {
-                    selected = 0;
-                }
-                if code == Some(KeyCode::Down) {
-                    selected = 1;
-                }
-                Mode::Deactivate(i, a, selected)
-            }
-        },
+        }
         Mode::Rule(i, index, mut editor) => {
             let action = match input {
                 Input::Paste(text) => {
@@ -2393,7 +2066,11 @@ pub fn run(root: &Path) -> Result<()> {
         if mode.editing() {
             status = "Editing".into();
             let current = std::mem::replace(&mut mode, Mode::View);
+            let was_document = matches!(current, Mode::Document(..));
             mode = edit_key(current, input, &mut draft, &mut nav, &mut status)?;
+            if was_document && matches!(mode, Mode::View) {
+                offset = 0;
+            }
             continue;
         }
         let Input::Key(key) = input else { continue };
@@ -2841,7 +2518,14 @@ mod tests {
             ..Navigation::default()
         };
         let (tree, selected) = nav.tree(&draft);
-        assert_eq!(tree, ["one", "", "+ Add Profile"]);
+        assert_eq!(
+            tree,
+            [
+                TreeRow::Root("one".into()),
+                TreeRow::Separator,
+                TreeRow::Root("+ Add Profile".into())
+            ]
+        );
         assert_eq!(selected, 0);
         nav.move_row(true, &draft);
         assert_eq!(nav.node(&draft), None);
@@ -2929,6 +2613,31 @@ mod tests {
     }
 
     #[test]
+    fn esc_keeps_a_document_edit_in_the_draft() {
+        let (_root, mut draft) = fixture();
+        let mut nav = Navigation::default();
+        let mut status = String::new();
+        let mode = edit_key(
+            Mode::Document(
+                DocumentTarget::Description(0),
+                "Description",
+                TextEditor::new("First line\nSecond line"),
+                String::new(),
+            ),
+            key(KeyCode::Esc),
+            &mut draft,
+            &mut nav,
+            &mut status,
+        )
+        .unwrap();
+        assert!(matches!(mode, Mode::View));
+        assert_eq!(
+            draft.profiles[0].file.description,
+            "First line\nSecond line"
+        );
+    }
+
+    #[test]
     fn relative_path_opens_in_place_from_the_tree() {
         let (_root, draft) = fixture();
         let mut nav = Navigation {
@@ -2956,7 +2665,7 @@ mod tests {
         nav.move_row(true, &draft);
         assert_eq!(nav.node(&draft), Some(Node::Agents(0)));
         let (tree, _) = nav.tree(&draft);
-        assert!(tree.iter().any(|line| line.contains("OpenAI Codex")));
+        assert!(tree.iter().any(|line| line.label() == "OpenAI Codex"));
         nav.enter(&draft);
         assert_eq!(nav.node(&draft), Some(Node::Agent(0, 0)));
         nav.move_row(true, &draft);

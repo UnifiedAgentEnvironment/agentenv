@@ -25,4 +25,4 @@ The local example uses an isolated temporary home and no network marketplaces: `
 
 ## Change state
 
-The capability specifications in `specs/` are the current contract. The active [Add portable command rules](changes/add-command-rules/proposal.md) change contains its design, capability deltas, and implementation tasks. The `openspec` CLI is not required by this repository workflow; synchronization is maintained directly in the capability specifications and this index.
+The capability specifications in `specs/` are the current contract. The change directories contain design notes, specification deltas and implementation tasks for [portable command rules](changes/add-command-rules/proposal.md) and [shared TUI components](changes/standardize-tui-components/proposal.md). This repository maintains the specifications and this index directly.

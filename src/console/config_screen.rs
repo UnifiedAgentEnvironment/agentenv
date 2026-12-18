@@ -1,7 +1,12 @@
 use super::agent_settings::{AgentFileEdit, AgentSettings};
 use super::catalog::{self, MarketplaceInfo, PluginDetails};
 use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
+use super::directory_browser::{self, bounded_directory, portable_path as portable_relative_path};
+use super::field_panel::render_fields;
+use super::selection::{self, checkbox, move_selection, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
+use super::text_input::TextBuffer;
+use super::tree::TreeRow;
 use super::tui::{self, Tui};
 use crate::command_rules::{CommandRule, Decision};
 use crate::config;
@@ -816,12 +821,13 @@ fn refresh_marketplaces(
                 .iter()
                 .map(|value| marketplace_parts(value).1)
                 .collect::<Vec<_>>();
-            tui::list_focus(frame, left, "MARKETPLACES", &labels, i, tui::TEAL, false);
-            tui::details(
+            tui::config_list(frame, left, "MARKETPLACES", &labels, i, false, tui::LINE);
+            tui::config_text(
                 frame,
                 right,
                 "CATALOG",
                 &["Fetching source, plugins, profiles, and skills".into()],
+                tui::LINE,
             );
         })?;
         let mut info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
@@ -829,6 +835,7 @@ fn refresh_marketplaces(
         filter_marketplace_catalog(&mut info, entry);
         let mut offset = 0usize;
         loop {
+            let mut max_offset = 0;
             tui.draw(|frame| {
                 let body = tui::config_shell(
                     frame,
@@ -847,19 +854,17 @@ fn refresh_marketplaces(
                     .iter()
                     .map(|value| marketplace_parts(value).1)
                     .collect::<Vec<_>>();
-                tui::list_focus(frame, left, "MARKETPLACES", &labels, i, tui::TEAL, false);
-                tui::config_text(
+                tui::config_list(frame, left, "MARKETPLACES", &labels, i, false, tui::LINE);
+                let content = tui::config_panel_body(frame, right, "FETCH OUTPUT", tui::TEAL);
+                let lines =
+                    tui::wrap_diagnostic(&info.output.join("\n"), usize::from(content.width));
+                max_offset = lines.len().saturating_sub(usize::from(content.height));
+                tui::render_text_viewport(
                     frame,
                     right,
-                    "FETCH OUTPUT",
-                    &info
-                        .output
-                        .iter()
-                        .skip(offset)
-                        .take(100)
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    tui::TEAL,
+                    content,
+                    lines.into_iter().map(ratatui::text::Line::raw).collect(),
+                    offset,
                 );
             })?;
             if info.status == "Ready" {
@@ -868,7 +873,7 @@ fn refresh_marketplaces(
             match tui.key()?.code {
                 KeyCode::Enter => break,
                 KeyCode::Up => offset = offset.saturating_sub(1),
-                KeyCode::Down => offset = (offset + 1).min(info.output.len().saturating_sub(1)),
+                KeyCode::Down => offset = (offset + 1).min(max_offset),
                 _ => {}
             }
         }
@@ -1397,32 +1402,27 @@ fn path_navigation_rows(
     selected_path: usize,
     field: usize,
     expanded: bool,
-) -> (Vec<String>, usize) {
+) -> (Vec<TreeRow>, usize) {
     let paths = project_path_rows(yaml);
     let mut rows = Vec::new();
     let mut selected_row = 0;
     for (index, path) in paths.iter().enumerate() {
         if index == selected_path {
             if expanded {
-                rows.push(format!("▾ {path}"));
+                rows.push(TreeRow::Expanded(path.clone()));
                 let fields = scope_fields(index == 0);
                 for (position, (id, label)) in fields.iter().enumerate() {
                     if *id == field {
                         selected_row = rows.len();
                     }
-                    let branch = if position + 1 == fields.len() {
-                        "└─"
-                    } else {
-                        "├─"
-                    };
-                    rows.push(format!("  {branch} {label}"));
+                    rows.push(TreeRow::branch(label, &[], position + 1 == fields.len()));
                 }
             } else {
                 selected_row = rows.len();
-                rows.push(path.clone());
+                rows.push(TreeRow::Root(path.clone()));
             }
         } else {
-            rows.push(path.clone());
+            rows.push(TreeRow::Root(path.clone()));
         }
     }
     (rows, selected_row)
@@ -1455,14 +1455,6 @@ fn resolved_project_path(target: Option<&Path>, relative: &str) -> Option<PathBu
     resolved_target_location(Some(&target.join(relative)))
 }
 
-/// Render relative paths consistently in the TUI and manifest on every platform.
-fn portable_relative_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 fn relative_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     let root = config::canonical(root).ok()?;
     let path = config::canonical(path).ok()?;
@@ -1489,12 +1481,6 @@ fn relative_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(relative)
 }
 
-fn bounded_directory(root: &Path, path: &Path) -> Option<PathBuf> {
-    let root = config::canonical(root).ok()?;
-    let path = config::canonical(path).ok()?;
-    path.strip_prefix(root).ok().map(Path::to_path_buf)
-}
-
 fn browser_location(browser: &BrowserState, config_root: &Path) -> String {
     match &browser.target {
         BrowserTarget::Specification(_) | BrowserTarget::ProjectPath(_) => browser
@@ -1518,15 +1504,7 @@ fn browser_location(browser: &BrowserState, config_root: &Path) -> String {
 }
 
 fn browser_display_rows(browser: &BrowserState) -> Vec<String> {
-    let (mut rows, _, _) = directory_rows(browser);
-    if browser.creating_directory {
-        let mut name = browser.directory_name.clone();
-        name.insert(browser.directory_cursor, '▏');
-        if let Some(action) = rows.last_mut() {
-            *action = format!("+ New Directory: {}", name.iter().collect::<String>());
-        }
-    }
-    rows
+    directory_rows(browser).0
 }
 
 fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry> {
@@ -1674,18 +1652,6 @@ fn move_scope_selection(selected: &mut usize, down: bool, global: bool) -> bool 
         .unwrap_or(0);
     let changed = move_selection(&mut position, down, fields.len());
     *selected = fields[position].0;
-    changed
-}
-
-/// Move within a menu, reporting whether the selection actually changed.
-fn move_selection(selected: &mut usize, down: bool, count: usize) -> bool {
-    let next = if down {
-        selected.saturating_add(1).min(count.saturating_sub(1))
-    } else {
-        selected.saturating_sub(1)
-    };
-    let changed = next != *selected;
-    *selected = next;
     changed
 }
 
@@ -2056,7 +2022,7 @@ fn render_project_paths(
                 ]
             })
             .collect::<Vec<_>>();
-        tui::config_grid_table(
+        tui::config_scrolling_grid_table(
             frame,
             rows[0],
             "COMMAND RULES",
@@ -2266,7 +2232,7 @@ fn render_project_paths(
     } else {
         let skills = path_skill_entries(yaml, path_scope);
         let skill_rows = skill_grid_rows(yaml, &skills);
-        tui::config_grid_table(
+        tui::config_scrolling_grid_table(
             frame,
             rows[0],
             "SKILLS",
@@ -2282,27 +2248,7 @@ fn render_project_paths(
         );
         if let InspectorState::Input(form) = inspector {
             if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
-                let lines = form
-                    .labels
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let value = if form.typing && form.selected == index {
-                            let mut shown = form.buffer.clone();
-                            shown.insert(form.cursor, '▏');
-                            shown.iter().collect::<String>()
-                        } else {
-                            form.values[index].clone()
-                        };
-                        format!(
-                            "{}{}  {}",
-                            if form.selected == index { "▸ " } else { "  " },
-                            label,
-                            value
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                tui::config_text(frame, rows[2], "EDIT SKILL", &lines, tui::TEAL);
+                render_input_form(frame, rows[2], "EDIT SKILL", form);
                 return;
             }
         }
@@ -2801,13 +2747,11 @@ fn render_marketplace_config(
     if editing_marketplace {
         match inspector {
             InspectorState::Input(form) => {
-                let lines = input_form_lines(form);
-                tui::config_text(
+                render_input_form(
                     frame,
                     right_rows[2],
                     &format!("EDIT {}", form.labels[0]),
-                    &lines,
-                    tui::TEAL,
+                    form,
                 );
             }
             InspectorState::Choice(choice) => tui::config_list(
@@ -2827,10 +2771,7 @@ fn render_marketplace_config(
                 frame,
                 right_rows[2],
                 &toggle.label,
-                &[format!(
-                    "{}  Enabled",
-                    if toggle.enabled { "[✓]" } else { "[ ]" }
-                )],
+                &[format!("{}  Enabled", checkbox(toggle.enabled))],
                 0,
                 true,
                 tui::TEAL,
@@ -2949,7 +2890,7 @@ fn section_details(
                 let enabled = get(yaml, "agents")
                     .and_then(Value::as_sequence)
                     .is_some_and(|v| v.iter().any(|e| e.as_str() == Some(agent)));
-                format!("{}  {}", if enabled { "[✓]" } else { "[ ]" }, agent)
+                format!("{}  {}", checkbox(enabled), agent)
             })
             .collect(),
         2 => project
@@ -3194,6 +3135,18 @@ struct MarketplaceToggleState {
     enabled: bool,
 }
 
+impl MarketplaceToggleState {
+    fn apply(&self, yaml: &mut Value) {
+        if let Some(map) = get_mut(yaml, "marketplaces")
+            .and_then(Value::as_sequence_mut)
+            .and_then(|entries| entries.get_mut(self.marketplace))
+            .and_then(Value::as_mapping_mut)
+        {
+            map.insert(key(&self.field), Value::Bool(self.enabled));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ProfileOption {
     id: String,
@@ -3232,31 +3185,25 @@ struct InputForm {
     values: Vec<String>,
     selected: usize,
     typing: bool,
-    buffer: Vec<char>,
-    cursor: usize,
+    buffer: TextBuffer,
 }
 
-fn input_form_lines(form: &InputForm) -> Vec<String> {
-    let pairs = form
+fn render_input_form(frame: &mut ratatui::Frame<'_>, area: Rect, title: &str, form: &InputForm) {
+    let fields = form
         .labels
         .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            let value = if form.typing && form.selected == index {
-                let mut shown = form.buffer.clone();
-                shown.insert(form.cursor, '▏');
-                shown.iter().collect::<String>()
-            } else {
-                form.values[index].clone()
-            };
-            (label.as_str(), value)
-        })
+        .cloned()
+        .zip(form.values.iter().cloned())
         .collect::<Vec<_>>();
-    aligned_rows(&pairs)
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| format!("{}{line}", if form.selected == index { "▸ " } else { "  " }))
-        .collect()
+    render_fields(
+        frame,
+        area,
+        title,
+        &fields,
+        form.selected,
+        true,
+        form.typing.then_some(&form.buffer),
+    );
 }
 
 impl InputForm {
@@ -3267,8 +3214,7 @@ impl InputForm {
             values: vec![value.clone()],
             selected: 0,
             typing: true,
-            buffer: value.chars().collect(),
-            cursor: value.chars().count(),
+            buffer: TextBuffer::new(&value),
         }
     }
 
@@ -3279,19 +3225,17 @@ impl InputForm {
             values: vec![key_value, value],
             selected: 0,
             typing: false,
-            buffer: Vec::new(),
-            cursor: 0,
+            buffer: TextBuffer::default(),
         }
     }
 
     fn begin_typing(&mut self) {
-        self.buffer = self.values[self.selected].chars().collect();
-        self.cursor = self.buffer.len();
+        self.buffer = TextBuffer::new(&self.values[self.selected]);
         self.typing = true;
     }
 
     fn accept_buffer(&mut self) {
-        self.values[self.selected] = self.buffer.iter().collect();
+        self.values[self.selected] = self.buffer.value();
         self.typing = false;
     }
 }
@@ -3308,8 +3252,7 @@ struct BrowserState {
     root_limit: Option<PathBuf>,
     selected: usize,
     creating_directory: bool,
-    directory_name: Vec<char>,
-    directory_cursor: usize,
+    directory_name: TextBuffer,
 }
 
 enum InspectorState {
@@ -3370,13 +3313,9 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let mut rows = vec![
-                format!("{}  Arc42", if enabled("arc42") { "[✓]" } else { "[ ]" }),
-                format!("{}  ADR", if enabled("adr") { "[✓]" } else { "[ ]" }),
-                format!(
-                    "{}  Spec-Driven · {}",
-                    if spec_enabled { "[✓]" } else { "[ ]" },
-                    framework
-                ),
+                format!("{}  Arc42", checkbox(enabled("arc42"))),
+                format!("{}  ADR", checkbox(enabled("adr"))),
+                format!("{}  Spec-Driven · {}", checkbox(spec_enabled), framework),
             ];
             if !single_repository(yaml) {
                 rows.insert(0, "Specification Location".into());
@@ -3542,30 +3481,49 @@ fn setting_value_preview(
     }
 }
 
+fn project_scalar_fields(
+    yaml: &Value,
+    section: usize,
+    target: Option<&Path>,
+) -> Vec<(String, String)> {
+    let rows = setting_section_rows(yaml, section, target);
+    let mut pairs = rows
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let (_, values) = setting_value_preview(yaml, section, index, target);
+            let label = if section == 4 && label.starts_with("Target Directory") {
+                "Target Directory"
+            } else {
+                label.as_str()
+            };
+            (
+                label.to_owned(),
+                values.first().cloned().unwrap_or_else(|| "-".into()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let index = if section == 0 {
+        3
+    } else {
+        pairs.len().saturating_sub(1)
+    };
+    pairs.insert(index, (String::new(), String::new()));
+    pairs
+}
+
+#[cfg(test)]
 fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path>) -> Vec<String> {
     let rows = setting_section_rows(yaml, section, target);
     match section {
         0 | 4 => {
-            let pairs = rows
-                .iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    let (_, values) = setting_value_preview(yaml, section, index, target);
-                    let label = if section == 4 && label.starts_with("Target Directory") {
-                        "Target Directory"
-                    } else {
-                        label.as_str()
-                    };
-                    (label, values.first().cloned().unwrap_or_else(|| "-".into()))
-                })
-                .collect::<Vec<_>>();
-            let mut lines = aligned_rows(&pairs);
-            let padding_before = if section == 0 {
-                3
-            } else {
-                lines.len().saturating_sub(1)
-            };
-            lines.insert(padding_before, String::new());
+            let fields = project_scalar_fields(yaml, section, target);
+            let mut lines = aligned_rows(&fields);
+            for (line, (label, _)) in lines.iter_mut().zip(fields) {
+                if label.is_empty() {
+                    line.clear();
+                }
+            }
             lines
         }
         1 => rows,
@@ -3735,44 +3693,18 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
 }
 
 fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
-    let canonical_limit = browser
-        .root_limit
-        .as_ref()
-        .map(|limit| config::canonical(limit).ok());
-    let mut directories = fs::read_dir(&browser.current)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_dir()
-                && path.file_name().is_none_or(|name| name != ".git")
-                && canonical_limit.as_ref().is_none_or(|limit| {
-                    limit.as_ref().is_some_and(|limit| {
-                        config::canonical(path).is_ok_and(|canonical| canonical.starts_with(limit))
-                    })
-                })
-        })
-        .collect::<Vec<_>>();
-    directories.sort();
-    let parent_allowed = browser.current.parent().is_some_and(|parent| {
-        browser
-            .root_limit
-            .as_ref()
-            .is_none_or(|limit| bounded_directory(limit, parent).is_some())
-    });
-    let mut rows = vec!["Use this directory".into()];
-    if parent_allowed {
-        rows.push("..  Parent directory".into());
-    }
-    rows.extend(directories.iter().map(|path| {
-        format!(
-            "▸ {}/",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        )
-    }));
-    rows.push("+ New Directory".into());
-    (rows, directories, parent_allowed)
+    let root = browser.root_limit.as_deref();
+    let directories =
+        directory_browser::directories(&browser.current, root, true).unwrap_or_default();
+    let parent = browser
+        .current
+        .parent()
+        .is_some_and(|parent| root.is_none_or(|limit| bounded_directory(limit, parent).is_some()));
+    let name = browser
+        .creating_directory
+        .then(|| browser.directory_name.shown());
+    let rows = directory_browser::rows(&directories, parent, name.as_deref());
+    (rows, directories, parent)
 }
 
 fn set_specification_path(yaml: &mut Value, group: &str, path: String) {
@@ -3988,7 +3920,7 @@ pub fn run(
             }
         };
         let pending_input = matches!(&inspector, InspectorState::Input(form)
-            if form.typing && form.buffer.iter().collect::<String>() != form.values[form.selected]);
+            if form.typing && form.buffer.value() != form.values[form.selected]);
         let config_id = tui::config_id(root, get(&yaml, "id").and_then(Value::as_str));
         let modified = yaml != initial_yaml
             || hook_states != initial_hooks
@@ -4047,18 +3979,26 @@ pub fn run(
         } else {
             vec!["Tab Pages", "Enter Select", "F2 Save"]
         };
-        if active_tab == 0
-            && selected_section == 1
-            && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))
-        {
-            legend.push("Space Toggle");
-        }
-        if can_new {
-            legend.push("F7 New (a)");
-        }
-        if can_delete {
-            legend.push("F8 Delete (x)");
-        }
+        let specification_toggle = active_tab == 0
+            && selected_section == 3
+            && column_focus == 1
+            && matches!(inspector, InspectorState::View)
+            && field_cursor >= usize::from(!single_repository(&yaml));
+        let actions = AvailableActions {
+            toggle: rule_editor
+                .as_ref()
+                .is_some_and(CommandRuleEditor::can_toggle)
+                || matches!(inspector, InspectorState::MarketplaceToggle(_))
+                || specification_toggle
+                || (active_tab == 0
+                    && selected_section == 1
+                    && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))),
+            add: can_new,
+            delete: can_delete,
+            reorder: false,
+        };
+        actions.edit_hints(&mut legend);
+        actions.collection_hints(&mut legend);
         legend.push("F10 Exit (Ctrl+C)");
         let keys = legend.join("  ·  ");
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
@@ -4210,27 +4150,32 @@ pub fn run(
                         );
                         return;
                     }
-                    let lines =
-                        project_settings_form_rows(&yaml, selected_section, target.as_deref());
-                    tui::config_list(
+                    render_fields(
                         frame,
                         inspector_area,
                         PROJECT_SETTING_SECTIONS[selected_section],
-                        &lines,
-                        if column_focus == 1 {
-                            setting_display_row(selected_section, field_cursor, field_rows.len())
-                        } else {
-                            usize::MAX
-                        },
+                        &project_scalar_fields(&yaml, selected_section, target.as_deref()),
+                        setting_display_row(selected_section, field_cursor, field_rows.len()),
                         column_focus == 1,
-                        if column_focus == 1 {
-                            tui::TEAL
-                        } else {
-                            crate::ui::theme::INSPECTOR_ACCENT
-                        },
+                        None,
                     );
                 }
                 InspectorState::Input(form) => {
+                    if matches!(
+                        form.target,
+                        FormTarget::Information(_) | FormTarget::Repository(_)
+                    ) {
+                        render_fields(
+                            frame,
+                            inspector_area,
+                            PROJECT_SETTING_SECTIONS[selected_section],
+                            &project_scalar_fields(&yaml, selected_section, target.as_deref()),
+                            setting_display_row(selected_section, field_cursor, field_rows.len()),
+                            true,
+                            Some(&form.buffer),
+                        );
+                        return;
+                    }
                     let title = match form.target {
                         FormTarget::Information(ref field) => {
                             format!("Value for {}", field.to_uppercase())
@@ -4242,8 +4187,7 @@ pub fn run(
                         FormTarget::Marketplace(_, ref field) => format!("Marketplace {field}"),
                         FormTarget::PathSkill(_, _, ref field) => format!("Skill {field}"),
                     };
-                    let lines = input_form_lines(form);
-                    tui::config_text(frame, inspector_area, &title, &lines, tui::TEAL);
+                    render_input_form(frame, inspector_area, &title, form);
                 }
                 InspectorState::Choice(choice) => {
                     let title = match choice.target {
@@ -4271,10 +4215,7 @@ pub fn run(
                         frame,
                         inspector_area,
                         &toggle.label,
-                        &[format!(
-                            "{}  Enabled",
-                            if toggle.enabled { "[✓]" } else { "[ ]" }
-                        )],
+                        &[format!("{}  Enabled", checkbox(toggle.enabled))],
                         0,
                         true,
                         tui::TEAL,
@@ -4296,11 +4237,25 @@ pub fn run(
             }
         })?;
 
+        tui.bracketed_paste(
+            agents.editing()
+                || rule_editor.is_some()
+                || matches!(&inspector, InspectorState::Input(form) if form.typing)
+                || matches!(&inspector, InspectorState::Browser(browser) if browser.creating_directory),
+        )?;
         let mut key_event = match tui.input()? {
             tui::Input::Key(key) => key,
             tui::Input::Paste(text) => {
                 if let Some(editor) = &mut rule_editor {
                     editor.paste(&text);
+                } else if let InspectorState::Input(form) = &mut inspector {
+                    if form.typing {
+                        form.buffer.paste(&text);
+                    }
+                } else if let InspectorState::Browser(browser) = &mut inspector {
+                    if browser.creating_directory {
+                        browser.directory_name.paste(&text);
+                    }
                 } else {
                     agents.paste(&text);
                 }
@@ -4321,7 +4276,6 @@ pub fn run(
                 if !save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
                     continue;
                 }
-                tui.bracketed_paste(false)?;
             } else {
                 let action = rule_editor
                     .as_mut()
@@ -4331,12 +4285,9 @@ pub fn run(
                     EditorAction::Stay => {}
                     EditorAction::Cancel => {
                         rule_editor = None;
-                        tui.bracketed_paste(false)?;
                     }
                     EditorAction::Save => {
-                        if save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
-                            tui.bracketed_paste(false)?;
-                        }
+                        save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor);
                     }
                 }
                 continue;
@@ -4355,10 +4306,8 @@ pub fn run(
         if agents.editing() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
                 agents.finish_edit();
-                tui.bracketed_paste(false)?;
             } else {
                 agents.key(key_event, &mut yaml);
-                tui.bracketed_paste(agents.editing())?;
                 continue;
             }
         }
@@ -4368,6 +4317,12 @@ pub fn run(
                     form.accept_buffer();
                 }
                 apply_form(&mut yaml, form);
+            }
+            if let InspectorState::MarketplaceToggle(toggle) = &inspector {
+                toggle.apply(&mut yaml);
+                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                profile_catalog = profile_options(&infos);
+                inspector = InspectorState::View;
             }
             let serialized = serialize_project_config(&yaml, &infos)?;
             if let Err(error) = config::validate_text(root, &serialized) {
@@ -4421,14 +4376,7 @@ pub fn run(
                 apply_form(&mut yaml, form);
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
-                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                    .and_then(Value::as_sequence_mut)
-                    .and_then(|entries| entries.get_mut(toggle.marketplace))
-                {
-                    if let Some(map) = entry.as_mapping_mut() {
-                        map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
-                    }
-                }
+                toggle.apply(&mut yaml);
                 refresh = true;
             }
             if refresh {
@@ -4502,7 +4450,6 @@ pub fn run(
         }
         if agents.is_open() {
             agents.key(key_event, &mut yaml);
-            tui.bracketed_paste(agents.editing())?;
             continue;
         }
         if let InspectorState::Input(form) = &mut inspector {
@@ -4529,29 +4476,7 @@ pub fn run(
                         inspector = InspectorState::View;
                         notice.clear();
                     }
-                    KeyCode::Left => form.cursor = form.cursor.saturating_sub(1),
-                    KeyCode::Right => form.cursor = (form.cursor + 1).min(form.buffer.len()),
-                    KeyCode::Home => form.cursor = 0,
-                    KeyCode::End => form.cursor = form.buffer.len(),
-                    KeyCode::Backspace if form.cursor > 0 => {
-                        form.buffer.remove(form.cursor - 1);
-                        form.cursor -= 1;
-                    }
-                    KeyCode::Delete if form.cursor < form.buffer.len() => {
-                        form.buffer.remove(form.cursor);
-                    }
-                    KeyCode::Char('u') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        form.buffer.clear();
-                        form.cursor = 0;
-                    }
-                    KeyCode::Char(c)
-                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                    {
-                        form.buffer.insert(form.cursor, c);
-                        form.cursor += 1;
-                    }
-                    _ => {}
+                    _ => form.buffer.key(key_event),
                 }
                 continue;
             }
@@ -4585,14 +4510,9 @@ pub fn run(
         }
 
         if let InspectorState::Choice(choice) = &mut inspector {
-            match key_event.code {
-                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
-                KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
-                KeyCode::Down => {
-                    choice.selected =
-                        (choice.selected + 1).min(choice.options.len().saturating_sub(1))
-                }
-                KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => {
+            match selection::choice(key_event.code, &mut choice.selected, choice.options.len()) {
+                ChoiceAction::Cancel => inspector = InspectorState::View,
+                ChoiceAction::Accept | ChoiceAction::Toggle => {
                     let next_market_source = match &choice.target {
                         ChoiceTarget::MarketplaceType(index) => {
                             Some((*index, choice.options[choice.selected].clone()))
@@ -4790,8 +4710,7 @@ pub fn run(
                                 root_limit: None,
                                 selected: 0,
                                 creating_directory: false,
-                                directory_name: Vec::new(),
-                                directory_cursor: 0,
+                                directory_name: TextBuffer::default(),
                             });
                         } else {
                             inspector = InspectorState::Input(InputForm::scalar(
@@ -4822,18 +4741,11 @@ pub fn run(
         }
 
         if let InspectorState::MarketplaceToggle(toggle) = &mut inspector {
-            match key_event.code {
-                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
-                KeyCode::Char(' ') => toggle.enabled = !toggle.enabled,
-                KeyCode::Enter | KeyCode::Right => {
-                    if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                        .and_then(Value::as_sequence_mut)
-                        .and_then(|entries| entries.get_mut(toggle.marketplace))
-                    {
-                        if let Some(map) = entry.as_mapping_mut() {
-                            map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
-                        }
-                    }
+            match selection::edit_checkbox(key_event.code, &mut toggle.enabled) {
+                ChoiceAction::Cancel => inspector = InspectorState::View,
+                ChoiceAction::Toggle => {}
+                ChoiceAction::Accept => {
+                    toggle.apply(&mut yaml);
                     infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
                     profile_catalog = profile_options(&infos);
                     inspector = InspectorState::View;
@@ -4848,68 +4760,36 @@ pub fn run(
                 match key_event.code {
                     KeyCode::Esc => {
                         browser.creating_directory = false;
-                        browser.directory_name.clear();
+                        browser.directory_name = TextBuffer::default();
                     }
                     KeyCode::Enter => {
-                        let name = browser.directory_name.iter().collect::<String>();
-                        let name = name.trim();
-                        if name.is_empty()
-                            || name.contains('/')
-                            || name.contains('\\')
-                            || name == "."
-                            || name == ".."
-                        {
-                            notice = "Enter a valid directory name".into();
-                        } else {
-                            match fs::create_dir(browser.current.join(name)) {
-                                Ok(()) => {
-                                    browser.creating_directory = false;
-                                    browser.directory_name.clear();
-                                    notice = format!("Created directory {name}");
-                                }
-                                Err(error) => notice = format!("Cannot create directory: {error}"),
+                        let name = browser.directory_name.value();
+                        match directory_browser::create(
+                            &browser.current,
+                            browser.root_limit.as_deref(),
+                            &name,
+                        ) {
+                            Ok(_) => {
+                                browser.creating_directory = false;
+                                browser.directory_name = TextBuffer::default();
+                                notice = format!("Created directory {}", name.trim());
                             }
+                            Err(error) => notice = error,
                         }
                     }
-                    KeyCode::Left => {
-                        browser.directory_cursor = browser.directory_cursor.saturating_sub(1)
-                    }
-                    KeyCode::Right => {
-                        browser.directory_cursor =
-                            (browser.directory_cursor + 1).min(browser.directory_name.len())
-                    }
-                    KeyCode::Home => browser.directory_cursor = 0,
-                    KeyCode::End => browser.directory_cursor = browser.directory_name.len(),
-                    KeyCode::Backspace if browser.directory_cursor > 0 => {
-                        browser.directory_name.remove(browser.directory_cursor - 1);
-                        browser.directory_cursor -= 1;
-                    }
-                    KeyCode::Delete if browser.directory_cursor < browser.directory_name.len() => {
-                        browser.directory_name.remove(browser.directory_cursor);
-                    }
-                    KeyCode::Char(character)
-                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                    {
-                        browser
-                            .directory_name
-                            .insert(browser.directory_cursor, character);
-                        browser.directory_cursor += 1;
-                    }
-                    _ => {}
+                    _ => browser.directory_name.key(key_event),
                 }
                 continue;
             }
-            let (rows, dirs, parent_allowed) = directory_rows(browser);
-            browser.selected = browser.selected.min(rows.len().saturating_sub(1));
-            match key_event.code {
-                KeyCode::Left if parent_allowed => {
-                    if let Some(parent) = browser.current.parent() {
-                        browser.current = parent.to_path_buf();
-                        browser.selected = 0;
-                    }
-                }
-                KeyCode::Esc | KeyCode::Left => {
+            let (_, dirs, parent_allowed) = directory_rows(browser);
+            match directory_browser::navigate(
+                key_event.code,
+                &mut browser.current,
+                &mut browser.selected,
+                &dirs,
+                parent_allowed,
+            ) {
+                directory_browser::Action::Cancel => {
                     if let BrowserTarget::ProjectPath(index) = &browser.target {
                         let is_placeholder = get(&yaml, "project")
                             .and_then(|project| get(project, "paths"))
@@ -4932,169 +4812,137 @@ pub fn run(
                     }
                     inspector = InspectorState::View;
                 }
-                KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
-                KeyCode::Down => {
-                    browser.selected = (browser.selected + 1).min(rows.len().saturating_sub(1))
-                }
-                KeyCode::Char('n' | 'a') => {
+                directory_browser::Action::Create => {
                     browser.creating_directory = true;
-                    browser.directory_name.clear();
-                    browser.directory_cursor = 0;
+                    browser.directory_name = TextBuffer::default();
                     notice.clear();
                 }
-                KeyCode::Enter | KeyCode::Right => {
-                    if browser.selected == 0 {
-                        match &browser.target {
-                            BrowserTarget::TargetDirectory => {
-                                target = Some(browser.current.clone());
-                                match prepare_checkout(&mut tui, root, &yaml, &mut target) {
-                                    Ok(prepared) => checkout_prepared |= prepared,
-                                    Err(error) => notice = error.message,
-                                }
-                            }
-                            BrowserTarget::Specification(field) => {
-                                let Some(relative) = browser
-                                    .root_limit
-                                    .as_ref()
-                                    .and_then(|owner| bounded_directory(owner, &browser.current))
-                                    .filter(|path| !path.as_os_str().is_empty())
-                                else {
-                                    notice =
-                                        "Choose a directory below the specification root.".into();
-                                    continue;
-                                };
-                                if field == "specification" && relative.components().count() != 1 {
-                                    notice = "Select a single directory directly under the specification root.".into();
-                                    continue;
-                                }
-                                set_specification_path(
-                                    &mut yaml,
-                                    field,
-                                    portable_relative_path(&relative),
-                                );
-                            }
-                            BrowserTarget::RepositorySource => {
-                                set_repository_source(
-                                    &mut yaml,
-                                    browser.current.display().to_string(),
-                                    root,
-                                    &mut target,
-                                );
-                            }
-                            BrowserTarget::MarketplaceSource(index) => {
-                                let Some(relative) = relative_directory(root, &browser.current)
-                                else {
-                                    notice = "Choose a Marketplace on the same volume as the config directory.".into();
-                                    continue;
-                                };
-                                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                                    .and_then(Value::as_sequence_mut)
-                                    .and_then(|entries| entries.get_mut(*index))
-                                {
-                                    if let Some(map) = entry.as_mapping_mut() {
-                                        map.insert(
-                                            key("source"),
-                                            key(&portable_relative_path(&relative)),
-                                        );
-                                    }
-                                }
-                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                                profile_catalog = profile_options(&infos);
-                            }
-                            BrowserTarget::ProjectPath(index) => {
-                                let Some(target_root) = target.as_deref() else {
-                                    notice = "Select a target directory first".into();
-                                    continue;
-                                };
-                                let Some(relative) =
-                                    bounded_directory(target_root, &browser.current)
-                                else {
-                                    notice =
-                                        "Choose a directory inside the target directory".into();
-                                    continue;
-                                };
-                                if relative.as_os_str().is_empty() {
-                                    notice = "The target root is represented by Global".into();
-                                    continue;
-                                }
-                                let relative = portable_relative_path(&relative);
-                                let duplicate = get(&yaml, "project")
-                                    .and_then(|project| get(project, "paths"))
-                                    .and_then(Value::as_sequence)
-                                    .is_some_and(|paths| {
-                                        paths.iter().enumerate().any(|(other, path)| {
-                                            other != *index
-                                                && get(path, "path")
-                                                    .and_then(Value::as_str)
-                                                    .is_some_and(|existing| {
-                                                        Path::new(existing) == Path::new(&relative)
-                                                    })
-                                        })
-                                    });
-                                if duplicate {
-                                    notice =
-                                        format!("Project path '{relative}' is already registered");
-                                    continue;
-                                }
-                                let old_scope = get(&yaml, "project")
-                                    .and_then(|project| get(project, "paths"))
-                                    .and_then(Value::as_sequence)
-                                    .and_then(|paths| paths.get(*index))
-                                    .and_then(|entry| get(entry, "path"))
-                                    .map(string)
-                                    .unwrap_or_default();
-                                if let Some(entry) = get_mut(&mut yaml, "project")
-                                    .and_then(|project| get_mut(project, "paths"))
-                                    .and_then(Value::as_sequence_mut)
-                                    .and_then(|paths| paths.get_mut(*index))
-                                {
-                                    if let Some(map) = entry.as_mapping_mut() {
-                                        map.insert(key("path"), key(&relative));
-                                    }
-                                }
-                                if !old_scope.is_empty() && old_scope != relative {
-                                    for profile in &profile_catalog {
-                                        if let Some(hooks) = hook_states
-                                            .remove(&(profile.id.clone(), old_scope.clone()))
-                                        {
-                                            hook_states.insert(
-                                                (profile.id.clone(), relative.clone()),
-                                                hooks,
-                                            );
-                                            changed_hooks
-                                                .insert((profile.id.clone(), relative.clone()));
-                                        }
-                                    }
-                                    configure_profiles = true;
-                                }
-                                path_selected = index + 1;
-                                path_field_cursor = 0;
-                                path_focus = 1;
-                                notice = format!("Selected project path {relative}");
+                directory_browser::Action::Select => {
+                    match &browser.target {
+                        BrowserTarget::TargetDirectory => {
+                            target = Some(browser.current.clone());
+                            match prepare_checkout(&mut tui, root, &yaml, &mut target) {
+                                Ok(prepared) => checkout_prepared |= prepared,
+                                Err(error) => notice = error.message,
                             }
                         }
-                        inspector = InspectorState::View;
-                    } else if parent_allowed && browser.selected == 1 {
-                        if let Some(parent) = browser.current.parent() {
-                            browser.current = parent.to_path_buf();
-                            browser.selected = 0;
+                        BrowserTarget::Specification(field) => {
+                            let Some(relative) = browser
+                                .root_limit
+                                .as_ref()
+                                .and_then(|owner| bounded_directory(owner, &browser.current))
+                                .filter(|path| !path.as_os_str().is_empty())
+                            else {
+                                notice = "Choose a directory below the specification root.".into();
+                                continue;
+                            };
+                            if field == "specification" && relative.components().count() != 1 {
+                                notice = "Select a single directory directly under the specification root.".into();
+                                continue;
+                            }
+                            set_specification_path(
+                                &mut yaml,
+                                field,
+                                portable_relative_path(&relative),
+                            );
                         }
-                    } else {
-                        if browser.selected == rows.len() - 1 {
-                            browser.creating_directory = true;
-                            browser.directory_name.clear();
-                            browser.directory_cursor = 0;
-                            continue;
+                        BrowserTarget::RepositorySource => {
+                            set_repository_source(
+                                &mut yaml,
+                                browser.current.display().to_string(),
+                                root,
+                                &mut target,
+                            );
                         }
-                        let first_directory = 1 + usize::from(parent_allowed);
-                        let index = browser.selected.saturating_sub(first_directory);
-                        if let Some(path) = dirs.get(index) {
-                            browser.current = path.clone();
-                            browser.selected = 0;
+                        BrowserTarget::MarketplaceSource(index) => {
+                            let Some(relative) = relative_directory(root, &browser.current) else {
+                                notice = "Choose a Marketplace on the same volume as the config directory.".into();
+                                continue;
+                            };
+                            if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                                .and_then(Value::as_sequence_mut)
+                                .and_then(|entries| entries.get_mut(*index))
+                            {
+                                if let Some(map) = entry.as_mapping_mut() {
+                                    map.insert(
+                                        key("source"),
+                                        key(&portable_relative_path(&relative)),
+                                    );
+                                }
+                            }
+                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            profile_catalog = profile_options(&infos);
+                        }
+                        BrowserTarget::ProjectPath(index) => {
+                            let Some(target_root) = target.as_deref() else {
+                                notice = "Select a target directory first".into();
+                                continue;
+                            };
+                            let Some(relative) = bounded_directory(target_root, &browser.current)
+                            else {
+                                notice = "Choose a directory inside the target directory".into();
+                                continue;
+                            };
+                            if relative.as_os_str().is_empty() {
+                                notice = "The target root is represented by Global".into();
+                                continue;
+                            }
+                            let relative = portable_relative_path(&relative);
+                            let duplicate = get(&yaml, "project")
+                                .and_then(|project| get(project, "paths"))
+                                .and_then(Value::as_sequence)
+                                .is_some_and(|paths| {
+                                    paths.iter().enumerate().any(|(other, path)| {
+                                        other != *index
+                                            && get(path, "path")
+                                                .and_then(Value::as_str)
+                                                .is_some_and(|existing| {
+                                                    Path::new(existing) == Path::new(&relative)
+                                                })
+                                    })
+                                });
+                            if duplicate {
+                                notice = format!("Project path '{relative}' is already registered");
+                                continue;
+                            }
+                            let old_scope = get(&yaml, "project")
+                                .and_then(|project| get(project, "paths"))
+                                .and_then(Value::as_sequence)
+                                .and_then(|paths| paths.get(*index))
+                                .and_then(|entry| get(entry, "path"))
+                                .map(string)
+                                .unwrap_or_default();
+                            if let Some(entry) = get_mut(&mut yaml, "project")
+                                .and_then(|project| get_mut(project, "paths"))
+                                .and_then(Value::as_sequence_mut)
+                                .and_then(|paths| paths.get_mut(*index))
+                            {
+                                if let Some(map) = entry.as_mapping_mut() {
+                                    map.insert(key("path"), key(&relative));
+                                }
+                            }
+                            if !old_scope.is_empty() && old_scope != relative {
+                                for profile in &profile_catalog {
+                                    if let Some(hooks) =
+                                        hook_states.remove(&(profile.id.clone(), old_scope.clone()))
+                                    {
+                                        hook_states
+                                            .insert((profile.id.clone(), relative.clone()), hooks);
+                                        changed_hooks
+                                            .insert((profile.id.clone(), relative.clone()));
+                                    }
+                                }
+                                configure_profiles = true;
+                            }
+                            path_selected = index + 1;
+                            path_field_cursor = 0;
+                            path_focus = 1;
+                            notice = format!("Selected project path {relative}");
                         }
                     }
+                    inspector = InspectorState::View;
                 }
-                _ => {}
+                directory_browser::Action::Stay => {}
             }
             continue;
         }
@@ -5256,8 +5104,7 @@ pub fn run(
                                         root_limit: None,
                                         selected: 0,
                                         creating_directory: false,
-                                        directory_name: Vec::new(),
-                                        directory_cursor: 0,
+                                        directory_name: TextBuffer::default(),
                                     });
                                 } else {
                                     inspector = InspectorState::Input(InputForm::scalar(
@@ -5467,8 +5314,7 @@ pub fn run(
                             root_limit: Some(target_root.to_path_buf()),
                             selected: 0,
                             creating_directory: false,
-                            directory_name: Vec::new(),
-                            directory_cursor: 0,
+                            directory_name: TextBuffer::default(),
                         });
                     } else {
                         notice = "Global represents the target root and cannot be changed".into();
@@ -5482,7 +5328,6 @@ pub fn run(
                     {
                         rule_editor =
                             Some(CommandRuleEditor::new(Some(path_rule_cursor), Some(rule)));
-                        tui.bracketed_paste(true)?;
                     }
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 1 => {
@@ -5581,8 +5426,7 @@ pub fn run(
                         root_limit: Some(target_root.to_path_buf()),
                         selected: 0,
                         creating_directory: false,
-                        directory_name: Vec::new(),
-                        directory_cursor: 0,
+                        directory_name: TextBuffer::default(),
                     });
                 }
                 KeyCode::Char('x') if path_focus == 0 && path_selected > 0 => {
@@ -5621,7 +5465,6 @@ pub fn run(
                 }
                 KeyCode::Char('a') if path_field_cursor == 4 && path_focus == 2 => {
                     rule_editor = Some(CommandRuleEditor::new(None, None));
-                    tui.bracketed_paste(true)?;
                 }
                 KeyCode::Char('x') if path_field_cursor == 4 && path_focus == 2 => {
                     remove_command_rule(&mut yaml, path_rule_cursor);
@@ -5930,8 +5773,7 @@ pub fn run(
                                     root_limit: Some(owner),
                                     selected: 0,
                                     creating_directory: false,
-                                    directory_name: Vec::new(),
-                                    directory_cursor: 0,
+                                    directory_name: TextBuffer::default(),
                                 });
                             }
                             _ => {}
@@ -5975,8 +5817,7 @@ pub fn run(
                                     root_limit: None,
                                     selected: 0,
                                     creating_directory: false,
-                                    directory_name: Vec::new(),
-                                    directory_cursor: 0,
+                                    directory_name: TextBuffer::default(),
                                 });
                                 continue;
                             }
@@ -6000,8 +5841,7 @@ pub fn run(
                                 root_limit: None,
                                 selected: 0,
                                 creating_directory: false,
-                                directory_name: Vec::new(),
-                                directory_cursor: 0,
+                                directory_name: TextBuffer::default(),
                             });
                         }
                     },
@@ -6809,6 +6649,7 @@ mod menu_navigation_tests {
 
 #[cfg(test)]
 mod scope_menu_tests {
+    use super::TreeRow;
     use super::{move_scope_selection, scope_fields};
 
     #[test]
@@ -6817,23 +6658,35 @@ mod scope_menu_tests {
             serde_yaml::from_str("project:\n  paths:\n    - path: frontend\n    - path: backend\n")
                 .unwrap();
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 1, true);
-        assert!(!rows.iter().any(|row| row.contains("Path Settings")));
-        assert_eq!(rows[selected], "  ├─ Profiles");
-        assert!(rows.iter().any(|row| row == "  └─ Skills"));
-        assert!(rows.iter().any(|row| row.contains("▾ frontend/")));
+        assert!(!rows.iter().any(|row| row.label() == "Path Settings"));
+        assert_eq!(rows[selected], TreeRow::branch("Profiles", &[], false));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Skills", &[], true)));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("frontend/".into())));
 
         let (global_rows, _) = super::path_navigation_rows(&yaml, 0, 3, true);
-        assert!(global_rows.iter().any(|row| row == "  ├─ Plugins"));
-        assert!(global_rows.iter().any(|row| row == "  └─ Skills"));
+        assert!(global_rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Plugins", &[], false)));
+        assert!(global_rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Skills", &[], true)));
 
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 0, false);
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[selected], "frontend/");
+        assert_eq!(rows[selected], TreeRow::Root("frontend/".into()));
 
         let (rows, selected) = super::path_navigation_rows(&yaml, 2, 0, true);
-        assert!(rows[selected].contains("Relative Path"));
-        assert!(rows.iter().any(|row| row.contains("▾ backend/")));
-        assert!(!rows.iter().any(|row| row.contains("▾ frontend/")));
+        assert!(rows[selected].label().contains("Relative Path"));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("backend/".into())));
+        assert!(!rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("frontend/".into())));
     }
 
     #[test]
@@ -7062,8 +6915,7 @@ mod project_settings_form_tests {
             root_limit: Some(target.path().to_path_buf()),
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         assert_eq!(browser_location(&browser, target.path()), "src/api");
         assert_eq!(
@@ -7129,8 +6981,7 @@ mod project_settings_form_tests {
             root_limit: None,
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         assert_eq!(
             browser_location(&browser, &config_root),
@@ -7167,8 +7018,7 @@ mod project_settings_form_tests {
             root_limit: Some(root.path().to_path_buf()),
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         let (rows, _, _) = directory_rows(&browser);
         assert!(!rows.iter().any(|row| row.contains("escape")));

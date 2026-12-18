@@ -44,35 +44,38 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
             .collect::<Vec<_>>();
         let selected = entries.get(cursor);
         let declared = selected.and_then(|entry| config::load(&entry.config_root).ok());
-        let details = if let Some(selected) = selected {
+        let fields = selected.map(|selected| {
             vec![
-                format!("ID                  {}", selected.project_id),
-                format!(
-                    "Name                {}",
+                ("ID".into(), selected.project_id.clone()),
+                (
+                    "Name".into(),
                     declared
                         .as_ref()
-                        .map(|config| config.manifest.name.as_str())
-                        .unwrap_or("Unavailable")
+                        .map(|config| config.manifest.name.clone())
+                        .unwrap_or_else(|| "Unavailable".into()),
                 ),
-                format!("Config directory    {}", selected.config_root.display()),
-                format!("Repository          {}", selected.repository_source),
-                format!(
-                    "Target directory    {}",
+                (
+                    "Config directory".into(),
+                    selected.config_root.display().to_string(),
+                ),
+                ("Repository".into(), selected.repository_source.clone()),
+                (
+                    "Target directory".into(),
                     selected
                         .target_root
                         .as_ref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
                 ),
-                format!(
-                    "Agents              {}",
+                (
+                    "Agents".into(),
                     declared
                         .as_ref()
                         .map(|c| c.manifest.agents.join(", "))
-                        .unwrap_or_else(|| "Unavailable".into())
+                        .unwrap_or_else(|| "Unavailable".into()),
                 ),
-                format!(
-                    "Specification       {}",
+                (
+                    "Specification".into(),
                     declared
                         .as_ref()
                         .map(|c| match c.manifest.project.specification.system {
@@ -80,18 +83,14 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
                             config::SpecSystem::Speckit => "speckit",
                         })
                         .unwrap_or("Unavailable")
+                        .into(),
                 ),
-                format!(
-                    "Project paths       {}",
-                    selected.project_roots.len().saturating_sub(1)
+                (
+                    "Project paths".into(),
+                    selected.project_roots.len().saturating_sub(1).to_string(),
                 ),
             ]
-        } else {
-            vec![
-                "No loadable workspaces are registered.".into(),
-                "Run agentenv apply to set one up.".into(),
-            ]
-        };
+        });
         let title = selected
             .map(|entry| entry.project_id.to_uppercase())
             .unwrap_or_else(|| "WORKSPACE DETAILS".into());
@@ -116,8 +115,29 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
                 ])
                 .split(body);
             let [left, right] = [panes[0], panes[2]];
-            console::tui::list(frame, left, "WORKSPACES", &rows, cursor, console::tui::TEAL);
-            console::tui::details(frame, right, &title, &details);
+            console::tui::config_list(
+                frame,
+                left,
+                "WORKSPACES",
+                &rows,
+                cursor,
+                true,
+                console::tui::TEAL,
+            );
+            if let Some(fields) = &fields {
+                console::tui::config_detail_table(frame, right, &title, fields);
+            } else {
+                console::tui::config_text(
+                    frame,
+                    right,
+                    &title,
+                    &[
+                        "No loadable workspaces are registered.".into(),
+                        "Run agentenv apply to set one up.".into(),
+                    ],
+                    console::tui::LINE,
+                );
+            }
         })?;
         match tui.key()?.code {
             KeyCode::Up => cursor = cursor.saturating_sub(1),

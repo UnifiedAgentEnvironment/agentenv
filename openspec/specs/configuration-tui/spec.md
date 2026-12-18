@@ -27,7 +27,8 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 
 - **WHEN** the user opens a Project Settings section
 - **THEN** the detail pane aligns settings and values, edits Information fields, toggles Boolean values with Space, and allows environment variables to be added, removed, and edited by key and value
-- **AND** value editors and directory browsers temporarily occupy the form column and return to it after selection or cancellation
+- **AND** scalar Information and Repository fields enter edit mode in their existing rows and keep the cursor visible while editing
+- **AND** directory browsers occupy the form column and return to it after selection or cancellation
 - **AND** Environment variables appear in a Key and Value table with Add variable below it
 - **AND** Specification leaves a blank row after Specification Location and displays Arc42, ADR, and Spec-Driven in a table with a Path column
 - **AND** Space toggles enablement and Enter opens a documentation path or the Spec-Driven selection
@@ -143,6 +144,22 @@ The footer SHALL show the Config ID, falling back to the configuration directory
 
 - **WHEN** the terminal is resized while the configuration editor is open
 - **THEN** the editor redraws the view with the shared header and footer
+
+### Requirement: Share configuration controls
+
+Equivalent Project and Marketplace controls SHALL follow the same conventions for selection, focus and keyboard input. Inline text editing SHALL support cursor movement, deletion and paste without replacing the surrounding form. Application-specific field validation, bounded directory roots and save behavior SHALL still apply.
+
+#### Scenario: Edit with a shared control
+
+- **WHEN** a user edits an inline text field, changes a Boolean or makes a selection
+- **THEN** the control shows which item or value is active and only accepts actions available in that state
+- **AND** read-only values and destructive operations retain their existing restrictions
+
+#### Scenario: Return from the multiline editor
+
+- **WHEN** a user presses Esc while editing an existing document
+- **THEN** the editor returns to the preview or information view with the edited text held in memory
+- **AND** adding files for a previously inactive Marketplace agent requires explicit acceptance
 
 ### Requirement: Use shared progress and workspace views
 

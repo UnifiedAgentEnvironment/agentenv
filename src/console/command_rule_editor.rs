@@ -1,7 +1,11 @@
+use super::selection::{self, checkbox, ChoiceAction};
+use super::text_input::TextBuffer;
 use super::{table_layout::aligned_rows, tui};
 use crate::command_rules::{CommandRule, Decision};
 use crate::ui::theme;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+#[cfg(test)]
+use crossterm::event::KeyModifiers;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::Frame;
 
@@ -22,10 +26,7 @@ pub(super) fn agents_label(agents: Option<&[String]>) -> String {
 
 enum Mode {
     Fields,
-    Text {
-        chars: Vec<char>,
-        cursor: usize,
-    },
+    Text(TextBuffer),
     Decision(usize),
     Agents {
         selected: usize,
@@ -91,13 +92,11 @@ impl CommandRuleEditor {
         let mut justification = self.rule.justification.clone().unwrap_or_default();
         let mut agents = agents_label(self.rule.agents.as_deref());
         let mut decision = decision_label(self.rule.decision).to_owned();
-        if let Mode::Text { chars, cursor } = &self.mode {
-            let mut shown = chars.clone();
-            shown.insert(*cursor, '▏');
+        if let Mode::Text(buffer) = &self.mode {
             if self.field == 0 {
-                command = shown.iter().collect();
+                command = buffer.shown();
             } else {
-                justification = shown.iter().collect();
+                justification = buffer.shown();
             }
         }
         if let Mode::Decision(index) = self.mode {
@@ -133,7 +132,7 @@ impl CommandRuleEditor {
                 format!(
                     "{} {} {name}",
                     if selected == i + 1 { "▸" } else { " " },
-                    if checked { "[✓]" } else { "[ ]" }
+                    checkbox(checked)
                 )
             }));
             agents = options.join("\n");
@@ -159,8 +158,8 @@ impl CommandRuleEditor {
 
     fn accept_mode(&mut self) {
         match std::mem::replace(&mut self.mode, Mode::Fields) {
-            Mode::Text { chars, .. } => {
-                let value = chars.iter().collect::<String>().trim().to_owned();
+            Mode::Text(buffer) => {
+                let value = buffer.value().trim().to_owned();
                 if self.field == 0 {
                     self.rule.command = value;
                 } else {
@@ -186,72 +185,44 @@ impl CommandRuleEditor {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Mode::Text { chars, cursor } = &mut self.mode {
-            let inserted: Vec<_> = text.chars().filter(|ch| !ch.is_control()).collect();
-            let count = inserted.len();
-            chars.splice(*cursor..*cursor, inserted);
-            *cursor += count;
+        if let Mode::Text(buffer) = &mut self.mode {
+            buffer.paste(text);
         }
     }
 
     pub fn key(&mut self, key: KeyEvent) -> EditorAction {
         match &mut self.mode {
-            Mode::Text { chars, cursor } => match key.code {
+            Mode::Text(buffer) => match key.code {
                 KeyCode::Esc => self.mode = Mode::Fields,
                 KeyCode::Enter => self.accept_mode(),
-                KeyCode::Left => *cursor = cursor.saturating_sub(1),
-                KeyCode::Right => *cursor = (*cursor + 1).min(chars.len()),
-                KeyCode::Home => *cursor = 0,
-                KeyCode::End => *cursor = chars.len(),
-                KeyCode::Backspace if *cursor > 0 => {
-                    chars.remove(*cursor - 1);
-                    *cursor -= 1;
-                }
-                KeyCode::Delete if *cursor < chars.len() => {
-                    chars.remove(*cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    chars.clear();
-                    *cursor = 0;
-                }
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    chars.insert(*cursor, ch);
-                    *cursor += 1;
-                }
+                _ => buffer.key(key),
+            },
+            Mode::Decision(index) => match selection::choice(key.code, index, DECISIONS.len()) {
+                ChoiceAction::Cancel => self.mode = Mode::Fields,
+                ChoiceAction::Accept => self.accept_mode(),
                 _ => {}
             },
-            Mode::Decision(index) => match key.code {
-                KeyCode::Esc => self.mode = Mode::Fields,
-                KeyCode::Enter => self.accept_mode(),
-                KeyCode::Up => *index = index.saturating_sub(1),
-                KeyCode::Down => *index = (*index + 1).min(DECISIONS.len() - 1),
-                _ => {}
-            },
-            Mode::Agents { selected, agents } => match key.code {
-                KeyCode::Esc => self.mode = Mode::Fields,
-                KeyCode::Enter => self.accept_mode(),
-                KeyCode::Up => *selected = selected.saturating_sub(1),
-                KeyCode::Down => *selected = (*selected + 1).min(AGENTS.len()),
-                KeyCode::Char(' ') if *selected == 0 => *agents = None,
-                KeyCode::Char(' ') => {
-                    let id = AGENTS[*selected - 1].0;
-                    let values = agents.get_or_insert_with(Vec::new);
-                    if let Some(position) = values.iter().position(|agent| agent == id) {
-                        values.remove(position);
-                    } else {
-                        values.push(id.into());
-                        values.sort();
+            Mode::Agents { selected, agents } => {
+                match selection::choice(key.code, selected, AGENTS.len() + 1) {
+                    ChoiceAction::Cancel => self.mode = Mode::Fields,
+                    ChoiceAction::Accept => self.accept_mode(),
+                    ChoiceAction::Toggle if *selected == 0 => *agents = None,
+                    ChoiceAction::Toggle => {
+                        let id = AGENTS[*selected - 1].0;
+                        let values = agents.get_or_insert_with(Vec::new);
+                        if let Some(position) = values.iter().position(|agent| agent == id) {
+                            values.remove(position);
+                        } else {
+                            values.push(id.into());
+                            values.sort();
+                        }
+                        if values.is_empty() {
+                            *agents = None;
+                        }
                     }
-                    if values.is_empty() {
-                        *agents = None;
-                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Mode::Fields => match key.code {
                 KeyCode::Esc => return EditorAction::Cancel,
                 KeyCode::Up | KeyCode::Down if self.marketplace => {
@@ -275,9 +246,7 @@ impl CommandRuleEditor {
                             } else {
                                 self.rule.justification.as_deref().unwrap_or_default()
                             };
-                            let chars: Vec<_> = text.chars().collect();
-                            let cursor = chars.len();
-                            Mode::Text { chars, cursor }
+                            Mode::Text(TextBuffer::new(text))
                         }
                         1 => Mode::Decision(
                             DECISIONS
@@ -308,16 +277,14 @@ impl CommandRuleEditor {
             ])
             .areas(area);
         let help = match &self.mode {
-            Mode::Fields | Mode::Text { .. } => {
+            Mode::Fields | Mode::Text(_) => {
                 let mut command = self.rule.command.clone();
                 let mut justification = self.rule.justification.clone().unwrap_or_default();
-                if let Mode::Text { chars, cursor } = &self.mode {
-                    let mut shown = chars.clone();
-                    shown.insert(*cursor, '▏');
+                if let Mode::Text(buffer) = &self.mode {
                     if self.field == 0 {
-                        command = shown.iter().collect();
+                        command = buffer.shown();
                     } else {
-                        justification = shown.iter().collect();
+                        justification = buffer.shown();
                     }
                 }
                 let mut rows = aligned_rows(&[
@@ -337,7 +304,7 @@ impl CommandRuleEditor {
                     true,
                     tui::TEAL,
                 );
-                if matches!(self.mode, Mode::Text { .. }) {
+                if matches!(self.mode, Mode::Text(_)) {
                     "Type a value. Enter accepts it. Esc cancels the edit."
                 } else {
                     "Enter edits a field or saves the rule. Esc discards the rule."
@@ -352,15 +319,12 @@ impl CommandRuleEditor {
                 "Enter selects a decision. Esc cancels."
             }
             Mode::Agents { selected, agents } => {
-                let mut rows = vec![format!(
-                    "{}  All configured",
-                    if agents.is_none() { "[✓]" } else { "[ ]" }
-                )];
+                let mut rows = vec![format!("{}  All configured", checkbox(agents.is_none()))];
                 rows.extend(AGENTS.iter().map(|(id, name)| {
                     let active = agents
                         .as_ref()
                         .is_some_and(|values| values.iter().any(|value| value == id));
-                    format!("{}  {name}", if active { "[✓]" } else { "[ ]" })
+                    format!("{}  {name}", checkbox(active))
                 }));
                 tui::config_list(frame, top, "AGENTS", &rows, *selected, true, tui::TEAL);
                 "Space toggles agents. Enter accepts the selection. Esc cancels."
