@@ -144,7 +144,7 @@ fn version_reports_the_complete_release_version() {
 fn workspace_state_upgrades_legacy_schema_and_rejects_unknown_versions() {
     let f = Fixture::new(false);
     f.apply();
-    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    let id = agentenv::workspace::id(&agentenv::config::canonical(&f.private).unwrap()).unwrap();
     let path = f
         .home
         .join(".agentenv/workspaces")
@@ -2731,7 +2731,19 @@ fn dual_code_uses_owned_target_specifications_and_detects_binding_drift() {
             f.repo.to_str().unwrap(),
         ],
     );
-    assert!(dry["changes"].to_string().contains("docs/adr"));
+    let adr = agentenv::config::canonical(&f.repo)
+        .unwrap()
+        .join("docs")
+        .join("adr");
+    assert!(
+        dry["changes"].as_array().unwrap().iter().any(|change| {
+            change
+                .as_str()
+                .and_then(|text| text.strip_prefix("Create specification directory "))
+                .is_some_and(|path| Path::new(path) == adr)
+        }),
+        "{dry}"
+    );
     assert!(!f.repo.join("docs").exists());
     f.apply();
     f.json(&f.private, &["--json", "apply"]);

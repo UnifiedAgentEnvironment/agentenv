@@ -129,7 +129,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 }
             }
         }
-        let manifest = root.join(config::PROJECT_MANIFEST);
+        let manifest = config::project_manifest(&root);
         result.save(&root)?;
         if proposed.manifest.specification_location() == config::SpecificationLocation::Config {
             prepare_specification_root(&proposed)?;

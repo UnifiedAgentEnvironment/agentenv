@@ -240,7 +240,7 @@ fn relocated_manifest(
     before: &[u8],
     location: SpecificationLocation,
 ) -> Result<Vec<u8>> {
-    let path = config.root.join(crate::config::PROJECT_MANIFEST);
+    let path = crate::config::project_manifest(&config.root);
     let original = std::str::from_utf8(before).map_err(|error| file_error(&path, error))?;
     let mut wanted: serde_yaml::Value =
         serde_yaml::from_slice(before).map_err(|error| file_error(&path, error))?;
@@ -567,7 +567,7 @@ pub fn plan_specification_move(
         shared_exclusions(target),
         &mut Vec::new(),
     )?;
-    let manifest_before = fs::read(config.root.join(crate::config::PROJECT_MANIFEST))
+    let manifest_before = fs::read(crate::config::project_manifest(&config.root))
         .map_err(|error| file_error(root, error))?;
     if format!("{:x}", Sha256::digest(&manifest_before)) != config.digest {
         return Err(file_error(
@@ -846,10 +846,7 @@ fn move_steps(
     workspace.links.clone_from(&plan.links);
     workspace.exclusions.clone_from(&plan.exclusions);
     steps.push(Step::File {
-        path: plan
-            .workspace
-            .config_root
-            .join(crate::config::PROJECT_MANIFEST),
+        path: crate::config::project_manifest(&plan.workspace.config_root),
         before: Some(plan.manifest_before.clone()),
         after: Some(plan.manifest_after.clone()),
     });
@@ -947,7 +944,7 @@ pub fn execute_specification_move(preview: &SpecificationMove) -> Result<()> {
     let backup = backup.keep();
     let stage = stage.keep();
     let result = run_steps(&directory, &mut journal, |index| {
-        if matches!(&steps[index], Step::File { path, .. } if path == &plan.workspace.config_root.join(crate::config::PROJECT_MANIFEST))
+        if matches!(&steps[index], Step::File { path, .. } if path == &crate::config::project_manifest(&plan.workspace.config_root))
         {
             let mut original = BTreeMap::new();
             for (tree_index, tree) in plan.trees.iter().enumerate() {

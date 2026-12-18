@@ -8,6 +8,10 @@ mod version;
 pub const API_VERSION: &str = "uae@v2";
 pub const PROJECT_MANIFEST: &str = ".agentenv/project.yaml";
 
+pub fn project_manifest(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".agentenv").join("project.yaml")
+}
+
 pub(crate) use diagnostics::ConfigSource;
 pub(crate) use directories::specification_trees;
 pub use directories::{prepare_specification_directories, specification_directory_plan};

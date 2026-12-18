@@ -1,4 +1,4 @@
-use super::{safe_relative, Config, SpecSystem, PROJECT_MANIFEST};
+use super::{safe_relative, Config, SpecSystem};
 use crate::{err, ErrorContext, Result};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -60,7 +60,7 @@ pub fn specification_directory_plan(config: &Config, root: &Path) -> Result<Vec<
                     return Err(err(11, format!("Invalid specification path {} under {}: {reason}.", current.display(), root.display()))
                         .titled("Project configuration error")
                         .with_context(ErrorContext {
-                            file: Some(config.root.join(PROJECT_MANIFEST)),
+                            file: Some(super::project_manifest(&config.root)),
                             line: None,
                             field: Some(field.into()),
                             expected: Some(format!("a directory within {}", root.display())),

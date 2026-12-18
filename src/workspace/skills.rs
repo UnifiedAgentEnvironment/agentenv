@@ -616,7 +616,7 @@ pub(super) fn resolve(
     roots: &[PathBuf],
     mode: ResolveMode<'_>,
 ) -> Result<Resolved> {
-    let manifest = config.root.join(crate::config::PROJECT_MANIFEST);
+    let manifest = crate::config::project_manifest(&config.root);
     let text = fs::read_to_string(&manifest)
         .map_err(|e| err(11, format!("Cannot read {}: {e}", manifest.display())))?;
     let mut resolver = Resolver {

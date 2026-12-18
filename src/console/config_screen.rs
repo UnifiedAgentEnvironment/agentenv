@@ -28,7 +28,7 @@ pub struct ConfigResult {
 impl ConfigResult {
     pub fn save(&self, root: &Path) -> Result<()> {
         use crate::workspace::{read_copy, validate_parent, write_copy};
-        let manifest = root.join(config::PROJECT_MANIFEST);
+        let manifest = config::project_manifest(root);
         let mut files: Vec<_> = self
             .agent_files
             .iter()
@@ -3749,7 +3749,7 @@ pub fn run(
     initial_target: Option<PathBuf>,
     initial_tab: usize,
 ) -> Result<Option<ConfigResult>> {
-    let path = root.join(config::PROJECT_MANIFEST);
+    let path = config::project_manifest(root);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_manifest(root),
@@ -5962,7 +5962,7 @@ pub fn run(
 
 #[allow(dead_code)]
 fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<ConfigResult>> {
-    let path = root.join(config::PROJECT_MANIFEST);
+    let path = config::project_manifest(root);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_manifest(root),
@@ -7189,7 +7189,7 @@ mod agent_file_save_tests {
     fn failed_save_restores_existing_files_and_removes_new_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = config::canonical(temp.path()).unwrap();
-        let manifest = root.join(config::PROJECT_MANIFEST);
+        let manifest = config::project_manifest(&root);
         let instructions = root.join(".agentenv/agents/codex/AGENTS.md");
         let settings = root.join(".agentenv/agents/codex/config.toml");
         fs::create_dir_all(instructions.parent().unwrap()).unwrap();

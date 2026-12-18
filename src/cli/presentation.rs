@@ -146,9 +146,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
             if let Some(directory) = string(&data["directory"]) {
                 fields.push(field(
                     "Manifest",
-                    std::path::Path::new(&directory)
-                        .join(agentenv::config::PROJECT_MANIFEST)
-                        .display(),
+                    agentenv::config::project_manifest(std::path::Path::new(&directory)).display(),
                 ));
             }
             report(
