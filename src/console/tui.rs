@@ -1109,6 +1109,23 @@ pub fn config_shell(
     config_id: &str,
     status: &str,
 ) -> Rect {
+    config_shell_with_metadata(frame, tool, keys, workspace, config_id, status, None)
+}
+
+pub(super) struct MetadataFooter<'a> {
+    pub updated: &'a str,
+    pub can_refresh: bool,
+}
+
+pub(super) fn config_shell_with_metadata(
+    frame: &mut Frame<'_>,
+    tool: &str,
+    keys: &str,
+    workspace: &str,
+    config_id: &str,
+    status: &str,
+    metadata: Option<MetadataFooter<'_>>,
+) -> Rect {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     let regions = Layout::default()
@@ -1191,9 +1208,44 @@ pub fn config_shell(
             Constraint::Min(1),
         ])
         .split(footer_inner);
+    let mut keys_area = footer_rows[0];
+    if let Some(metadata) = metadata {
+        let refresh_label = "F11 Refresh (Ctrl+R)";
+        let shortcut = if metadata.can_refresh {
+            footer_legend(refresh_label)
+        } else {
+            Line::styled(refresh_label, Style::default().fg(DIM))
+        };
+        let width = (shortcut.width() as u16).min(keys_area.width);
+        let shortcut_area = Rect::new(
+            keys_area.right().saturating_sub(width),
+            keys_area.y,
+            width,
+            keys_area.height,
+        );
+        keys_area.width = keys_area.width.saturating_sub(width + 1);
+        frame.render_widget(
+            Paragraph::new(shortcut)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME)),
+            shortcut_area,
+        );
+
+        let line = Line::styled(metadata.updated, Style::default().fg(DIM));
+        let offset = line
+            .width()
+            .saturating_sub(usize::from(footer_rows[1].width));
+        frame.render_widget(
+            Paragraph::new(line)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME))
+                .scroll((0, offset.min(usize::from(u16::MAX)) as u16)),
+            footer_rows[1],
+        );
+    }
     frame.render_widget(
         Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
-        footer_rows[0],
+        keys_area,
     );
     let footer_parts = Layout::default()
         .direction(Direction::Horizontal)
@@ -2590,6 +2642,46 @@ mod chrome_border_tests {
         assert_eq!(buffer[(0, 2)].bg, FOCUS);
         assert_eq!(buffer[(39, 7)].bg, FOCUS);
         assert_eq!(buffer[(0, 0)].bg, FOCUS);
+    }
+
+    #[test]
+    fn refresh_and_updated_timestamp_share_the_right_edge_of_the_footer() {
+        let updated = "Updated: 2024-01-02 03:04:05 UTC";
+        let shortcut = "F11 Refresh (Ctrl+R)";
+        for (width, can_refresh) in [(100, true), (50, false)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            terminal
+                .draw(|frame| {
+                    config_shell_with_metadata(
+                        frame,
+                        "config",
+                        "Tab Pages  ·  Enter Select  ·  F2 Save  ·  F10 Exit (Ctrl+C)",
+                        "Workspace",
+                        "sample",
+                        "Ready",
+                        Some(MetadataFooter {
+                            updated,
+                            can_refresh,
+                        }),
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            for (y, label) in [(25, shortcut), (26, updated)] {
+                let rendered = row(y);
+                let position = rendered
+                    .find(label)
+                    .map(|offset| rendered[..offset].chars().count());
+                assert_eq!(position, Some(usize::from(width) - 2 - label.len()));
+                assert!(rendered.trim_end().ends_with(label));
+            }
+            assert!(row(25).trim_start().starts_with("Tab Pages"));
+        }
     }
 
     #[test]

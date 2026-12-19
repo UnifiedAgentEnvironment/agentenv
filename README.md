@@ -298,6 +298,8 @@ selections:
     hooks: [ai:context]
 ```
 
+Before reconciliation, **Apply** and **Save & Apply** refresh the configured Marketplace and standalone skill metadata. A source that cannot be refreshed stops Apply. Successful refreshes update the local workspace cache.
+
 `apply` reads this file without asking again. It fetches current Marketplace profiles, applies forced profiles and hooks, and uses the saved optional profile and hook selections. New optional profiles and hooks stay inactive until selected in config. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
 `forced` means AgentEnv installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
@@ -361,6 +363,8 @@ Place root templates at `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents
 Additional Markdown files beside an agent's template are copied byte for byte to the same checkout scope. If two enabled agents supply the same destination filename, their copies must agree. AgentEnv keeps templates untouched and excludes managed checkout files and directories through Git-local `info/exclude`.
 
 The generated scope rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They exclude skills selected only for other paths, even when an agent can see them. AgentEnv lists plugin IDs because it does not know the names of all skills bundled inside each plugin.
+
+In the project configuration TUI, press **F11** or **Ctrl+R** to refresh Marketplace and Git skill metadata. The footer shows the most recent successful metadata update in UTC. The editor uses machine-local workspace snapshots when opening or browsing. Confirming an edit loads any missing metadata for the affected Marketplace or skill and adds it to the workspace cache. Locally installed skill descriptions can also be shown when they match the applied manifest. If a remote source is unavailable, the editor keeps its last successful snapshot.
 
 Start the agent with `agentenv start codex` after loading a workspace, or choose one when prompted. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
 

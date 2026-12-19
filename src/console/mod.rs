@@ -1,6 +1,7 @@
 mod agent_settings;
 mod browser;
 pub mod catalog;
+mod catalog_cache;
 mod command_rule_editor;
 pub mod config_screen;
 mod directory_browser;
@@ -18,4 +19,5 @@ mod tree;
 pub mod tui;
 
 pub use browser::{browse_private, browse_target};
+pub use catalog_cache::refresh_metadata_for_apply;
 pub use input::is_interactive;

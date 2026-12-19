@@ -1,6 +1,14 @@
 use super::super::*;
 
 pub(crate) fn run(args: &Args) -> Result<i32> {
+    run_with_catalog_config(args, None)
+}
+
+pub(super) fn run_after_catalog_refresh(args: &Args, refreshed: &config::Config) -> Result<i32> {
+    run_with_catalog_config(args, Some(refreshed))
+}
+
+fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> Result<i32> {
     let mut dry_run = false;
     let mut private = None;
     let mut target_arg = None;
@@ -81,6 +89,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 ]
             } else {
                 &[
+                    "Refresh source metadata",
                     "Prepare target directory",
                     "Reconcile managed files",
                     "Refresh agent homes and marketplaces",
@@ -91,6 +100,21 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     } else {
         None
     };
+    if !dry_run {
+        if !refreshed
+            .is_some_and(|prior| prior.root == config.root && prior.digest == config.digest)
+        {
+            console::refresh_metadata_for_apply(&config, |current, total| {
+                if let Some(view) = &mut progress {
+                    view.note(format!("Refreshing source {current} of {total}"))?;
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(view) = &mut progress {
+            view.advance()?;
+        }
+    }
     let (target, mut changes) = if config.manifest.layout == config::ProjectLayout::Single
         || config::local_repository(&config)?.is_some()
     {

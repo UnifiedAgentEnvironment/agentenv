@@ -58,6 +58,16 @@ Apply SHALL load the named, selected, or current project config and resolve one 
 - **WHEN** an existing checkout's origin does not match the declared split-layout Git source
 - **THEN** apply fails, names both repository sources, and explains how to select or correct the checkout
 
+### Requirement: Refresh source metadata before reconciliation
+
+Apply SHALL refresh configured Marketplace and standalone skill metadata before preparing the checkout or reconciling managed files. Refresh SHALL use each source's declared ref and update the local workspace cache after a successful fetch. Dry run SHALL leave the cache untouched.
+
+#### Scenario: An existing source cannot be refreshed
+
+- **WHEN** Apply cannot refresh a configured remote source
+- **THEN** Apply reports the source failure and stops before changing the checkout or its workspace registration
+- **AND** the last successful metadata snapshot remains available for browsing
+
 ### Requirement: Copy private instruction templates
 
 Apply SHALL generate instruction files in the target scopes for enabled agents, preserving configured private templates and project-owned files. The layout SHALL determine how specification locations are made available in those scopes. Git-local exclusions SHALL cover managed outputs at the narrowest applicable path.

@@ -1,5 +1,8 @@
 use super::agent_settings::{AgentFileEdit, AgentSettings};
-use super::catalog::{self, MarketplaceInfo, PluginDetails};
+use super::catalog::{MarketplaceInfo, PluginDetails};
+use super::catalog_cache::{
+    format_last_refresh, CatalogCache, CatalogRequest, CatalogSource, RefreshReport, NOT_INDEXED,
+};
 use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
 use super::directory_browser::{self, bounded_directory, portable_path as portable_relative_path};
 use super::field_panel::render_fields;
@@ -765,12 +768,16 @@ fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<S
     {
         for (index, entry) in markets.iter_mut().enumerate() {
             let signature = marketplace_signature(entry);
-            let resolved = infos
-                .get(index)
-                .filter(|info| info.status == "Ready" && info.signature == signature);
+            let matching = infos.get(index).filter(|info| info.signature == signature);
             if let Some(map) = entry.as_mapping_mut() {
+                if matching.is_some_and(|info| info.status == NOT_INDEXED) {
+                    // Without metadata, retain the last saved hints for this source.
+                    continue;
+                }
                 map.remove(key("artefacts"));
-                if let Some(info) = resolved.filter(|info| !info.artefacts.is_empty()) {
+                if let Some(info) =
+                    matching.filter(|info| info.status == "Ready" && !info.artefacts.is_empty())
+                {
                     map.insert(
                         key("artefacts"),
                         Value::Sequence(info.artefacts.iter().map(|kind| key(kind)).collect()),
@@ -783,103 +790,196 @@ fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<S
         .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))
 }
 
-fn refresh_marketplaces(
+fn set_marketplace_source_field(entry: &mut Value, field: &str, value: &str) {
+    let before = catalog_source(entry);
+    if let Some(map) = entry.as_mapping_mut() {
+        if matches!(field, "ref" | "sparse") && value.is_empty() {
+            map.remove(key(field));
+        } else {
+            map.insert(key(field), key(value));
+        }
+    }
+    if before != catalog_source(entry) {
+        if let Some(map) = entry.as_mapping_mut() {
+            map.remove(key("artefacts"));
+        }
+    }
+}
+
+fn catalog_source(entry: &Value) -> CatalogSource {
+    let (kind, source, reference) = marketplace_parts(entry);
+    CatalogSource {
+        kind,
+        source,
+        reference,
+        sparse: get(entry, "sparse")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+fn marketplace_entries(yaml: &Value) -> &[Value] {
+    get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn load_marketplace_infos(
+    root: &Path,
+    yaml: &Value,
+    cache: &mut CatalogCache,
+) -> Vec<MarketplaceInfo> {
+    marketplace_entries(yaml)
+        .iter()
+        .map(|entry| {
+            let source = catalog_source(entry);
+            let mut info = cache
+                .get(root, &source)
+                .cloned()
+                .unwrap_or_else(|| MarketplaceInfo {
+                    status: if source.source.is_empty() {
+                        "Source required"
+                    } else {
+                        NOT_INDEXED
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            info.signature = marketplace_signature(entry);
+            filter_marketplace_catalog(&mut info, entry);
+            info
+        })
+        .collect()
+}
+
+fn project_skill_entries(yaml: &Value) -> impl Iterator<Item = (Option<usize>, &Value)> {
+    let path_count = get(yaml, "project")
+        .and_then(|project| get(project, "paths"))
+        .and_then(Value::as_sequence)
+        .map_or(0, Vec::len);
+    std::iter::once(None)
+        .chain((0..path_count).map(Some))
+        .flat_map(move |scope| {
+            skill_list_mut_ref(yaml, scope)
+                .into_iter()
+                .flatten()
+                .map(move |skill| (scope, skill))
+        })
+}
+
+fn indexable_source(entry: &Value) -> Option<CatalogSource> {
+    let source = catalog_source(entry);
+    (matches!(source.kind.as_str(), "github" | "remote" | "local") && !source.source.is_empty())
+        .then(|| source.fetch_key())
+}
+
+fn catalog_sources(yaml: &Value) -> BTreeSet<CatalogSource> {
+    marketplace_entries(yaml)
+        .iter()
+        .chain(project_skill_entries(yaml).map(|(_, skill)| skill))
+        .filter_map(indexable_source)
+        .collect()
+}
+
+fn catalog_request_for_form(yaml: &Value, form: &InputForm) -> Option<CatalogRequest> {
+    let (entry, skill) = match &form.target {
+        FormTarget::Marketplace(index, _) => (marketplace_entries(yaml).get(*index)?, None),
+        FormTarget::PathSkill(scope, index, _) => {
+            let entry = skill_list_mut_ref(yaml, *scope)?.get(*index)?;
+            let name = get(entry, "name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+            (entry, name)
+        }
+        _ => return None,
+    };
+    Some(CatalogRequest {
+        source: indexable_source(entry)?,
+        skill,
+    })
+}
+
+fn is_catalog_refresh_key(event: crossterm::event::KeyEvent) -> bool {
+    event.code == KeyCode::F(11)
+        || (event.code == KeyCode::Char('r') && event.modifiers == KeyModifiers::CONTROL)
+}
+
+fn refresh_catalogs(
     tui: &mut Tui,
     root: &Path,
     yaml: &Value,
-    previous: &[MarketplaceInfo],
-) -> Result<Vec<MarketplaceInfo>> {
+    cache: &mut CatalogCache,
+    sources: &BTreeSet<CatalogSource>,
+) -> Result<RefreshReport> {
     let config_id = tui::config_id(root, get(yaml, "id").and_then(Value::as_str));
     let workspace = get(yaml, "name")
         .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty())
         .unwrap_or(&config_id);
-    let entries = get(yaml, "marketplaces")
-        .and_then(Value::as_sequence)
-        .cloned()
-        .unwrap_or_default();
-    let mut result = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
-        let (kind, source, reference) = marketplace_parts(entry);
-        let sparse = get(entry, "sparse").and_then(Value::as_str);
-        let signature = marketplace_signature(entry);
-        if let Some(cached) = previous.get(i).filter(|info| info.signature == signature) {
-            result.push(cached.clone());
-            continue;
-        }
+    let mut current = 0;
+    let report = cache.refresh(sources, |source| {
+        current += 1;
         tui.draw(|frame| {
             let body = tui::config_shell(
                 frame,
                 "CONFIG",
-                "Fetching catalog metadata",
+                "",
                 workspace,
                 &config_id,
-                "Loading marketplace index",
+                "Refreshing metadata",
             );
-            let [left, right] = tui::config_columns(body);
-            let labels = entries
-                .iter()
-                .map(|value| marketplace_parts(value).1)
-                .collect::<Vec<_>>();
-            tui::config_list(frame, left, "MARKETPLACES", &labels, i, false, tui::LINE);
             tui::config_text(
                 frame,
-                right,
-                "CATALOG",
-                &["Fetching source, plugins, profiles, and skills".into()],
-                tui::LINE,
+                body,
+                "Refresh metadata",
+                &[
+                    format!("{current} / {}", sources.len()),
+                    source.source.clone(),
+                ],
+                tui::TEAL,
             );
         })?;
-        let mut info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
-        info.signature = signature;
-        filter_marketplace_catalog(&mut info, entry);
-        let mut offset = 0usize;
-        loop {
-            let mut max_offset = 0;
-            tui.draw(|frame| {
-                let body = tui::config_shell(
-                    frame,
-                    "CONFIG",
-                    if info.status == "Ready" {
-                        "Marketplace fetched"
-                    } else {
-                        "Marketplace fetch failed · ↑↓ Scroll · Enter Continue"
-                    },
-                    workspace,
-                    &config_id,
-                    "Marketplace output",
-                );
-                let [left, right] = tui::config_columns(body);
-                let labels = entries
-                    .iter()
-                    .map(|value| marketplace_parts(value).1)
-                    .collect::<Vec<_>>();
-                tui::config_list(frame, left, "MARKETPLACES", &labels, i, false, tui::LINE);
-                let content = tui::config_panel_body(frame, right, "FETCH OUTPUT", tui::TEAL);
-                let lines =
-                    tui::wrap_diagnostic(&info.output.join("\n"), usize::from(content.width));
-                max_offset = lines.len().saturating_sub(usize::from(content.height));
-                tui::render_text_viewport(
-                    frame,
-                    right,
-                    content,
-                    lines.into_iter().map(ratatui::text::Line::raw).collect(),
-                    offset,
-                );
-            })?;
-            if info.status == "Ready" {
-                break;
-            }
-            match tui.key()?.code {
-                KeyCode::Enter => break,
-                KeyCode::Up => offset = offset.saturating_sub(1),
-                KeyCode::Down => offset = (offset + 1).min(max_offset),
-                _ => {}
-            }
-        }
-        result.push(info);
+        Ok(source.fetch(root))
+    })?;
+    if !report.errors.is_empty() {
+        tui.config_preview(
+            "Catalog Refresh Issues",
+            workspace,
+            &report.errors,
+            "Enter / Esc Continue Editing",
+        )?;
     }
-    Ok(result)
+    Ok(report)
+}
+
+fn load_changed_catalogs(
+    tui: &mut Tui,
+    root: &Path,
+    yaml: &Value,
+    cache: &mut CatalogCache,
+    sources: BTreeSet<CatalogRequest>,
+) -> Result<Option<String>> {
+    let missing = cache.missing_sources(sources);
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        refresh_catalogs(tui, root, yaml, cache, &missing)?.summary(missing.len()),
+    ))
+}
+
+fn merge_catalog_defaults<K: Ord + Clone, V: Clone>(
+    baseline: &mut BTreeMap<K, V>,
+    draft: &mut BTreeMap<K, V>,
+    defaults: BTreeMap<K, V>,
+    edited: impl Fn(&K) -> bool,
+) {
+    for (key, value) in defaults {
+        if !baseline.contains_key(&key) && !edited(&key) {
+            draft.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        baseline.entry(key).or_insert(value);
+    }
 }
 
 fn prepare_checkout(
@@ -1720,51 +1820,84 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
     aligned_rows(&rows)
 }
 
-type SkillDescriptionCache =
-    BTreeMap<(String, String, Option<String>, String), BTreeMap<String, String>>;
+type LocalSkillDescriptions = BTreeMap<(String, String), Option<String>>;
+type InstalledSkillDescriptions = BTreeMap<(Option<usize>, CatalogSource, String), String>;
+
+fn installed_skill_descriptions(
+    yaml: &Value,
+    workspace: &crate::workspace::Workspace,
+    manifest: &str,
+) -> InstalledSkillDescriptions {
+    use sha2::{Digest, Sha256};
+    // The installed state stores a resolved commit but does not store the original ref.
+    // Reuse it only for declarations from the exact applied manifest.
+    if workspace.manifest_digest != format!("{:x}", Sha256::digest(manifest.as_bytes())) {
+        return BTreeMap::new();
+    }
+    project_skill_entries(yaml)
+        .filter_map(|(scope, entry)| {
+            let source = catalog_source(entry);
+            if !matches!(source.kind.as_str(), "github" | "remote" | "marketplace") {
+                return None;
+            }
+            let name = get(entry, "name")?.as_str()?;
+            let location = current_scope_name(yaml, scope);
+            let installed = workspace
+                .selections
+                .iter()
+                .find(|selection| Path::new(&selection.path) == Path::new(&location))?
+                .skills
+                .get(name)?;
+            Some((
+                (scope, source, name.to_owned()),
+                installed.description.clone(),
+            ))
+        })
+        .collect()
+}
 
 fn selected_skill_description(
     yaml: &Value,
     skill: &PathSkillEntry,
     root: &Path,
     infos: &[MarketplaceInfo],
-    cache: &mut SkillDescriptionCache,
+    local: &mut LocalSkillDescriptions,
+    catalogs: &mut CatalogCache,
+    installed: &InstalledSkillDescriptions,
 ) -> Option<String> {
     let entry = skill_list_mut_ref(yaml, skill.scope)?.get(skill.index)?;
-    let kind = get(entry, "type")?.as_str()?;
-    let source = get(entry, "source")?.as_str()?;
-    if kind == "marketplace" {
-        return infos
-            .iter()
-            .find(|info| info.id.as_deref() == Some(source))?
-            .skill_descriptions
-            .get(&skill.name)
-            .cloned();
+    let source = catalog_source(entry);
+    if source.source.is_empty() {
+        return None;
     }
-    let reference = get(entry, "ref").and_then(Value::as_str).map(str::to_owned);
-    let key = (
-        kind.to_owned(),
-        source.to_owned(),
-        reference.clone(),
-        if kind == "local" {
-            skill.name.clone()
-        } else {
-            String::new()
-        },
-    );
-    cache
-        .entry(key)
-        .or_insert_with(|| {
-            if kind == "local" {
-                crate::workspace::description_in_source(&root.join(source), &skill.name)
-                    .map(|description| BTreeMap::from([(skill.name.clone(), description)]))
-                    .unwrap_or_default()
-            } else {
-                catalog::fetch(root, kind, source, reference.as_deref(), None).skill_descriptions
-            }
-        })
-        .get(&skill.name)
+    if source.kind == "local" {
+        if let Some(description) = catalogs
+            .cached(&source)
+            .and_then(|info| info.skill_descriptions.get(&skill.name))
+        {
+            return Some(description.clone());
+        }
+        return local
+            .entry((source.source.clone(), skill.name.clone()))
+            .or_insert_with(|| {
+                crate::workspace::description_in_source(&root.join(&source.source), &skill.name)
+            })
+            .clone();
+    }
+    let info = if source.kind == "marketplace" {
+        infos
+            .iter()
+            .find(|info| info.id.as_deref() == Some(source.source.as_str()))
+    } else {
+        catalogs.get(root, &source)
+    };
+    if let Some(info) = info {
+        return info.skill_descriptions.get(&skill.name).cloned();
+    }
+    installed
+        .get(&(skill.scope, source, skill.name.clone()))
         .cloned()
+        .or_else(|| Some(NOT_INDEXED.into()))
 }
 
 fn skill_list_mut_ref(yaml: &Value, path_index: Option<usize>) -> Option<&Vec<Value>> {
@@ -3666,13 +3799,7 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
             else {
                 return;
             };
-            if let Some(map) = entry.as_mapping_mut() {
-                if matches!(field.as_str(), "ref" | "sparse") && form.values[0].is_empty() {
-                    map.remove(key(field));
-                } else {
-                    map.insert(key(field), key(&form.values[0]));
-                }
-            }
+            set_marketplace_source_field(entry, field, &form.values[0]);
         }
         FormTarget::PathSkill(path_index, index, field) => {
             let Some(list) = skill_list_mut(yaml, *path_index) else {
@@ -3769,8 +3896,10 @@ pub fn run(
     };
     let parsed = serde_yaml::from_str::<Value>(&text)
         .map_err(|error| err(11, format!("Cannot parse {}: {error}", path.display())))?;
-    let registered =
-        crate::workspace::get(root)?.filter(|workspace| workspace.target_root.is_some());
+    let workspace_state = crate::workspace::get(root)?;
+    let registered = workspace_state
+        .as_ref()
+        .filter(|workspace| workspace.target_root.is_some());
     let layout_locked = get(&parsed, "projectLayout").is_some() || registered.is_some();
     let existing_manifest = path.is_file();
     let mut dual_target = initial_target.clone();
@@ -3834,14 +3963,15 @@ pub fn run(
     let mut inspector = InspectorState::View;
     let mut notice = String::new();
     let mut tui = Tui::new()?;
-    let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+    let mut catalogs = CatalogCache::new(root);
+    let mut infos = load_marketplace_infos(root, &yaml, &mut catalogs);
     let mut profile_catalog = profile_options(&infos);
     let mut hook_states = load_profile_hook_states(root, &profile_catalog);
     let mut rule_states = load_profile_rule_states(root, &profile_catalog);
     let mut changed_hooks = BTreeSet::new();
     let mut initial_yaml = yaml.clone();
-    let initial_hooks = hook_states.clone();
-    let initial_rules = rule_states.clone();
+    let mut initial_hooks = hook_states.clone();
+    let mut initial_rules = rule_states.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
@@ -3860,9 +3990,47 @@ pub fn run(
     let mut path_rule_cursor = 0usize;
     let mut path_skill_cursor = 0usize;
     let mut path_skill_detail_cursor = 0usize;
-    let mut skill_description_cache = BTreeMap::new();
+    let mut local_skill_descriptions = BTreeMap::new();
+    let installed_descriptions = workspace_state
+        .as_ref()
+        .map(|workspace| installed_skill_descriptions(&yaml, workspace, &text))
+        .unwrap_or_default();
     let mut rule_editor: Option<CommandRuleEditor> = None;
+    let mut changed_catalog_sources = BTreeSet::new();
+    let mut refresh_all_catalogs = false;
     loop {
+        if refresh_all_catalogs || !changed_catalog_sources.is_empty() {
+            if refresh_all_catalogs {
+                let sources = catalog_sources(&yaml);
+                notice = refresh_catalogs(&mut tui, root, &yaml, &mut catalogs, &sources)?
+                    .summary(sources.len());
+                local_skill_descriptions.clear();
+                refresh_all_catalogs = false;
+                changed_catalog_sources.clear();
+            } else if let Some(status) = load_changed_catalogs(
+                &mut tui,
+                root,
+                &yaml,
+                &mut catalogs,
+                std::mem::take(&mut changed_catalog_sources),
+            )? {
+                notice = status;
+            }
+            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+            profile_catalog = profile_options(&infos);
+            merge_catalog_defaults(
+                &mut initial_hooks,
+                &mut hook_states,
+                load_profile_hook_states(root, &profile_catalog),
+                |key| changed_hooks.contains(key),
+            );
+            merge_catalog_defaults(
+                &mut initial_rules,
+                &mut rule_states,
+                load_profile_rule_states(root, &profile_catalog),
+                |key| changed_hooks.contains(&(key.1.clone(), ".".into())),
+            );
+        }
         let section_order = project_setting_sections(&yaml);
         let section_index = section_order
             .iter()
@@ -4010,14 +4178,30 @@ pub fn run(
                         skill,
                         root,
                         &infos,
-                        &mut skill_description_cache,
+                        &mut local_skill_descriptions,
+                        &mut catalogs,
+                        &installed_descriptions,
                     )
                 })
         } else {
             None
         };
+        let refresh_allowed =
+            matches!(inspector, InspectorState::View) && !agents.editing() && rule_editor.is_none();
+        let metadata_status = format_last_refresh(catalogs.last_refresh(&catalog_sources(&yaml)));
         tui.draw(|frame| {
-            let body = tui::config_shell(frame, "config", &keys, &workspace, &config_id, &status);
+            let body = tui::config_shell_with_metadata(
+                frame,
+                "config",
+                &keys,
+                &workspace,
+                &config_id,
+                &status,
+                Some(tui::MetadataFooter {
+                    updated: &metadata_status,
+                    can_refresh: refresh_allowed,
+                }),
+            );
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
             if active_tab == 1 {
                 render_marketplace_config(
@@ -4271,6 +4455,18 @@ pub fn run(
             key_event.code = KeyCode::F(10);
             key_event.modifiers = KeyModifiers::NONE;
         }
+        if refresh_allowed && is_catalog_refresh_key(key_event) {
+            refresh_all_catalogs = true;
+            market_profile_cursor = 0;
+            market_artifact_cursor = 0;
+            path_profile_cursor = 0;
+            path_plugin_cursor = 0;
+            path_hook_cursor = 0;
+            if path_focus == 3 && matches!(path_field_cursor, 1 | 3) {
+                path_focus = 2;
+            }
+            continue;
+        }
         if rule_editor.is_some() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
                 if !save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
@@ -4312,18 +4508,27 @@ pub fn run(
             }
         }
         if key_event.code == KeyCode::F(2) {
+            let mut sources = BTreeSet::new();
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
                     form.accept_buffer();
                 }
                 apply_form(&mut yaml, form);
+                sources.extend(catalog_request_for_form(&yaml, form));
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
                 toggle.apply(&mut yaml);
-                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                profile_catalog = profile_options(&infos);
+                sources.extend(
+                    marketplace_entries(&yaml)
+                        .get(toggle.marketplace)
+                        .and_then(indexable_source)
+                        .map(CatalogRequest::from),
+                );
                 inspector = InspectorState::View;
             }
+            load_changed_catalogs(&mut tui, root, &yaml, &mut catalogs, sources)?;
+            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+            profile_catalog = profile_options(&infos);
             let serialized = serialize_project_config(&yaml, &infos)?;
             if let Err(error) = config::validate_text(root, &serialized) {
                 tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
@@ -4367,21 +4572,22 @@ pub fn run(
             continue;
         }
         if key_event.code == KeyCode::F(10) {
-            let mut refresh = false;
+            let mut sources = BTreeSet::new();
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
                     form.accept_buffer();
                 }
-                refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                 apply_form(&mut yaml, form);
+                sources.extend(catalog_request_for_form(&yaml, form));
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
                 toggle.apply(&mut yaml);
-                refresh = true;
-            }
-            if refresh {
-                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                profile_catalog = profile_options(&infos);
+                sources.extend(
+                    marketplace_entries(&yaml)
+                        .get(toggle.marketplace)
+                        .and_then(indexable_source)
+                        .map(CatalogRequest::from),
+                );
             }
             inspector = InspectorState::View;
             let choice = tui.confirm_config_exit(
@@ -4401,7 +4607,18 @@ pub fn run(
                 return Ok(None);
             }
             if let Some(choice @ (0 | 1)) = choice {
-                let serialized = serialize_project_config(&yaml, &infos)?;
+                if choice == 0 {
+                    load_changed_catalogs(
+                        &mut tui,
+                        root,
+                        &yaml,
+                        &mut catalogs,
+                        std::mem::take(&mut sources),
+                    )?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                    profile_catalog = profile_options(&infos);
+                }
+                let mut serialized = serialize_project_config(&yaml, &infos)?;
                 let proposed = match config::validate_text(root, &serialized) {
                     Ok(proposed) => proposed,
                     Err(error) => {
@@ -4430,6 +4647,19 @@ pub fn run(
                         continue;
                     }
                 };
+                if choice == 1 {
+                    let sources = catalog_sources(&yaml);
+                    let report = refresh_catalogs(&mut tui, root, &yaml, &mut catalogs, &sources)?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                    profile_catalog = profile_options(&infos);
+                    local_skill_descriptions.clear();
+                    if report.refreshed != sources.len() {
+                        notice =
+                            "Apply blocked because source metadata could not be refreshed".into();
+                        continue;
+                    }
+                    serialized = serialize_project_config(&yaml, &infos)?;
+                }
                 return Ok(Some(ConfigResult {
                     yaml: serialized,
                     agent_files,
@@ -4446,6 +4676,7 @@ pub fn run(
                     ),
                 }));
             }
+            changed_catalog_sources.extend(sources);
             continue;
         }
         if agents.is_open() {
@@ -4458,12 +4689,8 @@ pub fn run(
                     KeyCode::Enter => {
                         form.accept_buffer();
                         if !matches!(form.target, FormTarget::Environment(_)) {
-                            let refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                             apply_form(&mut yaml, form);
-                            if refresh {
-                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                                profile_catalog = profile_options(&infos);
-                            }
+                            changed_catalog_sources.extend(catalog_request_for_form(&yaml, form));
                             inspector = InspectorState::View;
                             notice.clear();
                         } else if form.selected + 1 == form.values.len() {
@@ -4615,11 +4842,13 @@ pub fn run(
                                 .and_then(Value::as_sequence_mut)
                                 .and_then(|entries| entries.get_mut(index))
                             {
-                                if let Some(map) = entry.as_mapping_mut() {
-                                    map.insert(key("type"), key(&choice.options[choice.selected]));
-                                }
+                                set_marketplace_source_field(
+                                    entry,
+                                    "type",
+                                    &choice.options[choice.selected],
+                                );
                             }
-                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                             profile_catalog = profile_options(&infos);
                         }
                         ChoiceTarget::SkillMarketplace(scope, index) => {
@@ -4667,6 +4896,27 @@ pub fn run(
                     }
                     if let ChoiceTarget::SkillType(scope, index) = choice.target {
                         if choice.options[choice.selected] == "marketplace" {
+                            let sources = marketplace_entries(&yaml)
+                                .iter()
+                                .filter(|entry| {
+                                    get(entry, "agentenv")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false)
+                                })
+                                .filter_map(indexable_source)
+                                .map(CatalogRequest::from)
+                                .collect();
+                            if let Some(status) = load_changed_catalogs(
+                                &mut tui,
+                                root,
+                                &yaml,
+                                &mut catalogs,
+                                sources,
+                            )? {
+                                notice = status;
+                                infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                                profile_catalog = profile_options(&infos);
+                            }
                             let options: Vec<_> = infos
                                 .iter()
                                 .filter_map(|i| i.id.clone().filter(|_| !i.skills.is_empty()))
@@ -4746,8 +4996,12 @@ pub fn run(
                 ChoiceAction::Toggle => {}
                 ChoiceAction::Accept => {
                     toggle.apply(&mut yaml);
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                    profile_catalog = profile_options(&infos);
+                    changed_catalog_sources.extend(
+                        marketplace_entries(&yaml)
+                            .get(toggle.marketplace)
+                            .and_then(indexable_source)
+                            .map(CatalogRequest::from),
+                    );
                     inspector = InspectorState::View;
                 }
                 _ => {}
@@ -4863,15 +5117,14 @@ pub fn run(
                                 .and_then(Value::as_sequence_mut)
                                 .and_then(|entries| entries.get_mut(*index))
                             {
-                                if let Some(map) = entry.as_mapping_mut() {
-                                    map.insert(
-                                        key("source"),
-                                        key(&portable_relative_path(&relative)),
-                                    );
-                                }
+                                set_marketplace_source_field(
+                                    entry,
+                                    "source",
+                                    &portable_relative_path(&relative),
+                                );
+                                changed_catalog_sources
+                                    .extend(indexable_source(entry).map(CatalogRequest::from));
                             }
-                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                            profile_catalog = profile_options(&infos);
                         }
                         BrowserTarget::ProjectPath(index) => {
                             let Some(target_root) = target.as_deref() else {
@@ -5061,7 +5314,7 @@ pub fn run(
                     }
                     market_selected = market_selected.min(market_count.saturating_sub(2));
                     market_focus = 0;
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     profile_catalog = profile_options(&infos);
                 }
                 KeyCode::Enter | KeyCode::Right if market_focus == 0 && market_count > 0 => {
@@ -5911,7 +6164,8 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
         }
     }
     let mut tui = Tui::new()?;
-    let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+    let mut catalogs = CatalogCache::new(root);
+    let mut infos = load_marketplace_infos(root, &yaml, &mut catalogs);
     let mut target = initial_target;
     let mut checkout = false;
     let mut configure_profiles = false;
@@ -6189,7 +6443,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                             edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
                         }
                     }
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     continue;
                 }
                 if selected == 7 {
@@ -6221,7 +6475,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     seq.push(template(kind));
                     right_cursor = seq.len() - 1;
                     if selected == 4 {
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
@@ -6243,7 +6497,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         right_cursor = right_cursor.min(seq.len());
                     }
                     if selected == 4 {
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
@@ -6253,7 +6507,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     .and_then(|items| items.get_mut(right_cursor))
                 {
                     edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                 }
             }
             KeyCode::Char('f') => {
@@ -6299,7 +6553,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         if let Some(entry) = seq.get_mut(right_cursor) {
                             edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
                         }
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
@@ -6517,7 +6771,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                             }
                         }
                         if selected == 4 {
-                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                         }
                     }
                 }
@@ -6594,8 +6848,15 @@ mod skill_display_tests {
         )
         .unwrap();
         let skill = &path_skill_entries(&yaml, None)[0];
-        let description =
-            selected_skill_description(&yaml, skill, root.path(), &[], &mut BTreeMap::new());
+        let description = selected_skill_description(
+            &yaml,
+            skill,
+            root.path(),
+            &[],
+            &mut BTreeMap::new(),
+            &mut CatalogCache::new(root.path()),
+            &BTreeMap::new(),
+        );
         assert_eq!(description.as_deref(), Some("Review changes carefully.\n"));
         let rows = skill_detail_rows(&yaml, skill);
         assert!(rows[2].ends_with('-'));
@@ -7028,6 +7289,82 @@ mod project_settings_form_tests {
 #[cfg(test)]
 mod marketplace_selection_tests {
     use super::*;
+
+    #[test]
+    fn refresh_groups_marketplaces_and_skills_by_source_and_ref() {
+        let yaml = serde_yaml::from_str(
+            "marketplaces:
+  - {type: github, source: team/catalog, ref: main, agentenv: true}
+  - {type: local, source: ./market}
+project:
+  skills:
+    - {type: remote, source: 'https://github.com/team/catalog.git#main', name: review}
+    - {type: marketplace, source: catalog, name: deploy}
+  paths:
+    - path: backend
+      skills:
+        - {type: github, source: team/catalog, ref: release, name: review}
+        - {type: remote, source: 'https://example.invalid/team/other.git', name: audit}
+",
+        )
+        .unwrap();
+        let sources = catalog_sources(&yaml);
+        assert_eq!(sources.len(), 4);
+        assert!(sources.contains(&catalog_source(&yaml["marketplaces"][0]).fetch_key()));
+        assert!(sources
+            .iter()
+            .any(|source| source.reference.as_deref() == Some("release")));
+        assert!(sources.iter().any(|source| source.kind == "remote"));
+    }
+
+    #[test]
+    fn offline_save_preserves_artefacts_for_the_existing_source() {
+        let root = tempfile::tempdir().unwrap();
+        let mut yaml: Value = serde_yaml::from_str(
+            "marketplaces:\n  - {type: github, source: team/catalog, artefacts: [skills]}",
+        )
+        .unwrap();
+        let mut cache = CatalogCache::new(root.path());
+        let infos = load_marketplace_infos(root.path(), &yaml, &mut cache);
+        assert_eq!(infos[0].status, NOT_INDEXED);
+        assert!(serialize_project_config(&yaml, &infos)
+            .unwrap()
+            .contains("artefacts: [skills]"));
+
+        set_marketplace_source_field(&mut yaml["marketplaces"][0], "ref", "other");
+        let infos = load_marketplace_infos(root.path(), &yaml, &mut cache);
+        assert!(!serialize_project_config(&yaml, &infos)
+            .unwrap()
+            .contains("artefacts:"));
+    }
+
+    #[test]
+    fn skill_description_uses_installed_metadata_before_the_first_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let yaml = serde_yaml::from_str(
+            "project:\n  skills:\n    - {type: github, source: team/catalog, name: review}",
+        )
+        .unwrap();
+        let entry = skill_list_mut_ref(&yaml, None).unwrap().first().unwrap();
+        let skill = &path_skill_entries(&yaml, None)[0];
+        let installed = BTreeMap::from([(
+            (None, catalog_source(entry), "review".into()),
+            "Installed description".into(),
+        )]);
+        assert_eq!(
+            selected_skill_description(
+                &yaml,
+                skill,
+                root.path(),
+                &[],
+                &mut BTreeMap::new(),
+                &mut CatalogCache::new(root.path()),
+                &installed,
+            )
+            .as_deref(),
+            Some("Installed description")
+        );
+    }
 
     #[test]
     fn saving_only_includes_resolved_artefacts_for_the_current_source() {

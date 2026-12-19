@@ -211,7 +211,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 }),
                 0,
             );
-            apply::run(&apply_args)?;
+            apply::run_after_catalog_refresh(&apply_args, &proposed)?;
             return Ok(0);
         }
         emit(

@@ -77,14 +77,36 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 
 The Marketplaces tab SHALL show configured entries by marketplace name and source, without repeating the source type in the list. Users SHALL add entries with `a`, remove the selected entry with `x`, and edit it with Enter. Type SHALL be the first editable field, before Source, because the source editor depends on the type. For local entries, Source SHALL use the directory browser. Missing optional Ref or Sparse values SHALL display as unset and SHALL be omitted from YAML.
 
-The detail area SHALL reserve 12 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. Browse Profiles and Browse Artefacts SHALL align their counts using three and two spaces respectively. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL fetch and index the catalog on config entry and refetch after Marketplace settings change. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+The detail area SHALL reserve 12 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. Browse Profiles and Browse Artefacts SHALL align their counts using three and two spaces respectively. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL load local Marketplace metadata and previously cached remote metadata when the editor opens. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
 
-The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Profile and artefact panels SHALL show vertical scrollbars with arrows. Fetch output SHALL appear in the right pane during loading. On failure it SHALL remain available for scrolling until Enter is pressed. After a successful fetch the detail view SHALL show profiles and artefacts.
+The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Profile and artefact panels SHALL show vertical scrollbars with arrows. During a manual refresh the editor SHALL show progress and display any failures before returning to the configuration. After a successful refresh the detail view SHALL show profiles and artefacts.
 
 #### Scenario: Add a local Marketplace
 
 - **WHEN** a user adds a Marketplace and selects `local` as its type
 - **THEN** Source opens a directory browser, and the Marketplace catalog is refreshed after the source is saved
+
+### Requirement: Refresh remote editor metadata on demand
+
+The project editor SHALL read remote Marketplace and Git skill metadata from a machine-local cache. Starting the editor, opening a tab or selecting a skill for viewing SHALL NOT initiate a remote fetch. Confirming an edit to a Marketplace or skill SHALL load the missing metadata for the affected source and persist successful results in the local workspace cache. The footer SHALL show the most recent successful metadata update for the configured sources in UTC. F11 and Ctrl+R SHALL refresh the configured Marketplace and standalone Git skill sources for the current project draft. A refresh SHALL fetch each distinct source and ref once per run and persist successful remote metadata for reopening the editor.
+
+#### Scenario: Open with an empty cache
+
+- **WHEN** remote metadata has not been cached
+- **THEN** the editor opens without waiting for Git and offers the refresh shortcuts
+- **AND** matching descriptions from the applied workspace can still be displayed
+
+#### Scenario: Change a Git skill ref
+
+- **WHEN** a user confirms a new ref for a Git skill
+- **THEN** the editor loads metadata for that ref if the required skill is missing from the workspace cache
+- **AND** the updated metadata and timestamp remain available when the editor reopens
+
+#### Scenario: Refresh with an unavailable remote
+
+- **WHEN** fetching one source fails during a manual refresh
+- **THEN** the editor retains the last successfully cached metadata for that source
+- **AND** the refresh continues for the remaining sources and reports the failure
 
 ### Requirement: Configure project paths and scoped selections
 
@@ -118,7 +140,7 @@ The expanded path tree SHALL use short branches with a fixed left selection mark
 
 ### Requirement: Save and apply configuration
 
-Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL use the same reconciliation as apply. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
+Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL refresh the configured Marketplace and standalone skill sources before saving the draft and SHALL use the same reconciliation as apply. A failed refresh SHALL leave the draft open for editing. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
 
 #### Scenario: Save, apply, or leave the editor
 

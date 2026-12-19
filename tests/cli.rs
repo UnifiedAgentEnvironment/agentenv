@@ -1416,10 +1416,20 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
 fn update_refreshes_only_unpinned_native_marketplaces() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(false);
+    for name in ["live", "pinned"] {
+        let remote = f.private.join(name);
+        fs::create_dir(&remote).unwrap();
+        git_fixture(&remote, &["init", "-q"]);
+        fs::write(remote.join("README.md"), "Marketplace fixture").unwrap();
+        commit_fixture(&remote);
+        git_fixture(&remote, &["tag", "v1.0.0"]);
+    }
+    let live_url = format!("file://{}", f.private.join("live").display()).replace(' ', "%20");
+    let pinned_url = format!("file://{}", f.private.join("pinned").display()).replace(' ', "%20");
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace(
         "marketplaces: []",
-        "marketplaces:\n  - type: github\n    source: acme/live\n  - type: github\n    source: acme/pinned\n    ref: v1.0.0",
+        &format!("marketplaces:\n  - type: remote\n    source: {live_url}\n  - type: remote\n    source: {pinned_url}\n    ref: v1.0.0"),
     ));
     for (agent, listing) in [
         (
@@ -1433,7 +1443,7 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add acme/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add acme/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) echo '{{}}' ;;\nesac\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) echo '{{}}' ;;\nesac\n",
                 log.display(), listing
             ),
         )
@@ -1443,8 +1453,8 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
     f.apply();
     for agent in ["codex", "claude"] {
         let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
-        assert!(log.contains("marketplace add acme/live"));
-        assert!(log.contains("marketplace add acme/pinned"));
+        assert!(log.contains(&format!("marketplace add {live_url}")));
+        assert!(log.contains(&format!("marketplace add {pinned_url}")));
         assert!(!log.contains("marketplace upgrade"));
         assert!(!log.contains("marketplace update"));
     }
@@ -2255,7 +2265,7 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
         .join(workspace_id)
         .join("workspace.json");
     let state: agentenv::workspace::Workspace =
-        serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     assert!(state
         .selections
         .iter()
@@ -2277,12 +2287,24 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
         String::from_utf8_lossy(&started.stderr)
     );
     assert_eq!(started.stdout, b"native-started\n");
-    fs::rename(&offline, &source).unwrap();
-    create_skill(
-        &source.join("arbitrary/subdirectory"),
-        "review",
-        "Updated review.",
+    let saved_state = fs::read(&state_path).unwrap();
+    let instructions = f.repo.join("AGENTS.md");
+    let saved_instructions = fs::read(&instructions).unwrap();
+    let refused = f.run(&f.private, &["--json", "apply"]);
+    assert_eq!(refused.status.code(), Some(11));
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("Apply blocked"),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
     );
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+    assert_eq!(fs::read(&instructions).unwrap(), saved_instructions);
+    fs::rename(&offline, &source).unwrap();
+    fs::write(
+        source.join("arbitrary/subdirectory/SKILL.md"),
+        "---\nname: review\ndescription: Updated review metadata.\n---\n\nUpdated review.\n",
+    )
+    .unwrap();
     git(&["add", "."]);
     git(&[
         "-c",
@@ -2301,6 +2323,16 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
     assert!(fs::read_to_string(copied)
         .unwrap()
         .contains("Updated review."));
+    let snapshots = fs::read_dir(state_path.parent().unwrap().join("config-catalogs-v1"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(snapshots.len(), 1);
+    let snapshot: Value = serde_json::from_str(&snapshots[0]).unwrap();
+    assert_eq!(
+        snapshot["skill_descriptions"]["review"],
+        "Updated review metadata."
+    );
 }
 
 #[cfg(unix)]
