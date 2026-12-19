@@ -1,5 +1,5 @@
 use super::selection::{self, checkbox, ChoiceAction};
-use super::text_input::TextBuffer;
+use super::text_input::{CommandInput, TextBuffer};
 use super::{table_layout::aligned_rows, tui};
 use crate::command_rules::{CommandRule, Decision};
 use crate::ui::theme;
@@ -26,6 +26,7 @@ pub(super) fn agents_label(agents: Option<&[String]>) -> String {
 
 enum Mode {
     Fields,
+    Command(CommandInput),
     Text(TextBuffer),
     Decision(usize),
     Agents {
@@ -88,16 +89,11 @@ impl CommandRuleEditor {
 
     /// Fields and current selection for the marketplace details panel.
     pub fn marketplace_details(&self) -> (Vec<(String, String)>, Option<usize>, Option<&str>) {
-        let mut command = self.rule.command.clone();
         let mut justification = self.rule.justification.clone().unwrap_or_default();
         let mut agents = agents_label(self.rule.agents.as_deref());
         let mut decision = decision_label(self.rule.decision).to_owned();
         if let Mode::Text(buffer) = &self.mode {
-            if self.field == 0 {
-                command = buffer.shown();
-            } else {
-                justification = buffer.shown();
-            }
+            justification = buffer.shown();
         }
         if let Mode::Decision(index) = self.mode {
             decision = DECISIONS
@@ -147,7 +143,7 @@ impl CommandRuleEditor {
         (
             vec![
                 ("Agents".into(), agents),
-                ("Command".into(), command),
+                ("Command".into(), self.rule.command.clone()),
                 ("Decision".into(), decision),
                 ("Justification".into(), justification),
             ],
@@ -156,15 +152,19 @@ impl CommandRuleEditor {
         )
     }
 
+    pub fn command_input(&mut self) -> Option<&mut CommandInput> {
+        match &mut self.mode {
+            Mode::Command(command) => Some(command),
+            _ => None,
+        }
+    }
+
     fn accept_mode(&mut self) {
         match std::mem::replace(&mut self.mode, Mode::Fields) {
+            Mode::Command(input) => self.rule.command = input.value().trim().to_owned(),
             Mode::Text(buffer) => {
                 let value = buffer.value().trim().to_owned();
-                if self.field == 0 {
-                    self.rule.command = value;
-                } else {
-                    self.rule.justification = (!value.is_empty()).then_some(value);
-                }
+                self.rule.justification = (!value.is_empty()).then_some(value);
             }
             Mode::Decision(index) => self.rule.decision = DECISIONS[index],
             Mode::Agents { agents, .. } => self.rule.agents = agents,
@@ -185,13 +185,20 @@ impl CommandRuleEditor {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Mode::Text(buffer) = &mut self.mode {
-            buffer.paste(text);
+        match &mut self.mode {
+            Mode::Command(input) => input.paste(text),
+            Mode::Text(buffer) => buffer.paste(text),
+            _ => {}
         }
     }
 
     pub fn key(&mut self, key: KeyEvent) -> EditorAction {
         match &mut self.mode {
+            Mode::Command(input) => match key.code {
+                KeyCode::Esc => self.mode = Mode::Fields,
+                KeyCode::Enter => self.accept_mode(),
+                _ => input.key(key),
+            },
             Mode::Text(buffer) => match key.code {
                 KeyCode::Esc => self.mode = Mode::Fields,
                 KeyCode::Enter => self.accept_mode(),
@@ -240,14 +247,10 @@ impl CommandRuleEditor {
                 KeyCode::Enter | KeyCode::Right => {
                     self.error = None;
                     self.mode = match self.field {
-                        0 | 3 => {
-                            let text = if self.field == 0 {
-                                self.rule.command.as_str()
-                            } else {
-                                self.rule.justification.as_deref().unwrap_or_default()
-                            };
-                            Mode::Text(TextBuffer::new(text))
-                        }
+                        0 => Mode::Command(CommandInput::new(&self.rule.command)),
+                        3 => Mode::Text(TextBuffer::new(
+                            self.rule.justification.as_deref().unwrap_or_default(),
+                        )),
                         1 => Mode::Decision(
                             DECISIONS
                                 .iter()
@@ -267,7 +270,7 @@ impl CommandRuleEditor {
         EditorAction::Stay
     }
 
-    pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
+    pub fn render(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let [top, _, bottom] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -276,19 +279,18 @@ impl CommandRuleEditor {
                 Constraint::Length(9),
             ])
             .areas(area);
-        let help = match &self.mode {
+        let help = match &mut self.mode {
+            Mode::Command(input) => {
+                input.render(frame, top, "Command");
+                "Enter accepts the command. Esc cancels the edit."
+            }
             Mode::Fields | Mode::Text(_) => {
-                let mut command = self.rule.command.clone();
                 let mut justification = self.rule.justification.clone().unwrap_or_default();
                 if let Mode::Text(buffer) = &self.mode {
-                    if self.field == 0 {
-                        command = buffer.shown();
-                    } else {
-                        justification = buffer.shown();
-                    }
+                    justification = buffer.shown();
                 }
                 let mut rows = aligned_rows(&[
-                    ("Command", command),
+                    ("Command", self.rule.command.clone()),
                     ("Decision", decision_label(self.rule.decision).into()),
                     ("Agents", agents_label(self.rule.agents.as_deref())),
                     ("Justification", justification),

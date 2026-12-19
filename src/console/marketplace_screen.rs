@@ -5,7 +5,7 @@ use super::marketplace_draft::MarketplaceDraft;
 use super::selection::{self, checkbox, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
 use super::text_editor::{render_text_panel, TextEditor};
-use super::text_input::TextBuffer;
+use super::text_input::{CommandInput, TextBuffer};
 use super::tree::TreeRow;
 use super::tui::{self, Input, Tui};
 use crate::command_rules::CommandRule;
@@ -717,6 +717,7 @@ impl Mode {
 
 enum HookInput {
     Text(TextBuffer),
+    Command(CommandInput),
     Event(usize),
     Agents(Vec<bool>, usize),
 }
@@ -761,6 +762,7 @@ impl HookEditor {
                         .unwrap_or(0),
                 )
             }
+            2 | 3 => HookInput::Command(CommandInput::new(&rows[self.row].1)),
             5 => {
                 let selected = match &self.hook {
                     Hook::Ai(h) => AGENTS
@@ -780,17 +782,15 @@ impl HookEditor {
             Input::Key(key) => Some(key.code),
             Input::Paste(_) => None,
         };
-        if code == Some(KeyCode::Esc)
-            || (code == Some(KeyCode::Left) && !matches!(self.input, Some(HookInput::Text(_))))
-        {
+        let text_input = matches!(self.input, Some(HookInput::Text(_) | HookInput::Command(_)));
+        if code == Some(KeyCode::Esc) || (code == Some(KeyCode::Left) && !text_input) {
             self.input = None;
             return;
         }
-        if code == Some(KeyCode::Enter)
-            || (code == Some(KeyCode::Right) && !matches!(self.input, Some(HookInput::Text(_))))
-        {
+        if code == Some(KeyCode::Enter) || (code == Some(KeyCode::Right) && !text_input) {
             match self.input.take() {
                 Some(HookInput::Text(text)) => self.hook.set_text(self.row, text.value()),
+                Some(HookInput::Command(input)) => self.hook.set_text(self.row, input.value()),
                 Some(HookInput::Event(index)) => {
                     let event = self.events()[index].to_owned();
                     match &mut self.hook {
@@ -814,6 +814,7 @@ impl HookEditor {
         }
         match self.input.as_mut() {
             Some(HookInput::Text(text)) => text.input(input),
+            Some(HookInput::Command(command)) => command.input(input),
             Some(HookInput::Event(index)) => {
                 if let Some(KeyCode::Up | KeyCode::Down) = code {
                     selection::move_selection(
@@ -856,6 +857,7 @@ impl HookEditor {
             if let Some(input) = &self.input {
                 details[index].1 = match input {
                     HookInput::Text(text) => text.shown(),
+                    HookInput::Command(_) => return (details, selected),
                     HookInput::Event(selected) => self
                         .events()
                         .iter()
@@ -885,6 +887,20 @@ impl HookEditor {
             }
         }
         (details, selected)
+    }
+
+    fn command_input(&mut self) -> Option<(&'static str, &mut CommandInput)> {
+        match self.input.as_mut() {
+            Some(HookInput::Command(input)) => {
+                let label = if self.row == 3 {
+                    "Windows Command"
+                } else {
+                    "Command"
+                };
+                Some((label, input))
+            }
+            _ => None,
+        }
     }
 
     fn move_field(&mut self, down: bool) {
@@ -1021,10 +1037,18 @@ fn render_resource_table<const N: usize>(
     details: &[(String, String)],
     selected_field: Option<usize>,
     error: Option<&str>,
+    command: Option<(&str, &mut CommandInput)>,
 ) {
     let width = usize::from(area.width.saturating_sub(2));
-    let fields = DetailFields::new(details, width, true, error);
-    let detail_height = fields.height().min(area.height.saturating_sub(6));
+    let fields = command
+        .is_none()
+        .then(|| DetailFields::new(details, width, true, error));
+    let detail_height = if let Some((_, input)) = &command {
+        input.height(area).max(7)
+    } else {
+        fields.as_ref().map_or(0, DetailFields::height)
+    }
+    .min(area.height.saturating_sub(6));
     let [table_area, _, detail_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1044,7 +1068,11 @@ fn render_resource_table<const N: usize>(
         if focused { tui::TEAL } else { tui::LINE },
     );
     if detail_area.height >= 2 {
-        fields.render(frame, detail_area, "Details", selected_field);
+        if let Some((label, input)) = command {
+            input.render(frame, detail_area, label);
+        } else if let Some(fields) = fields {
+            fields.render(frame, detail_area, "Details", selected_field);
+        }
     }
 }
 
@@ -1054,7 +1082,7 @@ fn render_rules(
     file: &ProfileFile,
     row: usize,
     focused: bool,
-    editor: Option<(&CommandRuleEditor, Option<usize>)>,
+    editor: Option<(&mut CommandRuleEditor, Option<usize>)>,
 ) {
     let mut table = file
         .command_rules
@@ -1068,7 +1096,7 @@ fn render_rules(
             ]
         })
         .collect::<Vec<_>>();
-    let (selected, details, field, error) = if let Some((editor, index)) = editor {
+    let (selected, details, field, error, command) = if let Some((editor, index)) = editor {
         let selected = index.unwrap_or(table.len());
         if selected == table.len() {
             table.push(editor.marketplace_table_row());
@@ -1076,7 +1104,9 @@ fn render_rules(
             table[selected] = editor.marketplace_table_row();
         }
         let (details, field, error) = editor.marketplace_details();
-        (selected, details, field, error)
+        let error = error.map(str::to_owned);
+        let command = editor.command_input().map(|input| ("Command", input));
+        (selected, details, field, error, command)
     } else {
         (
             row,
@@ -1084,6 +1114,7 @@ fn render_rules(
                 .get(row)
                 .map(rule_details)
                 .unwrap_or_default(),
+            None,
             None,
             None,
         )
@@ -1098,7 +1129,8 @@ fn render_rules(
         focused,
         &details,
         field,
-        error,
+        error.as_deref(),
+        command,
     );
 }
 
@@ -1108,12 +1140,12 @@ fn render_hooks(
     file: &ProfileFile,
     row: usize,
     focused: bool,
-    editor: Option<&HookEditor>,
+    editor: Option<&mut HookEditor>,
 ) {
     let mut hooks: Vec<_> = (0..hook_indices(file).len())
         .filter_map(|i| hook_at(file, i).map(|(_, hook)| hook))
         .collect();
-    let selected = if let Some(editor) = editor {
+    let selected = if let Some(editor) = editor.as_deref() {
         let index = if editor.hook.is_ai() {
             editor.index.unwrap_or(file.ai_hooks.len())
         } else {
@@ -1142,7 +1174,7 @@ fn render_hooks(
         table.insert(ai_count, std::array::from_fn(|_| String::new()));
     }
     let display_row = selected + usize::from(separated && selected >= ai_count);
-    let (details, field) = if let Some(editor) = editor {
+    let (details, field) = if let Some(editor) = editor.as_deref() {
         let (details, field) = editor.details();
         (details, field)
     } else {
@@ -1154,6 +1186,8 @@ fn render_hooks(
             None,
         )
     };
+    let error = editor.as_deref().and_then(|e| e.error.clone());
+    let command = editor.and_then(HookEditor::command_input);
     render_resource_table(
         frame,
         area,
@@ -1164,7 +1198,8 @@ fn render_hooks(
         focused,
         &details,
         field,
-        editor.and_then(|e| e.error.as_deref()),
+        error.as_deref(),
+        command,
     );
 }
 
@@ -2210,7 +2245,7 @@ mod tests {
     }
 
     #[test]
-    fn command_rules_show_ordered_columns_and_edit_commands_in_details() {
+    fn command_rules_show_ordered_columns_and_open_a_wrapped_command_editor() {
         use crate::command_rules::Decision;
         let (_root, mut draft) = fixture();
         draft.profiles[0].file.command_rules.push(CommandRule {
@@ -2253,7 +2288,7 @@ mod tests {
             &mut status,
         )
         .unwrap();
-        let command = format!("git {}", "status ".repeat(20));
+        let command = format!("git {}\n--short", "status ".repeat(30).trim_end());
         mode = edit_key(
             mode,
             Input::Paste(command.clone()),
@@ -2264,18 +2299,24 @@ mod tests {
         .unwrap();
         let pane = right_pane(&draft, &nav, &mut mode).join("\n");
         assert!(pane.contains("COMMAND RULES"));
-        assert!(pane.contains("▏"));
+        assert!(pane.contains("EDIT COMMAND"));
+        assert!(
+            pane.lines()
+                .filter(|line| line.contains("status status"))
+                .count()
+                > 1
+        );
         assert!(pane.matches("status").count() > 5);
         mode = edit_key(mode, key(KeyCode::F(2)), &mut draft, &mut nav, &mut status).unwrap();
         assert!(matches!(mode, Mode::View));
         assert_eq!(
             draft.profiles[0].file.command_rules[0].command,
-            command.trim()
+            command.replace('\n', " ")
         );
     }
 
     #[test]
-    fn hooks_show_ordered_columns_scroll_and_edit_both_commands_inline() {
+    fn hooks_show_ordered_columns_scroll_and_open_both_wrapped_command_editors() {
         let (_root, mut draft) = fixture();
         for i in 0..30 {
             let Hook::Ai(mut hook) = Hook::new(true) else {
@@ -2319,9 +2360,10 @@ mod tests {
             mode = edit_key(mode, key(KeyCode::Down), &mut draft, &mut nav, &mut status).unwrap();
         }
         mode = edit_key(mode, key(KeyCode::Enter), &mut draft, &mut nav, &mut status).unwrap();
+        let command_suffix = format!("\n{}", " --long".repeat(20).trim_start());
         mode = edit_key(
             mode,
-            Input::Paste(" --long".repeat(20)),
+            Input::Paste(command_suffix.clone()),
             &mut draft,
             &mut nav,
             &mut status,
@@ -2329,13 +2371,15 @@ mod tests {
         .unwrap();
         let pane = right_pane(&draft, &nav, &mut mode).join("\n");
         assert!(pane.contains("HOOKS"));
-        assert!(pane.contains("▏"));
+        assert!(pane.contains("EDIT COMMAND"));
+        assert!(pane.lines().filter(|line| line.contains("--long")).count() > 1);
         mode = edit_key(mode, key(KeyCode::Enter), &mut draft, &mut nav, &mut status).unwrap();
         mode = edit_key(mode, key(KeyCode::Down), &mut draft, &mut nav, &mut status).unwrap();
         mode = edit_key(mode, key(KeyCode::Enter), &mut draft, &mut nav, &mut status).unwrap();
+        let windows_command = "echo windows\r\nargument ".repeat(15);
         mode = edit_key(
             mode,
-            Input::Paste("echo windows".repeat(15)),
+            Input::Paste(windows_command.clone()),
             &mut draft,
             &mut nav,
             &mut status,
@@ -2343,12 +2387,19 @@ mod tests {
         .unwrap();
         let pane = right_pane(&draft, &nav, &mut mode).join("\n");
         assert!(pane.contains("HOOKS"));
-        assert!(pane.contains("▏"));
+        assert!(pane.contains("EDIT WINDOWS COMMAND"));
+        assert!(pane.lines().filter(|line| line.contains("windows")).count() > 1);
         mode = edit_key(mode, key(KeyCode::F(2)), &mut draft, &mut nav, &mut status).unwrap();
         assert!(matches!(mode, Mode::View));
-        assert!(draft.profiles[0].file.ai_hooks[29]
-            .command_windows
-            .is_some());
+        let hook = &draft.profiles[0].file.ai_hooks[29];
+        assert_eq!(
+            hook.command,
+            format!("echo test{}", command_suffix.replace('\n', " "))
+        );
+        assert_eq!(
+            hook.command_windows,
+            Some(windows_command.replace("\r\n", " "))
+        );
     }
 
     #[test]

@@ -2059,7 +2059,7 @@ fn render_project_paths(
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
     rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
     inspector: &InspectorState,
-    rule_editor: Option<&CommandRuleEditor>,
+    rule_editor: Option<&mut CommandRuleEditor>,
 ) {
     let [left, right] = tui::config_navigation_columns(area);
     let (path_rows, selected_row) =
@@ -4242,7 +4242,7 @@ pub fn run(
                     &hook_states,
                     &rule_states,
                     &inspector,
-                    rule_editor.as_ref(),
+                    rule_editor.as_mut(),
                 );
                 return;
             }
@@ -7638,7 +7638,7 @@ mod layout_design_tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let hooks = BTreeMap::new();
         let rules = BTreeMap::new();
-        let editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
+        let mut editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
         for editing in [false, true] {
             terminal
                 .draw(|frame| {
@@ -7663,7 +7663,7 @@ mod layout_design_tests {
                         &hooks,
                         &rules,
                         &InspectorState::View,
-                        editing.then_some(&editor),
+                        editing.then_some(&mut editor),
                     );
                 })
                 .unwrap();
