@@ -1,6 +1,6 @@
 use super::defaults::sync_defaults;
 use super::home::{claude_home_clean, ensure_home, lock_project_home};
-use super::marketplaces::sync_marketplaces;
+use super::marketplaces::sync_marketplaces_with_sources;
 use super::plugins::{path_for, sync_plugins};
 use crate::command_rules;
 use crate::config::{canonical, Config, SpecSystem};
@@ -13,6 +13,15 @@ pub fn prepare_workspace(
     workspace: &Workspace,
     config: &Config,
     refresh: bool,
+) -> Result<Vec<String>> {
+    prepare_workspace_with_sources(workspace, config, refresh, None)
+}
+
+pub fn prepare_workspace_with_sources(
+    workspace: &Workspace,
+    config: &Config,
+    refresh: bool,
+    sources: Option<&crate::sources::PreparedSources>,
 ) -> Result<Vec<String>> {
     let root = workspace.target_root.as_ref().ok_or_else(|| {
         err(
@@ -35,7 +44,8 @@ pub fn prepare_workspace(
             continue;
         }
         ensure_home(native, &config.root)?;
-        let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
+        let (names, market_changes) =
+            sync_marketplaces_with_sources(native, root, config, refresh, sources)?;
         changes.extend(market_changes);
         changes.extend(sync_plugins(native, root, config, &names)?);
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);

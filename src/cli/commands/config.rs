@@ -132,7 +132,8 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     });
     let mut active_tab = 0;
     loop {
-        let Some(result) = console::config_screen::run(&root, target.clone(), active_tab)? else {
+        let Some(mut result) = console::config_screen::run(&root, target.clone(), active_tab)?
+        else {
             return Ok(0);
         };
         let proposed = config::validate_text(&root, &result.yaml)?;
@@ -153,6 +154,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                     )?;
                 }
             }
+        }
+        let mut prepared_sources = result.prepared_sources.take();
+        if result.apply
+            && !prepared_sources
+                .as_ref()
+                .is_some_and(|prepared| prepared.matches(&proposed))
+        {
+            let prepared = console::refresh_metadata_for_apply(&proposed, |_, _| Ok(()))?;
+            runtime::preflight_marketplace_sources(&proposed, &prepared)?;
+            prepared_sources = Some(prepared);
         }
         let manifest = config::project_manifest(&root);
         result.save(&root)?;
@@ -211,7 +222,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 }),
                 0,
             );
-            apply::run_after_catalog_refresh(&apply_args, &proposed)?;
+            apply::run_with_prepared_sources(&apply_args, prepared_sources.as_ref())?;
             return Ok(0);
         }
         emit(

@@ -58,15 +58,20 @@ Apply SHALL load the named, selected, or current project config and resolve one 
 - **WHEN** an existing checkout's origin does not match the declared split-layout Git source
 - **THEN** apply fails, names both repository sources, and explains how to select or correct the checkout
 
-### Requirement: Refresh source metadata before reconciliation
+### Requirement: Refresh and check sources before reconciliation
 
-Apply SHALL refresh configured Marketplace and standalone skill metadata before preparing the checkout or reconciling managed files. Refresh SHALL use each source's declared ref and update the local workspace cache after a successful fetch. Dry run SHALL leave the cache untouched.
+Apply SHALL attempt to refresh configured Marketplace and standalone skill sources and verify their availability before preparing the checkout or reconciling managed files. Refresh SHALL use each source's declared ref and update the local workspace cache after a successful fetch. Dry run SHALL leave the cache untouched.
 
 #### Scenario: An existing source cannot be refreshed
 
-- **WHEN** Apply cannot refresh a configured remote source
-- **THEN** Apply reports the source failure and stops before changing the checkout or its workspace registration
+- **WHEN** Apply cannot refresh a configured remote source and a verified local copy is available for the requested ref
+- **THEN** Apply reports a warning and reconciles using the verified local copy
 - **AND** the last successful metadata snapshot remains available for browsing
+
+#### Scenario: A required source is unavailable
+
+- **WHEN** a required local source is missing or a failed fetch leaves no verified local source for the requested ref
+- **THEN** Apply reports the unavailable source and stops before changing the checkout or its workspace registration
 
 ### Requirement: Copy private instruction templates
 

@@ -862,6 +862,16 @@ pub fn apply_with_progress(
     dry_run: bool,
     progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<(Workspace, Vec<String>)> {
+    apply_with_sources(workspace, target, dry_run, None, progress)
+}
+
+pub fn apply_with_sources(
+    workspace: &Workspace,
+    target: &Path,
+    dry_run: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Workspace, Vec<String>)> {
     progress("Loading project configuration")?;
     let config = load(&workspace.config_root)?;
     let target = canonical(target)?;
@@ -899,16 +909,33 @@ pub fn apply_with_progress(
             "Git excludes the repository-owned specification path {path}"
         ));
     }
-    if !dry_run {
-        crate::config::prepare_specification_directories(&config, specification_root)?;
-    }
     progress("Resolving project paths and profiles")?;
     let roots = project_roots(&config, &target)?;
-    let mode = if dry_run {
-        skills::ResolveMode::Preview
+    let owned_sources;
+    let sources = if dry_run {
+        None
+    } else if let Some(sources) = sources {
+        if !sources.matches(&config) {
+            return Err(err(
+                11,
+                "Project sources changed during Apply. Run Apply again.",
+            ));
+        }
+        Some(sources)
     } else {
-        skills::ResolveMode::Setup
+        owned_sources = crate::sources::PreparedSources::prepare(&config, |current, total| {
+            progress(&format!("Checking source {current} of {total}"))
+        })?;
+        crate::runtime::preflight_marketplace_sources(&config, &owned_sources)?;
+        changes.extend(
+            owned_sources
+                .warnings
+                .iter()
+                .map(|message| format!("Warning: {message}")),
+        );
+        Some(&owned_sources)
     };
+    let mode = sources.map_or(skills::ResolveMode::Preview, skills::ResolveMode::Setup);
     let available = super::available_config(&config);
     progress("Resolving Marketplace skills and hooks")?;
     let resolved = if available.manifest.agents.is_empty() {
@@ -919,7 +946,10 @@ pub fn apply_with_progress(
     let active_profiles = if available.manifest.agents.is_empty() {
         Vec::new()
     } else {
-        super::available_profiles(&available, crate::profiles::active(&config)?)
+        super::available_profiles(
+            &available,
+            crate::profiles::active_with_sources(&config, sources)?,
+        )
     };
     progress("Planning managed files and links")?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
@@ -1142,6 +1172,7 @@ pub fn apply_with_progress(
         return Ok((updated, changes));
     }
 
+    crate::config::prepare_specification_directories(&config, specification_root)?;
     // Record completed ownership changes as they happen so interrupted update can be retried.
     let mut applied = workspace.clone();
     applied.target_root = Some(target.clone());

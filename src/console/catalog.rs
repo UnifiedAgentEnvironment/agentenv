@@ -187,7 +187,7 @@ fn plugin_details(root: &Path, entry: &serde_json::Value) -> PluginDetails {
     }
 }
 
-fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
+pub(super) fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
     // Compare canonical paths on both sides, including temporary directories
     // reached through aliases such as macOS /var -> /private/var.
     let root = match root.canonicalize() {

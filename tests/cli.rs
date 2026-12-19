@@ -141,6 +141,23 @@ fn version_reports_the_complete_release_version() {
 }
 
 #[test]
+fn apply_checks_local_sources_before_creating_a_target_checkout() {
+    let f = Fixture::new(false);
+    let target = f.private.join("unprepared-target");
+    f.write_manifest(&manifest_text(&f).replace(
+        "marketplaces: []",
+        "marketplaces:\n  - {type: local, source: missing-market}",
+    ));
+    let output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", target.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("missing-market"));
+    assert!(!target.exists());
+}
+
+#[test]
 fn workspace_state_upgrades_legacy_schema_and_rejects_unknown_versions() {
     let f = Fixture::new(false);
     f.apply();
@@ -1443,8 +1460,8 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) echo '{{}}' ;;\nesac\n",
-                log.display(), listing
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace apply live'*) if [ -f '{}' ]; then echo 'native source unavailable' >&2; exit 1; fi ;;\nesac\n",
+                log.display(), listing, f.home.join("native-refresh-fails").display()
             ),
         )
         .unwrap();
@@ -1465,6 +1482,48 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
             log.matches(&format!("marketplace {action} live --json"))
                 .count(),
             1
+        );
+        assert!(!log.contains(&format!("marketplace {action} pinned")));
+    }
+
+    fs::write(f.home.join("native-refresh-fails"), "").unwrap();
+    let failed_native_refresh = f.apply();
+    let warnings = failed_native_refresh["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().all(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Keeping the local registration")));
+
+    for name in ["live", "pinned"] {
+        fs::rename(
+            f.private.join(name),
+            f.private.join(format!("offline-{name}")),
+        )
+        .unwrap();
+    }
+    // Older projects may have working native registrations without an AgentEnv Git snapshot.
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    fs::remove_dir_all(
+        f.home
+            .join(".agentenv/workspaces")
+            .join(id)
+            .join("git-sources-v1"),
+    )
+    .unwrap();
+    let offline = f.apply();
+    let warnings = offline["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().all(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Using local native Marketplace registrations")));
+    for (agent, action) in [("codex", "upgrade"), ("claude", "apply")] {
+        let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
+        assert_eq!(
+            log.matches(&format!("marketplace {action} live --json"))
+                .count(),
+            2
         );
         assert!(!log.contains(&format!("marketplace {action} pinned")));
     }
@@ -2290,6 +2349,23 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
     let saved_state = fs::read(&state_path).unwrap();
     let instructions = f.repo.join("AGENTS.md");
     let saved_instructions = fs::read(&instructions).unwrap();
+    let offline_apply = f.json(&f.private, &["--json", "apply"]);
+    assert!(offline_apply["warnings"]
+        .to_string()
+        .contains("Using local revision"));
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+    assert_eq!(fs::read(&instructions).unwrap(), saved_instructions);
+
+    fs::remove_dir_all(state_path.with_file_name("git-sources-v1")).unwrap();
+    let legacy_apply = f.json(&f.private, &["--json", "apply"]);
+    assert!(legacy_apply["warnings"].to_string().contains(&selected));
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+
+    // A different ref has never been fetched and must not silently reuse the old ref.
+    f.write_manifest(&manifest.replace(
+        "          name: review",
+        "          ref: unknown-ref\n          name: review",
+    ));
     let refused = f.run(&f.private, &["--json", "apply"]);
     assert_eq!(refused.status.code(), Some(11));
     assert!(
@@ -2299,6 +2375,7 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
     );
     assert_eq!(fs::read(&state_path).unwrap(), saved_state);
     assert_eq!(fs::read(&instructions).unwrap(), saved_instructions);
+    f.write_manifest(&manifest);
     fs::rename(&offline, &source).unwrap();
     fs::write(
         source.join("arbitrary/subdirectory/SKILL.md"),
@@ -2590,6 +2667,7 @@ fn profile_only_marketplace_needs_no_native_plugin_registration() {
 fn remote_profile_marketplace_loads_git_revision() {
     let f = profile_fixture();
     let market = f.private.join("market");
+    create_skill(&market.join("skills/review"), "review", "Review changes.");
     assert!(Command::new("git")
         .args(["init", "-q"])
         .arg(&market)
@@ -2599,7 +2677,7 @@ fn remote_profile_marketplace_loads_git_revision() {
     assert!(Command::new("git")
         .arg("-C")
         .arg(&market)
-        .args(["add", ".agentenv"])
+        .args(["add", ".agentenv", "skills"])
         .status()
         .unwrap()
         .success());
@@ -2627,15 +2705,52 @@ fn remote_profile_marketplace_loads_git_revision() {
         .replace(
             "    agentenv: true",
             "    agentenv: true\n    plugins: false",
+        )
+        .replace(
+            "  paths:",
+            "  skills:\n    - {type: marketplace, source: test-market, name: review}\n  paths:",
         );
     f.write_manifest(&manifest);
     f.json(
         &f.private,
         &["--json", "apply", "--target", f.repo.to_str().unwrap()],
     );
-    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+    let instructions = f.repo.join("AGENTS.md");
+    let applied = fs::read_to_string(&instructions).unwrap();
+    assert!(applied.contains("Use Java conventions."));
+    let skill = f.repo.join(".agents/skills/review/SKILL.md");
+    assert!(fs::read_to_string(&skill)
         .unwrap()
-        .contains("Use Java conventions."));
+        .contains("Review changes."));
+
+    fs::rename(&market, f.private.join("offline-market")).unwrap();
+    fs::remove_file(&skill).unwrap();
+    let offline = f.apply();
+    assert!(offline["warnings"]
+        .to_string()
+        .contains("Using local revision"));
+    assert_eq!(fs::read_to_string(&instructions).unwrap(), applied);
+    assert!(fs::read_to_string(&skill)
+        .unwrap()
+        .contains("Review changes."));
+
+    // Browsing metadata alone is insufficient to regenerate profile instructions.
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    let workspace = f.home.join(".agentenv/workspaces").join(id);
+    assert!(workspace.join("config-catalogs-v1").is_dir());
+    fs::remove_dir_all(workspace.join("git-sources-v1")).unwrap();
+    let state = workspace.join("workspace.json");
+    let applied_state = fs::read(&state).unwrap();
+    fs::write(
+        f.private.join(".agentenv/agents/codex/AGENTS.md"),
+        "An unapplied change\n",
+    )
+    .unwrap();
+    let missing = f.run(&f.private, &["--json", "apply"]);
+    assert_eq!(missing.status.code(), Some(11));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("No verified local source"));
+    assert_eq!(fs::read_to_string(&instructions).unwrap(), applied);
+    assert_eq!(fs::read(&state).unwrap(), applied_state);
 }
 
 fn git_fixture(root: &Path, args: &[&str]) -> String {

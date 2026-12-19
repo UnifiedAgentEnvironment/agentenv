@@ -23,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub struct ConfigResult {
+    pub prepared_sources: Option<crate::sources::PreparedSources>,
     pub yaml: String,
     pub target: Option<PathBuf>,
     pub apply: bool,
@@ -4543,6 +4544,7 @@ pub fn run(
                 }
             };
             return Ok(Some(ConfigResult {
+                prepared_sources: None,
                 yaml: serialized,
                 agent_files,
                 target,
@@ -4647,20 +4649,52 @@ pub fn run(
                         continue;
                     }
                 };
-                if choice == 1 {
-                    let sources = catalog_sources(&yaml);
-                    let report = refresh_catalogs(&mut tui, root, &yaml, &mut catalogs, &sources)?;
-                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                    profile_catalog = profile_options(&infos);
-                    local_skill_descriptions.clear();
-                    if report.refreshed != sources.len() {
-                        notice =
-                            "Apply blocked because source metadata could not be refreshed".into();
-                        continue;
+                let prepared_sources = if choice == 1 {
+                    let prepared =
+                        super::refresh_metadata_for_apply(&proposed, |current, total| {
+                            tui.draw(|frame| {
+                                let body = tui::config_shell(
+                                    frame,
+                                    "CONFIG",
+                                    "",
+                                    &workspace,
+                                    &config_id,
+                                    "Checking source availability",
+                                );
+                                tui::config_text(
+                                    frame,
+                                    body,
+                                    "Refresh metadata",
+                                    &[format!("Source {current} / {total}")],
+                                    tui::TEAL,
+                                );
+                            })
+                        })
+                        .and_then(|sources| {
+                            crate::runtime::preflight_marketplace_sources(&proposed, &sources)?;
+                            Ok(sources)
+                        });
+                    match prepared {
+                        Ok(prepared) => {
+                            catalogs = CatalogCache::new(root);
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                            profile_catalog = profile_options(&infos);
+                            serialized = serialize_project_config(&yaml, &infos)?;
+                            Some(prepared)
+                        }
+                        Err(error) => {
+                            tui.validation_error(
+                                &error, &tabs, active_tab, &workspace, &config_id,
+                            )?;
+                            notice = "Apply blocked because a source is unavailable".into();
+                            continue;
+                        }
                     }
-                    serialized = serialize_project_config(&yaml, &infos)?;
-                }
+                } else {
+                    None
+                };
                 return Ok(Some(ConfigResult {
+                    prepared_sources,
                     yaml: serialized,
                     agent_files,
                     target,
@@ -6530,6 +6564,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         continue;
                     }
                     return Ok(Some(ConfigResult {
+                        prepared_sources: None,
                         agent_files: Vec::new(),
                         yaml: serialized,
                         target,
@@ -7463,6 +7498,7 @@ mod agent_file_save_tests {
         fs::write(&manifest, "initial manifest\n").unwrap();
         fs::write(&instructions, "original rules\n").unwrap();
         let result = ConfigResult {
+            prepared_sources: None,
             yaml: "kind: [".into(),
             target: None,
             apply: false,

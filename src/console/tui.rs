@@ -1210,7 +1210,7 @@ pub(super) fn config_shell_with_metadata(
         .split(footer_inner);
     let mut keys_area = footer_rows[0];
     if let Some(metadata) = metadata {
-        let refresh_label = "F11 Refresh (Ctrl+R)";
+        let refresh_label = "F11 Refresh Metadata (Ctrl+R)";
         let shortcut = if metadata.can_refresh {
             footer_legend(refresh_label)
         } else {
@@ -2647,7 +2647,7 @@ mod chrome_border_tests {
     #[test]
     fn refresh_and_updated_timestamp_share_the_right_edge_of_the_footer() {
         let updated = "Updated: 2024-01-02 03:04:05 UTC";
-        let shortcut = "F11 Refresh (Ctrl+R)";
+        let shortcut = "F11 Refresh Metadata (Ctrl+R)";
         for (width, can_refresh) in [(100, true), (50, false)] {
             let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
             terminal

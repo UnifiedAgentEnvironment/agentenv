@@ -5,6 +5,7 @@ mod hook_settings;
 pub mod profiles;
 pub mod project;
 pub mod runtime;
+pub mod sources;
 pub mod ui;
 pub mod workspace;
 

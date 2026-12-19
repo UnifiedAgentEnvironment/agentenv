@@ -1,14 +1,15 @@
 use super::super::*;
 
+use agentenv::sources::PreparedSources;
+
 pub(crate) fn run(args: &Args) -> Result<i32> {
-    run_with_catalog_config(args, None)
+    run_with_prepared_sources(args, None)
 }
 
-pub(super) fn run_after_catalog_refresh(args: &Args, refreshed: &config::Config) -> Result<i32> {
-    run_with_catalog_config(args, Some(refreshed))
-}
-
-fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> Result<i32> {
+pub(super) fn run_with_prepared_sources(
+    args: &Args,
+    prepared: Option<&PreparedSources>,
+) -> Result<i32> {
     let mut dry_run = false;
     let mut private = None;
     let mut target_arg = None;
@@ -100,21 +101,37 @@ fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> R
     } else {
         None
     };
-    if !dry_run {
-        if !refreshed
-            .is_some_and(|prior| prior.root == config.root && prior.digest == config.digest)
+    let mut warnings = Vec::new();
+    let owned_sources;
+    let prepared = if dry_run {
+        None
+    } else {
+        let sources = if let Some(prepared) = prepared.filter(|prepared| prepared.matches(&config))
         {
-            console::refresh_metadata_for_apply(&config, |current, total| {
+            prepared
+        } else {
+            owned_sources = console::refresh_metadata_for_apply(&config, |current, total| {
                 if let Some(view) = &mut progress {
                     view.note(format!("Refreshing source {current} of {total}"))?;
                 }
                 Ok(())
             })?;
+            &owned_sources
+        };
+        runtime::preflight_marketplace_sources(&config, sources)?;
+        warnings.clone_from(&sources.warnings);
+        for warning in &warnings {
+            if let Some(view) = &mut progress {
+                view.note(format!("Warning: {warning}"))?;
+            } else if !args.json && !args.quiet {
+                eprintln!("Warning: {warning}");
+            }
         }
         if let Some(view) = &mut progress {
             view.advance()?;
         }
-    }
+        Some(sources)
+    };
     let (target, mut changes) = if config.manifest.layout == config::ProjectLayout::Single
         || config::local_repository(&config)?.is_some()
     {
@@ -137,7 +154,7 @@ fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> R
         view.note("Reconciling managed files and links")?;
     }
     let (updated, copy_changes) =
-        workspace::apply_with_progress(&current, &target, dry_run, &mut |message| {
+        workspace::apply_with_sources(&current, &target, dry_run, prepared, &mut |message| {
             match &mut progress {
                 Some(view) => view.note(message),
                 None => Ok(()),
@@ -186,7 +203,18 @@ fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> R
             view.advance()?;
         }
     } else {
-        changes.extend(runtime::prepare_workspace(&updated, &config, true)?);
+        for change in runtime::prepare_workspace_with_sources(&updated, &config, true, prepared)? {
+            if let Some(warning) = change.strip_prefix("Warning: ") {
+                if let Some(view) = &mut progress {
+                    view.note(change.clone())?;
+                } else if !args.json && !args.quiet {
+                    eprintln!("{change}");
+                }
+                warnings.push(warning.to_owned());
+            } else {
+                changes.push(change);
+            }
+        }
         if let Some(view) = &mut progress {
             view.note("Agent homes and marketplaces refreshed")?;
             view.advance()?;
@@ -234,7 +262,7 @@ fn run_with_catalog_config(args: &Args, refreshed: Option<&config::Config>) -> R
         "apply",
         json!({"workspace": updated.project_id, "target": updated.target_root,
         "projectLayout": updated.project_layout, "specificationLocation": updated.specification_location,
-        "specificationRoot": config.specification_root(&target), "dryRun": dry_run, "changes": changes}),
+        "specificationRoot": config.specification_root(&target), "dryRun": dry_run, "changes": changes, "warnings": warnings}),
         0,
     );
     Ok(0)

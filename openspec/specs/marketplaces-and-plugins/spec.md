@@ -18,7 +18,7 @@ Catalog discovery SHALL resolve local paths before comparing paths, including te
 
 Apply SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
 
-Apply SHALL refresh each already registered Git Marketplace without a `ref` through the native agent CLI. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Apply SHALL not refresh pinned or local native Marketplaces. A failed native refresh SHALL fail apply without removing its registration.
+Apply SHALL attempt to refresh each already registered Git Marketplace without a `ref` through the native agent CLI when its source is reachable. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Apply SHALL not refresh pinned or local native Marketplaces. A failed fetch or native refresh SHALL warn and retain the verified local native registration. A required offline native Marketplace with no local registration SHALL block apply.
 
 #### Scenario: Refresh an unpinned Marketplace
 

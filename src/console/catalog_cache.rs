@@ -1,5 +1,6 @@
 //! Machine-local catalog snapshots used by the project configuration editor.
 use super::catalog::{self, MarketplaceInfo};
+use crate::config::MarketplaceType;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,13 +21,29 @@ pub(super) struct CatalogSource {
 
 impl CatalogSource {
     pub fn fetch(&self, root: &Path) -> MarketplaceInfo {
-        catalog::fetch(
-            root,
-            &self.kind,
-            &self.source,
-            self.reference.as_deref(),
-            self.sparse.as_deref(),
-        )
+        if self.kind == "local" {
+            return catalog::fetch(
+                root,
+                &self.kind,
+                &self.source,
+                self.reference.as_deref(),
+                self.sparse.as_deref(),
+            );
+        }
+        let kind = if self.kind == "github" {
+            MarketplaceType::Github
+        } else {
+            MarketplaceType::Remote
+        };
+        match crate::sources::SourceKey::new(&kind, &self.source, self.reference.as_deref())
+            .and_then(|key| crate::sources::fetch_for_catalog(root, &key))
+        {
+            Ok(snapshot) => catalog::inspect(&snapshot.directory, String::new()),
+            Err(error) => MarketplaceInfo {
+                status: error.message,
+                ..Default::default()
+            },
+        }
     }
 
     pub fn fetch_key(&self) -> Self {
@@ -138,35 +155,22 @@ impl RefreshReport {
         }
         format!("Refreshed {} of {total} sources", self.refreshed)
     }
-
-    pub fn require_success(&self, total: usize) -> crate::Result<()> {
-        if self.refreshed == total {
-            return Ok(());
-        }
-        Err(crate::err(
-            11,
-            format!(
-                "Apply blocked because source metadata could not be refreshed. {}",
-                self.errors.join("\n")
-            ),
-        ))
-    }
 }
 
 pub fn refresh_metadata_for_apply(
     config: &crate::config::Config,
-    mut progress: impl FnMut(usize, usize) -> crate::Result<()>,
-) -> crate::Result<()> {
-    use crate::config::MarketplaceType;
+    progress: impl FnMut(usize, usize) -> crate::Result<()>,
+) -> crate::Result<crate::sources::PreparedSources> {
     let source_for =
         |kind: &MarketplaceType, source: &str, reference: Option<&str>, sparse: Option<&str>| {
+            let source_key = crate::sources::SourceKey::new(kind, source, reference);
             let kind = match kind {
                 MarketplaceType::Local => "local",
                 MarketplaceType::Github => "github",
                 MarketplaceType::Remote => "remote",
                 MarketplaceType::Marketplace => return None,
             };
-            Some(
+            Some((
                 CatalogSource {
                     kind: kind.into(),
                     source: source.into(),
@@ -174,10 +178,11 @@ pub fn refresh_metadata_for_apply(
                     sparse: sparse.map(str::to_owned),
                 }
                 .fetch_key(),
-            )
+                source_key,
+            ))
         };
     let project = &config.manifest.project;
-    let sources: BTreeSet<_> = config
+    let sources: BTreeMap<_, _> = config
         .manifest
         .marketplaces
         .iter()
@@ -205,13 +210,24 @@ pub fn refresh_metadata_for_apply(
         )
         .collect();
 
-    let mut current = 0;
-    let report = CatalogCache::new(&config.root).refresh(&sources, |source| {
-        current += 1;
-        progress(current, sources.len())?;
-        Ok(source.fetch(&config.root))
-    })?;
-    report.require_success(sources.len())
+    let mut prepared = crate::sources::PreparedSources::prepare(config, progress)?;
+    let cache = CatalogCache::new(&config.root);
+    for (source, key) in sources {
+        let key = key?;
+        if prepared.refreshed(&key) {
+            let snapshot = prepared.snapshot_for(&key)?;
+            let info = catalog::inspect(&snapshot.directory, String::new());
+            if info.status == "Ready" {
+                if let Err(error) = cache.persist(&source, &Snapshot::new(info)) {
+                    prepared.warnings.push(format!(
+                        "Could not update editor metadata for {}: {error}",
+                        source.source
+                    ));
+                }
+            }
+        }
+    }
+    Ok(prepared)
 }
 
 impl CatalogCache {

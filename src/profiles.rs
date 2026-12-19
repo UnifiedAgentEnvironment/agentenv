@@ -428,6 +428,13 @@ pub(crate) fn optional_profile_file(path: &Path, root: &Path) -> Result<Option<S
 }
 
 pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
+    catalog_with_sources(config, None)
+}
+
+fn catalog_with_sources(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Vec<Profile>> {
     let mut profiles = Vec::new();
     for entry in config
         .manifest
@@ -435,12 +442,14 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
         .iter()
         .filter(|entry| entry.agentenv)
     {
-        let staging = if entry.source_type == MarketplaceType::Local {
+        let staging = if sources.is_some() || entry.source_type == MarketplaceType::Local {
             None
         } else {
             Some(git_root(entry)?)
         };
-        let root = if let Some(staging) = &staging {
+        let root = if let Some(sources) = sources {
+            sources.marketplace(entry)?.directory.clone()
+        } else if let Some(staging) = &staging {
             canonical(staging.path())?
         } else {
             canonical(Path::new(&marketplace_source(config, entry)?))?
@@ -766,7 +775,14 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
 }
 
 pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
-    let profiles = catalog(config)?;
+    active_with_sources(config, None)
+}
+
+pub(crate) fn active_with_sources(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Vec<ActiveProfile>> {
+    let profiles = catalog_with_sources(config, sources)?;
     let selected = selections(config)?;
     let mut active = Vec::new();
     let mut known = BTreeMap::new();

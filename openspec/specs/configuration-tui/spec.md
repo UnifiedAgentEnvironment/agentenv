@@ -140,7 +140,7 @@ The expanded path tree SHALL use short branches with a fixed left selection mark
 
 ### Requirement: Save and apply configuration
 
-Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL refresh the configured Marketplace and standalone skill sources before saving the draft and SHALL use the same reconciliation as apply. A failed refresh SHALL leave the draft open for editing. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
+Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL attempt to refresh and verify availability of the configured Marketplace and standalone skill sources before saving the draft and SHALL use the same reconciliation as apply. A failed refresh SHALL warn and continue if the required source is available locally. A missing required source SHALL leave the draft open for editing. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
 
 #### Scenario: Save, apply, or leave the editor
 
