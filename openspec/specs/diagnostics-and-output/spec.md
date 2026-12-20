@@ -82,12 +82,12 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 ### Requirement: Keep interactive process results visible
 
-Interactive `agentenv apply`, `agentenv doctor`, and `agentenv workspace cleanup` SHALL use the full-screen terminal UI with the shared header and footer. Their content SHALL show process steps in a left panel and details for the active step in a right panel. After completion, the result SHALL remain visible until the user presses F10 or Esc. JSON and noninteractive output SHALL retain their existing behavior.
+Interactive `agentenv apply`, `agentenv doctor`, `agentenv workspace load`, and `agentenv workspace cleanup` SHALL use the full-screen terminal UI with the shared header and footer. Their content SHALL show process steps in a left panel and details for the active step in a right panel. After completion, these progress views and the text reports for interactive `agentenv workspace unload` and `agentenv upgrade` SHALL display `Finished. Press Enter to close.` after a blank line and wait for Enter. JSON, quiet, and noninteractive execution SHALL continue without waiting for input.
 
 #### Scenario: Read a completed diagnostic
 
 - **WHEN** an interactive `agentenv doctor` completes
-- **THEN** the user can read the result in the progress view until pressing F10 or Esc
+- **THEN** the user can read the result in the progress view until pressing Enter
 
 ### Requirement: Explain project configuration errors first
 

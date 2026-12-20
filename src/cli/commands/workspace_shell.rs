@@ -50,6 +50,20 @@ pub(super) fn append_report(shell: Shell, code: &mut String, report: &str) {
     }
 }
 
+pub(super) fn append_completion(shell: Shell, code: &mut String) {
+    let prompt = format!("\n{}\n", console::tui::FINISHED_PROMPT);
+    match shell {
+        Shell::Bash | Shell::Zsh => code.push_str(&format!(
+            "if [ -t 0 ] && [ -t 2 ]; then\n  printf '%s' {} >&2\n  (IFS= read -r __agentenv_close) || true\nfi\n",
+            sh_quote(&prompt),
+        )),
+        Shell::Power => code.push_str(&format!(
+            "if (-not [Console]::IsInputRedirected -and -not [Console]::IsErrorRedirected) {{\n  [Console]::Error.Write({})\n  $null = [Console]::ReadLine()\n}}\n",
+            ps_quote(&prompt),
+        )),
+    }
+}
+
 fn valid_key(key: &str) -> bool {
     let mut chars = key.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')

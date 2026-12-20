@@ -36,8 +36,16 @@ function Get-ReportWidth {
     return 80
 }
 function Get-ReportRule { return ('─' * (Get-ReportWidth)) }
+function Wait-ReportClose {
+    if ($operation -eq 'UPGRADE' -and -not $reportQuiet -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected) {
+        Write-Host ''
+        Write-Host '  Finished. Press Enter to close.'
+        do { $key = [Console]::ReadKey($true) } until ($key.Key -eq [ConsoleKey]::Enter)
+    }
+}
 trap {
     [Console]::Error.WriteLine("  ✗  $operation failed`n`n  Reason      $($_.Exception.Message)")
+    Wait-ReportClose
     exit 1
 }
 $versionLabel = if ($env:AGENTENV_PREVIOUS_VERSION) { $env:AGENTENV_PREVIOUS_VERSION } else { $Tag }
@@ -102,6 +110,7 @@ try {
         }
         if (-not $token) {
             Write-ReportLine '  !  Build upgrade skipped: GitHub authentication is unavailable.'
+            Wait-ReportClose
             return
         }
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
@@ -269,7 +278,6 @@ Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
     Write-ReportLine ("  {0,-11} {1}" -f 'Commit', $commit)
     Write-ReportLine ("  {0,-11} {1}" -f 'Binary', $destination)
     if ($shellNote) { Write-ReportLine ("  {0,-11} {1}" -f 'Shell', $shellNote) }
-    Write-ReportLine ''
 } finally {
     if ($staged -and (Test-Path -LiteralPath $staged)) {
         Remove-Item -LiteralPath $staged -Force
@@ -279,3 +287,5 @@ Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
     }
 }
+Wait-ReportClose
+Write-ReportLine ''

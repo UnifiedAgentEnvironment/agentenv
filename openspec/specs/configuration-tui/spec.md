@@ -185,12 +185,12 @@ Equivalent Project and Marketplace controls SHALL follow the same conventions fo
 
 ### Requirement: Use shared progress and workspace views
 
-Interactive apply, doctor, workspace cleanup, and workspace selection SHALL use the shared full-screen header/footer. Process views SHALL show steps on the left and details for the active step on the right, and SHALL remain open after completion until F10 or Esc. Workspace selection SHALL list loadable workspaces on the left and details for the selected workspace on the right; Enter loads the workspace, while F10 or Esc exits without loading.
+Interactive apply, doctor, workspace load, workspace cleanup, and workspace selection SHALL use the shared full-screen header/footer. Process views SHALL show steps on the left and use the available right-column interior for the progress bar and activity log. When the log overflows, it SHALL show a vertical scrollbar and support Shift+Up/Down without changing the selected step. The log SHALL show the latest activity until the user scrolls upward. After completion, the view SHALL append a blank line and `Finished. Press Enter to close.` to the log and wait for Enter. Workspace selection SHALL list loadable workspaces on the left and details for the selected workspace on the right. Enter selects the workspace, while F10 or Esc exits without loading.
 
 #### Scenario: An interactive process finishes
 
-- **WHEN** apply, doctor, or workspace cleanup finishes in the TUI
-- **THEN** the step list and active details remain visible until the user presses F10 or Esc
+- **WHEN** apply, doctor, workspace load, or workspace cleanup finishes in the TUI
+- **THEN** the step list, activity, and close prompt remain visible until the user presses Enter
 
 ### Requirement: Select a project layout
 

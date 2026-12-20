@@ -74,6 +74,13 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
 
     #[cfg(windows)]
     {
+        use std::{io::IsTerminal, os::windows::process::CommandExt};
+
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let interactive = !args.quiet
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal();
         let mut installer = tempfile::Builder::new()
             .prefix("agentenv-upgrade-")
             .suffix(".ps1")
@@ -109,10 +116,17 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         if args.quiet {
             command.stdout(Stdio::null());
         }
+        if interactive {
+            // The installer waits for this process to exit before replacing the executable.
+            // Give it a console so its prompt does not compete with the original shell.
+            command.creation_flags(CREATE_NEW_CONSOLE);
+        }
         command
             .spawn()
             .map_err(|error| err(1, format!("Cannot launch installer: {error}")))?;
-        if !args.quiet {
+        if interactive {
+            println!("AgentEnv upgrade opened in a separate console. Press Enter there when it finishes.");
+        } else if !args.quiet {
             println!(
                 "AgentEnv upgrade started. The installer will replace {} after this process exits.",
                 executable.display()

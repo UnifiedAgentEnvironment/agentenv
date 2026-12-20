@@ -41,7 +41,7 @@ The POSIX installer SHALL detect bash or zsh from the user's shell and add the i
 
 ### Requirement: Upgrade from AgentEnv
 
-`agentenv upgrade` SHALL invoke the bundled release installer for the latest release. `agentenv upgrade --tag TAG` SHALL install the specified release. It SHALL preserve the current binary's installation directory unless an explicit install-directory override is provided. On Windows it SHALL wait for the running AgentEnv process to exit before replacing the executable.
+`agentenv upgrade` SHALL invoke the bundled release installer for the latest release. `agentenv upgrade --tag TAG` SHALL install the specified release. It SHALL preserve the current binary's installation directory unless an explicit install-directory override is provided. On Windows the installer SHALL wait for the running AgentEnv process to exit before replacing the executable. Interactive upgrades SHALL show the result and wait for Enter. On Windows the interactive installer SHALL display its report in a separate console.
 
 #### Scenario: Upgrade to a pinned version
 

@@ -31,6 +31,7 @@ use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub(super) fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
@@ -693,8 +694,79 @@ pub struct Progress {
     config_dir: Option<String>,
     steps: Vec<String>,
     current: usize,
-    activity: Vec<String>,
+    activity: ProgressActivity,
     finished: Option<String>,
+}
+
+pub const FINISHED_PROMPT: &str = "Finished. Press Enter to close.";
+
+#[derive(Default)]
+struct ProgressActivity {
+    messages: Vec<String>,
+    rows: Vec<String>,
+    width: usize,
+    offset: Option<usize>,
+    last_offset: usize,
+}
+
+impl ProgressActivity {
+    fn push(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if self.width > 0 {
+            self.rows.extend(wrap_diagnostic(&message, self.width));
+        }
+        self.messages.push(message);
+    }
+
+    fn scroll(&mut self, key: KeyEvent) -> bool {
+        if !key.modifiers.contains(KeyModifiers::SHIFT) || key.kind == KeyEventKind::Release {
+            return false;
+        }
+        let current = self.offset.unwrap_or(self.last_offset);
+        let next = match key.code {
+            KeyCode::Up => current.saturating_sub(1),
+            KeyCode::Down => current.saturating_add(1),
+            _ => return false,
+        };
+        self.offset = (next < self.last_offset).then_some(next);
+        true
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, panel: Rect, content: Rect) {
+        if content.width == 0 || content.height == 0 {
+            return;
+        }
+        let width = usize::from(content.width);
+        if width != self.width {
+            self.width = width;
+            self.rows = self
+                .messages
+                .iter()
+                .flat_map(|message| wrap_diagnostic(message, width))
+                .collect();
+        }
+        let height = usize::from(content.height);
+        self.last_offset = self.rows.len().saturating_sub(height);
+        let offset = self
+            .offset
+            .unwrap_or(self.last_offset)
+            .min(self.last_offset);
+        self.offset = (offset < self.last_offset).then_some(offset);
+        let lines: Vec<_> = self
+            .rows
+            .iter()
+            .skip(offset)
+            .take(height)
+            .map(|line| Line::raw(line.as_str()))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().fg(TEXT)),
+            content,
+        );
+        if self.last_offset > 0 {
+            config_scrollbar(frame, panel, content, self.rows.len(), offset, height);
+        }
+    }
 }
 
 impl Progress {
@@ -727,7 +799,7 @@ impl Progress {
             config_dir: config_dir.map(str::to_owned),
             steps: steps.iter().map(|s| (*s).to_owned()).collect(),
             current: 0,
-            activity: Vec::new(),
+            activity: ProgressActivity::default(),
             finished: None,
         };
         progress.draw()?;
@@ -735,32 +807,38 @@ impl Progress {
     }
 
     fn draw(&mut self) -> Result<()> {
+        if self.finished.is_none() {
+            // Process scrolling at each live progress update without blocking the command.
+            while event::poll(Duration::ZERO)
+                .map_err(|error| err(2, format!("Cannot poll terminal input: {error}")))?
+            {
+                if let Event::Key(key) = event::read()
+                    .map_err(|error| err(2, format!("Cannot read terminal key: {error}")))?
+                {
+                    self.activity.scroll(key);
+                }
+            }
+        }
         let section = self.section.clone();
         let workspace = self.workspace.clone();
         let config_dir = self.config_dir.clone();
         let steps = self.steps.clone();
         let current = self.current;
-        let activity = self.activity.clone();
+        let activity = &mut self.activity;
         let finished = self.finished.clone();
+        let keys = if finished.is_some() {
+            "Shift+↑/↓ Scroll  ·  Enter Close"
+        } else {
+            "Shift+↑/↓ Scroll"
+        };
         self.tui.draw(|frame| {
             if let Some(config_dir) = config_dir {
                 let status = finished
                     .as_deref()
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{} / {} complete", current, steps.len()));
-                let body = config_shell(
-                    frame,
-                    &section,
-                    if finished.is_some() {
-                        "F10 Exit"
-                    } else {
-                        "Progress updates automatically"
-                    },
-                    &workspace,
-                    &config_dir,
-                    &status,
-                );
-                render_config_progress(frame, body, &steps, current, &activity);
+                let body = config_shell(frame, &section, keys, &workspace, &config_dir, &status);
+                render_config_progress(frame, body, &steps, current, activity);
                 return;
             }
             let needs_attention = finished
@@ -785,11 +863,7 @@ impl Progress {
                         " in progress"
                     }
                 ),
-                if finished.is_some() {
-                    "F10 Exit"
-                } else {
-                    "Progress updates automatically"
-                },
+                keys,
                 &workspace,
                 finished
                     .as_deref()
@@ -829,30 +903,12 @@ impl Progress {
                 TEAL,
                 false,
             );
-            let right_rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(5), Constraint::Min(1)])
-                .split(right);
-            frame.render_widget(
-                Gauge::default()
-                    .block(theme::panel("PROGRESS", false))
-                    .gauge_style(Style::default().fg(LIME).bg(FOCUS))
-                    .percent(if steps.is_empty() {
-                        100
-                    } else {
-                        (current * 100 / steps.len()) as u16
-                    }),
-                right_rows[0],
-            );
-            details(frame, right_rows[1], "ACTIVITY", &activity);
+            render_progress_output(frame, right, steps.len(), current, activity);
         })
     }
 
     pub fn note(&mut self, message: impl Into<String>) -> Result<()> {
-        self.activity.push(message.into());
-        if self.activity.len() > 18 {
-            self.activity.remove(0);
-        }
+        self.activity.push(message);
         self.draw()
     }
 
@@ -861,19 +917,23 @@ impl Progress {
         self.draw()
     }
 
-    pub fn complete(&mut self) -> Result<()> {
-        self.current = self.steps.len();
-        self.draw()
-    }
-
     pub fn finish_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
         self.current = self.steps.len();
         self.finished = Some(status.into());
+        self.activity.push("");
+        self.activity.push(FINISHED_PROMPT);
         self.draw()?;
         loop {
-            match self.tui.key()?.code {
-                KeyCode::F(10) => return Ok(()),
-                KeyCode::Null => self.draw()?,
+            match event::read()
+                .map_err(|error| err(2, format!("Cannot read terminal key: {error}")))?
+            {
+                Event::Key(key)
+                    if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press =>
+                {
+                    return Ok(())
+                }
+                Event::Key(key) if self.activity.scroll(key) => self.draw()?,
+                Event::Resize(_, _) => self.draw()?,
                 _ => {}
             }
         }
@@ -885,7 +945,7 @@ fn render_config_progress(
     area: Rect,
     steps: &[String],
     current: usize,
-    activity: &[String],
+    activity: &mut ProgressActivity,
 ) {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
@@ -917,32 +977,36 @@ fn render_config_progress(
         .collect::<Vec<_>>();
     frame.render_widget(List::new(rows), left);
 
-    let right_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(5),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(columns[2]);
-    let progress_area = config_panel_body(frame, right_rows[0], "PROGRESS", TEAL);
+    render_progress_output(frame, columns[2], steps.len(), current, activity);
+}
+
+fn render_progress_output(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    steps: usize,
+    current: usize,
+    activity: &mut ProgressActivity,
+) {
+    let panel = theme::config_panel(theme::FOCUSED_BORDER);
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let [heading, gauge, activity_heading, content] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    config_heading(frame, heading, "PROGRESS");
+    let percent = (current * 100).checked_div(steps).unwrap_or(100) as u16;
     frame.render_widget(
         Gauge::default()
             .gauge_style(Style::default().fg(LIME).bg(FOCUS))
-            .percent(if steps.is_empty() {
-                100
-            } else {
-                (current * 100 / steps.len()) as u16
-            }),
-        progress_area,
+            .percent(percent),
+        gauge,
     );
-    let activity_area = config_panel_body(frame, right_rows[2], "ACTIVITY", theme::FOCUSED_BORDER);
-    frame.render_widget(
-        Paragraph::new(activity.join("\n"))
-            .style(Style::default().fg(TEXT))
-            .wrap(Wrap { trim: false }),
-        activity_area,
-    );
+    config_heading(frame, activity_heading, "ACTIVITY");
+    activity.render(frame, area, content);
 }
 
 fn rule_text(character: char, width: u16) -> String {
@@ -2208,6 +2272,72 @@ mod settings_layout_tests {
 
     fn row_with(lines: &[String], text: &str) -> usize {
         lines.iter().position(|line| line.contains(text)).unwrap()
+    }
+
+    #[test]
+    fn finished_progress_scrolls_through_all_activity_and_back_to_the_prompt() {
+        let mut activity = ProgressActivity::default();
+        for i in 1..=24 {
+            activity.push(format!("Activity {i}"));
+        }
+        activity.push("");
+        activity.push(FINISHED_PROMPT);
+        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(39, 4)].symbol(), "↑");
+        assert_eq!(buffer[(39, 7)].symbol(), "↓");
+        let rows = lines(&terminal);
+        assert!(rows[5].contains("Activity 24"));
+        assert!(rows[6][..39].trim().is_empty());
+        assert!(rows[7].contains(FINISHED_PROMPT));
+
+        assert!(!activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        for _ in 0..24 {
+            assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
+        }
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .unwrap();
+        let rows = lines(&terminal);
+        assert!(rows[4].contains("Activity 1"));
+        assert!(rows[7].contains("Activity 4"));
+
+        for _ in 0..24 {
+            assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)));
+        }
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .unwrap();
+        assert!(lines(&terminal)[7].contains(FINISHED_PROMPT));
+    }
+
+    #[test]
+    fn progress_output_uses_the_inner_width_and_keeps_a_scrolled_view_on_new_output() {
+        let mut activity = ProgressActivity::default();
+        activity.push("x".repeat(37));
+        for i in 2..=6 {
+            activity.push(format!("Activity {i}"));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity))
+            .unwrap();
+        assert!(lines(&terminal)[7].contains("Activity 6"));
+
+        for _ in 0..2 {
+            activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        }
+        activity.push("New output");
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity))
+            .unwrap();
+        let rows = lines(&terminal);
+        assert_eq!(rows[4].matches('x').count(), 37);
+        assert!(rows[5].contains("Activity 2"));
+        assert!(rows[7].contains("Activity 4"));
     }
 
     fn assert_compact_table(

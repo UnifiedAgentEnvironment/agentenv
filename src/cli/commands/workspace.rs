@@ -57,15 +57,19 @@ fn load(args: &Args) -> Result<i32> {
         },
     };
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
-    let mut progress = console::tui::Progress::start_with_config(
-        "LOAD",
-        &selected.project_id,
-        &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
-        &[
-            "Refresh target from project configuration",
-            "Prepare shell environment",
-        ],
-    )?;
+    let mut progress = if args.quiet {
+        None
+    } else {
+        console::tui::Progress::start_with_config(
+            "LOAD",
+            &selected.project_id,
+            &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
+            &[
+                "Refresh target from project configuration",
+                "Prepare shell environment",
+            ],
+        )?
+    };
     let apply_args = Args {
         json: false,
         quiet: true,
@@ -87,7 +91,7 @@ fn load(args: &Args) -> Result<i32> {
     let mut shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
     if let Some(view) = &mut progress {
         view.note("Shell environment prepared")?;
-        view.complete()?;
+        view.finish_and_wait("Workspace ready to load")?;
     }
     drop(progress);
     if !args.quiet {
@@ -135,6 +139,7 @@ fn unload(args: &Args) -> Result<i32> {
             true,
         );
         workspace_shell::append_report(shell, &mut code, &report);
+        workspace_shell::append_completion(shell, &mut code);
     }
     print!("{code}");
     Ok(0)
