@@ -1,7 +1,7 @@
 use super::guidance;
 use super::mapping::{
     exclude_path, excluded, exclusion, exclusion_for_copy, ignored_specification_paths, link_valid,
-    project_roots, read_copy, specification_links, validate_checkout, validate_checkout_path,
+    project_roots, read_copy, specification_links, validate_checkout_path, validate_target,
 };
 use super::skills;
 use super::state::{CopyRecord, Workspace};
@@ -60,6 +60,10 @@ fn check_workspace(
     if let Err(error) = super::validate_binding(&config, workspace, Some(target)) {
         return Ok((vec![Check::fail("workspace.binding", error.message)], 17));
     }
+    let git = match validate_target(&config, target) {
+        Ok(git) => git,
+        Err(error) => return Ok((vec![Check::fail("repository.origin", error.message)], 17)),
+    };
     let specification_root = config.specification_root(target);
     let specification_error =
         crate::config::specification_directory_plan(&config, specification_root);
@@ -77,11 +81,26 @@ fn check_workspace(
         specification_ok,
         specification_message,
     ));
-    let paths = ignored_specification_paths(&config, target)?;
-    if !paths.is_empty() {
+    let exclude = if git {
+        Some(exclude_path(target)?)
+    } else {
+        None
+    };
+    if git {
+        let paths = ignored_specification_paths(&config, target)?;
+        if !paths.is_empty() {
+            checks.push(Check::skip(
+                "specification.gitExclusions",
+                format!("Git excludes repository-owned specification paths: {}. Review the matching ignore rules.", paths.join(", ")),
+            ));
+        }
+    } else {
         checks.push(Check::skip(
-            "specification.gitExclusions",
-            format!("Git excludes repository-owned specification paths: {}. Review the matching ignore rules.", paths.join(", ")),
+            "repository.gitExclusions",
+            format!(
+                "No Git repository found at {}. Git exclusion checks skipped.",
+                target.display()
+            ),
         ));
     }
     progress("Check repository and workspace state")?;
@@ -97,8 +116,12 @@ fn check_workspace(
     ));
     checks.push(Check::new(
         "repository.origin",
-        validate_checkout(&config, target).is_ok(),
-        "Target Git origin matches project.repository. Correct the origin or project.yaml if this fails.",
+        true,
+        if git {
+            "Target Git worktree matches the project configuration."
+        } else {
+            "Target directory matches the project configuration."
+        },
     ));
     let roots = match project_roots(&config, target) {
         Ok(roots) => roots,
@@ -135,19 +158,21 @@ fn check_workspace(
             super::available_profiles(&available, profiles::activate(&config, &catalog)?)
         }
     };
-    let planned =
-        guidance::plan(&available, &roots, &resolved, &active_profiles).map_err(|mut error| {
+    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git).map_err(
+        |mut error| {
             error.code = 17;
             error
-        })?;
-    match super::hook_settings::plan(&available, target, &active_profiles, workspace) {
+        },
+    )?;
+    match super::hook_settings::plan(&available, target, &active_profiles, workspace, git) {
         Ok(plan) => {
             let mut current = plan.ownership == workspace.hook_settings
                 && plan.legacy.is_none()
                 && plan.files.iter().all(|file| file.before == file.after);
-            let exclude = exclude_path(target)?;
-            for relative in &plan.exclusions {
-                current &= excluded(&exclude, &exclusion_for_copy(relative)?)?;
+            if let Some(exclude) = &exclude {
+                for relative in &plan.exclusions {
+                    current &= excluded(exclude, &exclusion_for_copy(relative)?)?;
+                }
             }
             checks.push(Check::new("hooks.settings", current, "Native project hook settings match the selection. Run agentenv apply to reconcile drift."));
         }
@@ -177,17 +202,18 @@ fn check_workspace(
             ));
         }
     }
-    let exclude = exclude_path(target)?;
     progress("Compare managed files and links")?;
     for link in &expected {
-        let ok = link_valid(link)
-            && validate_checkout_path(&link.target, &link.relative, target).is_ok()
-            && excluded(&exclude, &exclusion(&link.relative)?)?;
+        let mut ok = link_valid(link)
+            && validate_checkout_path(&link.target, &link.relative, target, git).is_ok();
+        if let Some(exclude) = &exclude {
+            ok &= excluded(exclude, &exclusion(&link.relative)?)?;
+        }
         checks.push(Check::new(
             format!("link.{}", link.relative.display()),
             ok,
             format!(
-                "Managed link {} points to {} and is Git-excluded. Run agentenv apply if it fails.",
+                "Managed link {} points to {}. Run agentenv apply if it fails.",
                 link.target.display(),
                 link.source.display()
             ),
@@ -209,19 +235,21 @@ fn check_workspace(
         };
         #[cfg(not(unix))]
         let executable = true;
-        let ok = validate_checkout_path(&file.path, relative, target).is_ok()
-            && excluded(&exclude, &exclusion_for_copy(relative)?)?
+        let mut ok = validate_checkout_path(&file.path, relative, target, git).is_ok()
             && read_copy(&file.path)
                 .ok()
                 .flatten()
                 .is_some_and(|bytes| file.matches(&bytes))
             && executable;
+        if let Some(exclude) = &exclude {
+            ok &= excluded(exclude, &exclusion_for_copy(relative)?)?;
+        }
         checks.push(Check::new(
             format!("copy.{}", relative.display()), ok,
-            format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentenv apply if it fails.", file.path.display()),
+            format!("Managed copy {} matches its source. Review the file and run agentenv apply if it fails.", file.path.display()),
         ));
     }
-    if let Some(hooks_path) = &workspace.git_hooks_path {
+    if let Some(hooks_path) = workspace.git_hooks_path.as_ref().filter(|_| git) {
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(target)

@@ -25,6 +25,7 @@ pub(super) fn plan(
     root: &Path,
     active: &[ActiveProfile],
     workspace: &Workspace,
+    git: bool,
 ) -> Result<Plan> {
     let mut ownership = workspace.hook_settings.clone();
     let mut files = Vec::new();
@@ -71,7 +72,7 @@ pub(super) fn plan(
         };
         ownership.claude = owned;
         ownership.claude_created = created && !desired.is_empty();
-        if ownership.claude_created && !tracked(root, Path::new(".claude/settings.json"))? {
+        if git && ownership.claude_created && !tracked(root, Path::new(".claude/settings.json"))? {
             exclusions.push(PathBuf::from(".claude/settings.json"));
         }
         files.push(Edit {
@@ -107,7 +108,7 @@ pub(super) fn plan(
         };
         ownership.codex = owned;
         ownership.codex_created = created && !desired.is_empty();
-        if ownership.codex_created && !tracked(root, Path::new(".codex/config.toml"))? {
+        if git && ownership.codex_created && !tracked(root, Path::new(".codex/config.toml"))? {
             exclusions.push(PathBuf::from(".codex/config.toml"));
         }
         files.push(Edit {

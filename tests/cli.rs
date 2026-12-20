@@ -2155,6 +2155,53 @@ fn local_repository_uses_source_without_cloning() {
     assert!(!unused_target.exists());
 }
 
+#[test]
+fn apply_previews_and_reconciles_a_local_target_without_git() {
+    let f = Fixture::new(false);
+    let target = f._tmp.path().join("local-code");
+    fs::create_dir(&target).unwrap();
+    let existing = target.join("README.md");
+    fs::write(&existing, "Project owned\n").unwrap();
+
+    let remote_apply = f.run(
+        &f.private,
+        &["--json", "apply", "--target", target.to_str().unwrap()],
+    );
+    assert_eq!(remote_apply.status.code(), Some(11));
+    assert!(!target.join("AGENTS.md").exists());
+
+    let manifest = manifest_text(&f).replace(
+        "type: github\n    source: acme/demo\n    ref: main",
+        "type: local\n    source: ../local-code",
+    );
+    f.write_manifest(&format!("specificationLocation: code\n{manifest}"));
+    let target = agentenv::config::canonical(&target).unwrap();
+    let warning = format!(
+        "Could not add generated files to exclusion info. No Git repository found at {}.",
+        target.display()
+    );
+    let preview = f.json(&f.private, &["--json", "apply", "--dry-run"]);
+    assert_eq!(preview["warnings"], serde_json::json!([warning]));
+    assert!(!target.join("AGENTS.md").exists());
+    assert!(!target.join("openspec").exists());
+
+    let applied = f.json(&f.private, &["--json", "apply"]);
+    assert_eq!(applied["warnings"], serde_json::json!([warning]));
+    assert!(target.join("AGENTS.md").is_file());
+    assert!(target.join("openspec/specs").is_dir());
+    assert!(!target.join(".git").exists());
+    assert_eq!(fs::read_to_string(existing).unwrap(), "Project owned\n");
+
+    let doctor = f.json(&target, &["--json", "doctor"]);
+    assert_eq!(doctor["status"], "valid");
+    assert!(doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| { check["id"] == "repository.gitExclusions" && check["status"] == "SKIP" }));
+    assert!(f.run_loaded(&target, &["start", "codex"]).status.success());
+}
+
 fn create_skill(path: &Path, name: &str, body: &str) {
     fs::create_dir_all(path).unwrap();
     fs::write(
@@ -2528,6 +2575,45 @@ fn profile_fixture() -> Fixture {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentenv"), f.bin.join("agentenv")).unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn single_directory_applies_ai_hooks_and_defers_git_hooks_until_git_is_initialized() {
+    let f = profile_fixture();
+    for path in ["frontend", "backend"] {
+        fs::create_dir(f.private.join(path)).unwrap();
+    }
+    let manifest = manifest_text(&f).replace(
+        "  repository:\n    type: github\n    source: acme/demo\n    ref: main\n",
+        "",
+    );
+    f.write_manifest(&format!("projectLayout: single\n{manifest}"));
+    let root = &f.private;
+
+    let applied = f.json(root, &["--json", "apply"]);
+    let warnings = applied["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().any(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Skipped configured Git hooks")));
+    assert!(root.join("AGENTS.md").is_file());
+    assert!(root.join(".codex/hooks.json").is_file());
+    assert!(root.join(".codex/config.toml").is_file());
+    assert!(!root.join(".git").exists());
+    assert!(!root.join(".agentenv/git-hooks").exists());
+    assert_eq!(f.json(root, &["--json", "doctor"])["status"], "valid");
+
+    git_fixture(root, &["init", "-q"]);
+    let applied = f.json(root, &["--json", "apply"]);
+    assert_eq!(applied["warnings"], serde_json::json!([]));
+    assert!(root.join(".agentenv/git-hooks/pre-commit").is_file());
+    assert!(fs::read_to_string(root.join(".git/info/exclude"))
+        .unwrap()
+        .lines()
+        .any(|line| line == "/.agentenv/git-hooks/"));
+    assert_eq!(f.json(root, &["--json", "doctor"])["status"], "valid");
 }
 
 #[cfg(unix)]

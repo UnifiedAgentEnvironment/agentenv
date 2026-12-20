@@ -228,6 +228,7 @@ pub(super) fn plan(
     roots: &[PathBuf],
     resolved: &Resolved,
     active_profiles: &[profiles::ActiveProfile],
+    git: bool,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut artifacts = BTreeMap::new();
     if config.manifest.agents.is_empty() && documentation_guidance(config).is_empty() {
@@ -373,7 +374,11 @@ pub(super) fn plan(
             }
         }
     }
+    let git_hooks = roots[0].join(".agentenv/git-hooks");
     for (path, bytes) in profiles::hook_artifacts(config, roots, active_profiles)? {
+        if !git && path.starts_with(&git_hooks) {
+            continue;
+        }
         if artifacts.insert(path.clone(), bytes).is_some() {
             return Err(err(
                 14,

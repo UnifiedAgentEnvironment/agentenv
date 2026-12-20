@@ -4,13 +4,13 @@
 
 ## Purpose
 
-Connect one private project to one local Git checkout without copying private instructions into the public repository. The CLI syntax is `agentenv apply [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]`.
+Connect one private project to a local target directory or Git checkout without committing private instructions to the public repository. The CLI syntax is `agentenv apply [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]`.
 
 ## Requirements
 
 ### Requirement: Select and validate a code checkout
 
-Apply SHALL load the named, selected, or current project config and resolve one target according to its layout. Single Repository SHALL use the config directory as the root of an existing Git worktree. Split layouts SHALL use a distinct Git repository. An existing registration SHALL retain its bound target and recorded layout, including in noninteractive and JSON mode.
+Apply SHALL load the named, selected, or current project config and resolve one target according to its layout. Single Repository SHALL use the config directory. Split layouts SHALL use a distinct target, and Git-backed sources SHALL use a separate Git worktree. An existing registration SHALL retain its bound target and recorded layout, including in noninteractive and JSON mode.
 
 #### Scenario: Select a target for a split layout
 
@@ -22,6 +22,13 @@ Apply SHALL load the named, selected, or current project config and resolve one 
 
 - **WHEN** the split project has `project.repository.type: local`
 - **THEN** apply uses the resolved Source directory directly, without cloning, checking out a revision, or requiring a separate target
+
+#### Scenario: Apply to a local directory without Git
+
+- **WHEN** a Single Repository project or a split project with a `local` source has an existing target directory without a Git worktree
+- **THEN** apply reconciles the supported files, links, skills, and agent settings and warns that it skipped Git exclusions
+- **AND** apply skips Git hooks and continues to configure AI hooks
+- **AND** doctor checks the resulting workspace and skips Git exclusion checks
 
 #### Scenario: Reject checkout rebinding
 

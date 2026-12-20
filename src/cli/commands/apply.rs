@@ -160,7 +160,13 @@ pub(super) fn run_with_prepared_sources(
                 None => Ok(()),
             }
         })?;
-    changes.extend(copy_changes);
+    record_changes(
+        args,
+        &mut progress,
+        copy_changes,
+        &mut changes,
+        &mut warnings,
+    )?;
     if let Some(view) = &mut progress {
         view.note(format!("{} managed changes", changes.len()))?;
         view.advance()?;
@@ -203,18 +209,15 @@ pub(super) fn run_with_prepared_sources(
             view.advance()?;
         }
     } else {
-        for change in runtime::prepare_workspace_with_sources(&updated, &config, true, prepared)? {
-            if let Some(warning) = change.strip_prefix("Warning: ") {
-                if let Some(view) = &mut progress {
-                    view.note(change.clone())?;
-                } else if !args.json && !args.quiet {
-                    eprintln!("{change}");
-                }
-                warnings.push(warning.to_owned());
-            } else {
-                changes.push(change);
-            }
-        }
+        let runtime_changes =
+            runtime::prepare_workspace_with_sources(&updated, &config, true, prepared)?;
+        record_changes(
+            args,
+            &mut progress,
+            runtime_changes,
+            &mut changes,
+            &mut warnings,
+        )?;
         if let Some(view) = &mut progress {
             view.note("Agent homes and marketplaces refreshed")?;
             view.advance()?;
@@ -266,4 +269,26 @@ pub(super) fn run_with_prepared_sources(
         0,
     );
     Ok(0)
+}
+
+fn record_changes(
+    args: &Args,
+    progress: &mut Option<console::tui::Progress>,
+    entries: Vec<String>,
+    changes: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    for entry in entries {
+        if let Some(warning) = entry.strip_prefix("Warning: ") {
+            if let Some(view) = progress {
+                view.note(entry.clone())?;
+            } else if !args.json && !args.quiet {
+                eprintln!("{entry}");
+            }
+            warnings.push(warning.to_owned());
+        } else {
+            changes.push(entry);
+        }
+    }
+    Ok(())
 }

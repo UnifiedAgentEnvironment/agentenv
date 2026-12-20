@@ -189,7 +189,49 @@ fn git_directory(path: &Path, arg: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn validate_checkout(config: &Config, target: &Path) -> Result<()> {
-    if git_directory(target, "--show-toplevel")?.as_deref() != Some(target) {
+    validate_target(config, target).map(|_| ())
+}
+
+fn git_worktree(path: &Path) -> Result<Option<PathBuf>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| err(11, format!("Cannot run Git: {error}")))?;
+    if output.status.success() {
+        let value = String::from_utf8_lossy(&output.stdout);
+        return canonical(Path::new(value.trim_end_matches(['\r', '\n']))).map(Some);
+    }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    if detail.starts_with("fatal: not a git repository") && !exists(&path.join(".git"))? {
+        return Ok(None);
+    }
+    Err(err(
+        11,
+        format!(
+            "Cannot find the Git worktree for {}: {}",
+            path.display(),
+            detail.trim()
+        ),
+    ))
+}
+
+/// A local target may be a regular directory. Git-backed sources still require a worktree root.
+pub(super) fn validate_target(config: &Config, target: &Path) -> Result<bool> {
+    if !target.is_dir() {
+        return Err(err(
+            11,
+            format!("Setup target {} must be a directory", target.display()),
+        ));
+    }
+    let worktree = git_worktree(target)?;
+    let local = crate::config::local_repository(config)?;
+    let git = worktree.is_some();
+    if worktree.as_deref().is_some_and(|root| root != target)
+        || (!git && config.manifest.layout != ProjectLayout::Single && local.is_none())
+    {
         return Err(err(
             11,
             format!(
@@ -198,10 +240,16 @@ pub fn validate_checkout(config: &Config, target: &Path) -> Result<()> {
             ),
         ));
     }
-    repository_matches(target, config)
+    repository_matches(target, config, git, local.as_deref())?;
+    Ok(git)
 }
 
-pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
+fn repository_matches(
+    target: &Path,
+    config: &Config,
+    git: bool,
+    local: Option<&Path>,
+) -> Result<()> {
     if config.manifest.layout == ProjectLayout::Single {
         return if target == config.root {
             Ok(())
@@ -221,7 +269,11 @@ pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
             "Dual Repository requires a target separate from the config directory.",
         ));
     }
-    if let Some(config_git) = git_directory(&config.root, "--git-common-dir")? {
+    if let Some(config_git) = if git {
+        git_directory(&config.root, "--git-common-dir")?
+    } else {
+        None
+    } {
         if git_directory(target, "--git-common-dir")?.as_ref() == Some(&config_git) {
             return Err(err(11, "Dual Repository requires separate Git repositories. Config and target share a Git common directory."));
         }
@@ -234,7 +286,7 @@ pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
             }
         }
     }
-    if let Some(local) = crate::config::local_repository(config)? {
+    if let Some(local) = local {
         if target != local {
             return Err(err(
                 11,
@@ -500,30 +552,9 @@ pub(super) fn excluded(path: &Path, entry: &str) -> Result<bool> {
 }
 
 pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(config_root)
-        .args(["rev-parse", "--show-toplevel"])
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        if detail.starts_with("fatal: not a git repository") {
-            return Ok(());
-        }
-        return Err(err(
-            11,
-            format!(
-                "Cannot find the Git worktree for {}: {}",
-                config_root.display(),
-                detail.trim()
-            ),
-        ));
-    }
-    let root = canonical(Path::new(
-        String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']),
-    ))?;
+    let Some(root) = git_worktree(config_root)? else {
+        return Ok(());
+    };
     let relative = config_root.strip_prefix(&root).map_err(|_| {
         err(
             11,
@@ -697,9 +728,14 @@ pub(crate) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path) -> Result<()> {
+pub(super) fn validate_checkout_path(
+    path: &Path,
+    relative: &Path,
+    target: &Path,
+    git: bool,
+) -> Result<()> {
     validate_parent(path, target)?;
-    if tracked(target, relative)? {
+    if git && tracked(target, relative)? {
         return Err(err(
             14,
             format!(
@@ -711,8 +747,8 @@ pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path
     Ok(())
 }
 
-fn validate_link(link: &Link, old: &[Link], target: &Path) -> Result<()> {
-    validate_checkout_path(&link.target, &link.relative, target)?;
+fn validate_link(link: &Link, old: &[Link], target: &Path, git: bool) -> Result<()> {
+    validate_checkout_path(&link.target, &link.relative, target, git)?;
     if exists(&link.target)?
         && !old
             .iter()
@@ -875,11 +911,8 @@ pub fn apply_with_sources(
     progress("Loading project configuration")?;
     let config = load(&workspace.config_root)?;
     let target = canonical(target)?;
-    if !target.is_dir() {
-        return Err(err(11, "Setup target must be a directory"));
-    }
     validate_binding(&config, workspace, Some(&target))?;
-    validate_checkout(&config, &target)?;
+    let git = validate_target(&config, &target)?;
     let _guard = if dry_run {
         None
     } else {
@@ -904,10 +937,14 @@ pub fn apply_with_sources(
             directory.display()
         ));
     }
-    for path in ignored_specification_paths(&config, &target)? {
-        changes.push(format!(
-            "Git excludes the repository-owned specification path {path}"
-        ));
+    if git {
+        for path in ignored_specification_paths(&config, &target)? {
+            changes.push(format!(
+                "Git excludes the repository-owned specification path {path}"
+            ));
+        }
+    } else {
+        changes.push(format!("Warning: Could not add generated files to exclusion info. No Git repository found at {}.", target.display()));
     }
     progress("Resolving project paths and profiles")?;
     let roots = project_roots(&config, &target)?;
@@ -952,20 +989,30 @@ pub fn apply_with_sources(
         )
     };
     progress("Planning managed files and links")?;
-    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
-    let native_plan = super::hook_settings::plan(&available, &target, &active_profiles, workspace)?;
+    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)?;
+    let native_plan =
+        super::hook_settings::plan(&available, &target, &active_profiles, workspace, git)?;
     crate::runtime::preflight_hooks(&config, &target, &active_profiles)?;
     let hooks_path = planned
         .keys()
         .any(|path| path.starts_with(target.join(".agentenv/git-hooks")))
         .then(|| target.join(".agentenv/git-hooks"));
-    git_hooks_preflight(
-        &target,
-        workspace.git_hooks_path.as_deref(),
-        hooks_path.as_deref(),
-    )?;
+    if git {
+        git_hooks_preflight(
+            &target,
+            workspace.git_hooks_path.as_deref(),
+            hooks_path.as_deref(),
+        )?;
+    } else if active_profiles
+        .iter()
+        .any(|profile| profile.hooks.iter().any(|hook| hook.starts_with("git:")))
+    {
+        changes.push(
+            "Warning: Skipped configured Git hooks because the target has no Git repository."
+                .into(),
+        );
+    }
     let desired = specification_links(&config, &roots, &target);
-    let exclude = exclude_path(&target)?;
     if dry_run {
         for scope in &resolved.selections {
             changes.push(format!(
@@ -979,13 +1026,15 @@ pub fn apply_with_sources(
     for relative in &native_plan.exclusions {
         exclusions.insert(exclusion_for_copy(relative)?);
     }
-    if config.manifest.layout == ProjectLayout::Single {
+    if git && config.manifest.layout == ProjectLayout::Single {
         exclusions.insert("/.agents/".into());
     }
     progress("Comparing managed links")?;
     for link in &desired {
-        validate_link(link, &workspace.links, &target)?;
-        exclusions.insert(exclusion(&link.relative)?);
+        validate_link(link, &workspace.links, &target, git)?;
+        if git {
+            exclusions.insert(exclusion(&link.relative)?);
+        }
         if !link_valid(link) {
             changes.push(format!(
                 "link {} -> {}",
@@ -1000,7 +1049,7 @@ pub fn apply_with_sources(
         .filter(|old| !desired.contains(old))
         .collect();
     for link in &stale_links {
-        validate_link(link, &workspace.links, &target)?;
+        validate_link(link, &workspace.links, &target, git)?;
         if exists(&link.target)? {
             changes.push(format!(
                 "Remove stale managed link {}",
@@ -1031,7 +1080,7 @@ pub fn apply_with_sources(
             .iter()
             .any(|link| path.starts_with(&link.target) && link_matches(link));
         let previous = if replacing_link {
-            if tracked(&target, relative)? {
+            if git && tracked(&target, relative)? {
                 return Err(err(
                     14,
                     format!("Destination {} is tracked by Git.", path.display()),
@@ -1039,7 +1088,7 @@ pub fn apply_with_sources(
             }
             None
         } else {
-            validate_checkout_path(path, relative, &target)?;
+            validate_checkout_path(path, relative, &target, git)?;
             read_copy(path)?
         };
         if let Some(data) = &previous {
@@ -1071,7 +1120,9 @@ pub fn apply_with_sources(
         {
             changes.push(format!("Restore executable permission {}", path.display()));
         }
-        exclusions.insert(exclusion_for_copy(relative)?);
+        if git {
+            exclusions.insert(exclusion_for_copy(relative)?);
+        }
     }
     for file in &native_plan.files {
         if desired
@@ -1118,7 +1169,7 @@ pub fn apply_with_sources(
             .path
             .strip_prefix(&target)
             .map_err(|_| err(14, "Recorded copy escapes checkout."))?;
-        validate_checkout_path(&stale.path, relative, &target)?;
+        validate_checkout_path(&stale.path, relative, &target, git)?;
         let previous = read_copy(&stale.path)?;
         if let Some(data) = &previous {
             if !stale.matches(data) {
@@ -1141,15 +1192,21 @@ pub fn apply_with_sources(
             });
         }
     }
-    let preserve_stale_exclusions =
-        !workspace.exclusions.is_subset(&exclusions) && shared_exclusions(&target);
-    let (exclude_edit, owned_exclusions) = updated_exclusions(
-        &exclude,
-        &exclusions,
-        &workspace.exclusions,
-        preserve_stale_exclusions,
-        &mut changes,
-    )?;
+    let (exclude_edit, owned_exclusions) = if git {
+        let exclude = exclude_path(&target)?;
+        let preserve_stale =
+            !workspace.exclusions.is_subset(&exclusions) && shared_exclusions(&target);
+        let (edit, owned) = updated_exclusions(
+            &exclude,
+            &exclusions,
+            &workspace.exclusions,
+            preserve_stale,
+            &mut changes,
+        )?;
+        (Some(edit), owned)
+    } else {
+        (None, BTreeSet::new())
+    };
 
     let mut updated = workspace.clone();
     updated.repository_source = repository_source(&config)?;
@@ -1179,7 +1236,7 @@ pub fn apply_with_sources(
     progress("Removing stale managed links")?;
     for stale in stale_links {
         progress(&format!("Reconciling link {}", stale.target.display()))?;
-        validate_link(stale, &workspace.links, &target)?;
+        validate_link(stale, &workspace.links, &target, git)?;
         if link_matches(stale) {
             remove_link(stale)?;
         }
@@ -1200,7 +1257,7 @@ pub fn apply_with_sources(
         if native_plan.files.iter().any(|file| file.path == edit.path) {
             validate_parent(&edit.path, &target)?;
         } else {
-            validate_checkout_path(&edit.path, relative, &target)?;
+            validate_checkout_path(&edit.path, relative, &target, git)?;
         }
         if let Some(next) = &edit.next {
             write_copy(&edit.path, next, edit.previous.as_deref())?;
@@ -1267,22 +1324,26 @@ pub fn apply_with_sources(
             save(&applied)?;
         }
     }
-    if exclude_edit.next != exclude_edit.previous {
-        progress("Updating .git/info/exclude")?;
-        if let Some(next) = &exclude_edit.next {
-            write_copy(
-                &exclude_edit.path,
-                next.as_bytes(),
-                exclude_edit.previous.as_deref().map(str::as_bytes),
-            )?;
+    if let Some(edit) = exclude_edit {
+        if edit.next != edit.previous {
+            progress("Updating .git/info/exclude")?;
+            if let Some(next) = &edit.next {
+                write_copy(
+                    &edit.path,
+                    next.as_bytes(),
+                    edit.previous.as_deref().map(str::as_bytes),
+                )?;
+            }
         }
     }
-    progress("Updating Git hook configuration")?;
-    git_hooks_apply(
-        &target,
-        workspace.git_hooks_path.as_deref(),
-        updated.git_hooks_path.as_deref(),
-    )?;
+    if git {
+        progress("Updating Git hook configuration")?;
+        git_hooks_apply(
+            &target,
+            workspace.git_hooks_path.as_deref(),
+            updated.git_hooks_path.as_deref(),
+        )?;
+    }
     save(&updated)?;
     Ok((updated, changes))
 }
