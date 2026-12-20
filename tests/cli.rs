@@ -331,6 +331,56 @@ fn local_marketplace_catalog_exposes_indexed_configuration_choices() {
     assert!(info.skills.contains(&"review".into()));
 }
 
+#[cfg(unix)]
+#[test]
+fn remote_marketplace_without_agentenv_catalog_can_be_fetched_and_registered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    let market = f.private.join("market");
+    fs::create_dir_all(market.join(".agents/plugins")).unwrap();
+    fs::write(
+        market.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"native-market","plugins":[{"name":"formatter"}]}"#,
+    )
+    .unwrap();
+    git_fixture(&market, &["init", "-q"]);
+    commit_fixture(&market);
+    let source = format!("file://{}", market.display()).replace(' ', "%20");
+    f.write_manifest(&manifest_text(&f).replace(
+        "marketplaces: []",
+        &format!("marketplaces:\n  - {{type: remote, source: {source}, agentenv: true, agents: [codex]}}"),
+    ));
+    let codex = f.bin.join("codex");
+    fs::write(
+        &codex,
+        "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let info = agentenv::console::catalog::fetch(&f.private, "remote", &source, None, None);
+    assert_eq!(info.status, "Ready", "{:?}", info.output);
+    assert_eq!(info.plugins, vec![("formatter".into(), "formatter".into())]);
+    assert!(info.profiles.is_empty());
+
+    let applied = f.apply();
+    assert!(applied["changes"]
+        .to_string()
+        .contains("Registered codex marketplace 'native-market'"));
+    assert_eq!(applied["warnings"], serde_json::json!([]));
+    let doctor = f.json(&f.repo, &["--json", "doctor"]);
+    assert_eq!(doctor["status"], "valid");
+    assert!(doctor["checks"].as_array().unwrap().iter().any(|check| {
+        check["status"] == "SKIP"
+            && check["mandatory"] == false
+            && check["message"].as_str().is_some_and(|message| {
+                message.contains("Marketplace does not contain AgentEnv configuration, skipped")
+                    && message.contains(&source)
+            })
+    }));
+}
+
 #[test]
 fn documentation_and_project_version_are_applied_from_manifest() {
     let f = Fixture::new(false);
@@ -2478,6 +2528,45 @@ fn profile_fixture() -> Fixture {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentenv"), f.bin.join("agentenv")).unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_preserves_profile_selections_when_an_agentenv_catalog_is_removed() {
+    let f = profile_fixture();
+    let market = f.private.join("market/.agentenv");
+    let catalog = market.join("marketplace.yaml");
+    let profile = market.join("profiles/java/profile.yaml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("activation: forced", "activation: optional"),
+    )
+    .unwrap();
+    let selections = f.private.join(".agentenv/selections.yaml");
+    let selected = "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: java\n    scope: .\n";
+    fs::write(&selections, selected).unwrap();
+
+    f.apply();
+    let instructions = f.repo.join("AGENTS.md");
+    assert!(fs::read_to_string(&instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
+
+    let contents = fs::read(&catalog).unwrap();
+    fs::remove_file(&catalog).unwrap();
+    f.apply();
+    assert!(!fs::read_to_string(&instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
+    assert_eq!(fs::read_to_string(&selections).unwrap(), selected);
+
+    fs::write(catalog, contents).unwrap();
+    f.apply();
+    assert!(fs::read_to_string(instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
 }
 
 #[cfg(unix)]

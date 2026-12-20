@@ -428,14 +428,20 @@ pub(crate) fn optional_profile_file(path: &Path, root: &Path) -> Result<Option<S
 }
 
 pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
-    catalog_with_sources(config, None)
+    Ok(catalog_with_sources(config, None)?.profiles)
 }
 
-fn catalog_with_sources(
+#[derive(Default)]
+pub(crate) struct Catalog {
+    profiles: Vec<Profile>,
+    pub skipped_marketplaces: BTreeSet<String>,
+}
+
+pub(crate) fn catalog_with_sources(
     config: &Config,
     sources: Option<&crate::sources::PreparedSources>,
-) -> Result<Vec<Profile>> {
-    let mut profiles = Vec::new();
+) -> Result<Catalog> {
+    let mut catalog = Catalog::default();
     for entry in config
         .manifest
         .marketplaces
@@ -456,8 +462,12 @@ fn catalog_with_sources(
         };
         let base = root.join(".agentenv");
         let catalog_file = root.join(MARKETPLACE_CATALOG);
-        regular_file(&catalog_file, &root)?;
-        let index: CatalogFile = yaml(&catalog_file)?;
+        let Some(text) = optional_profile_file(&catalog_file, &root)? else {
+            catalog.skipped_marketplaces.insert(entry.source.clone());
+            continue;
+        };
+        let index: CatalogFile = serde_yaml::from_str(&text)
+            .map_err(|error| err(11, format!("Invalid {}: {error}", catalog_file.display())))?;
         validate_catalog(&index, &catalog_file)?;
         for agent in ["codex", "claude-code"] {
             let (instructions, settings) = agent_filenames(agent).expect("supported agent");
@@ -539,7 +549,7 @@ fn catalog_with_sources(
                     ));
                 }
             }
-            profiles.push(Profile {
+            catalog.profiles.push(Profile {
                 marketplace: entry.source.clone(),
                 agents: entry.agents.clone(),
                 id,
@@ -551,7 +561,7 @@ fn catalog_with_sources(
                 description: profile.description,
                 activation: profile.activation,
                 agent_files,
-                catalog_order: profiles.len(),
+                catalog_order: catalog.profiles.len(),
                 ai_hooks: profile.ai_hooks,
                 git_hooks: profile.git_hooks,
                 command_rules: profile.command_rules,
@@ -559,7 +569,7 @@ fn catalog_with_sources(
             });
         }
     }
-    Ok(profiles)
+    Ok(catalog)
 }
 
 pub fn selection_path(config: &Config) -> PathBuf {
@@ -782,11 +792,16 @@ pub(crate) fn active_with_sources(
     config: &Config,
     sources: Option<&crate::sources::PreparedSources>,
 ) -> Result<Vec<ActiveProfile>> {
-    let profiles = catalog_with_sources(config, sources)?;
+    let catalog = catalog_with_sources(config, sources)?;
+    activate(config, &catalog)
+}
+
+pub(crate) fn activate(config: &Config, catalog: &Catalog) -> Result<Vec<ActiveProfile>> {
+    let profiles = &catalog.profiles;
     let selected = selections(config)?;
     let mut active = Vec::new();
     let mut known = BTreeMap::new();
-    for p in &profiles {
+    for p in profiles {
         known.insert((p.marketplace.as_str(), p.id.as_str()), p);
     }
     for p in profiles
@@ -807,8 +822,16 @@ pub(crate) fn active_with_sources(
         });
     }
     for selection in selected {
-        let p = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
-            .ok_or_else(|| err(11, format!("Selected profile {} from {} is missing. Run agentenv config to revise private selections.", selection.profile, selection.marketplace)))?;
+        let Some(p) = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
+        else {
+            if catalog
+                .skipped_marketplaces
+                .contains(&selection.marketplace)
+            {
+                continue;
+            }
+            return Err(err(11, format!("Selected profile {} from {} is missing. Run agentenv config to revise private selections.", selection.profile, selection.marketplace)));
+        };
         if p.activation == Activation::Forced {
             if selection.scope == "." {
                 continue;

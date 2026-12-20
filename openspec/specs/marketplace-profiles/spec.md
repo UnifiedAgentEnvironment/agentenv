@@ -12,6 +12,13 @@ An explicitly opted-in Marketplace may publish conformance profiles containing t
 
 AgentEnv SHALL load `.agentenv/marketplace.yaml` only when the Marketplace entry opts into profile catalog loading with `agentenv: true`. The catalog SHALL include `apiVersion: uae@v2`, a valid stable Marketplace `id`, and `profiles`; its optional `name` SHALL default to the ID when absent or empty. AgentEnv SHALL validate these fields, resolve catalog paths relative to `.agentenv/`, require each declared profile ID to match the referenced profile, and reject catalog files, profile files, or assets that escape the Marketplace root. Marketplace profile selections SHALL continue to use the project manifest's Marketplace source identity. It SHALL accept `local`, `github`, and `remote` Marketplace sources.
 
+#### Scenario: An opted-in Marketplace has no AgentEnv catalog
+
+- **WHEN** an available Marketplace source contains no `.agentenv/marketplace.yaml`
+- **THEN** Marketplace fetch and apply SHALL continue, including native Marketplace registration when enabled
+- **AND** apply SHALL skip that Marketplace's profile selections and preserve the saved selections
+- **AND** doctor SHALL report `Marketplace does not contain AgentEnv configuration, skipped` without counting it as a failure
+
 Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY set `plugins: false`. A Marketplace entry SHALL enable at least one of plugin registration or profile loading. Organization-wide settings SHALL be provided through a Marketplace with `agentenv: true` and forced profiles, without a separate `organization` manifest field.
 
 ### Requirement: Merge agent default configuration

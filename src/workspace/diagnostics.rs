@@ -120,10 +120,19 @@ fn check_workspace(
     let active_profiles = if matches!(mode, skills::ResolveMode::Installed(_)) {
         workspace.active_profiles.clone()
     } else {
+        let catalog = profiles::catalog_with_sources(&config, None)?;
+        for (index, marketplace) in catalog.skipped_marketplaces.iter().enumerate() {
+            checks.push(Check::skip(
+                format!("marketplace.agentenv.{index}"),
+                format!(
+                    "Marketplace does not contain AgentEnv configuration, skipped: {marketplace}"
+                ),
+            ));
+        }
         if available.manifest.agents.is_empty() {
             Vec::new()
         } else {
-            super::available_profiles(&available, profiles::active(&config)?)
+            super::available_profiles(&available, profiles::activate(&config, &catalog)?)
         }
     };
     let planned =

@@ -35,8 +35,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     })?;
     if let Some(view) = &mut progress {
         let failed = checks.iter().filter(|c| c.status == "FAIL").count();
-        for check in checks.iter().filter(|check| check.status == "FAIL") {
-            view.note(format!("FAIL {} · {}", check.id, check.message))?;
+        for check in checks
+            .iter()
+            .filter(|check| check.status == "FAIL" || check.id.starts_with("marketplace.agentenv."))
+        {
+            view.note(format!("{} {} · {}", check.status, check.id, check.message))?;
         }
         let status = if failed == 0 {
             format!("{} checks · all passed", checks.len())

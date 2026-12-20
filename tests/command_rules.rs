@@ -29,7 +29,7 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
-fn marketplace_catalog_requires_the_new_filename() {
+fn marketplace_catalog_ignores_the_legacy_filename_and_rejects_invalid_yaml() {
     let temp = fixture();
     let config = config::validate_text(&temp.path().join("project"), MANIFEST).unwrap();
     assert!(profiles::catalog(&config).is_ok());
@@ -39,6 +39,10 @@ fn marketplace_catalog_requires_the_new_filename() {
         directory.join("config.yaml"),
     )
     .unwrap();
+    assert!(profiles::catalog(&config).unwrap().is_empty());
+    assert!(profiles::active(&config).unwrap().is_empty());
+
+    write(&directory.join("marketplace.yaml"), "profiles: [");
     let error = profiles::catalog(&config).unwrap_err();
     assert!(error.message.contains("marketplace.yaml"), "{error}");
 }
