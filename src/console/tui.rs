@@ -2248,7 +2248,10 @@ mod settings_layout_tests {
                 );
             }
             for (index, expected) in column_widths.iter().enumerate() {
-                assert_eq!(positions[index + 1] - positions[index], expected + spacing);
+                assert_eq!(
+                    positions[index + 1] - positions[index],
+                    expected + 1 + spacing
+                );
             }
         }
     }

@@ -1,6 +1,6 @@
 //! Shared rendering for configuration tables.
 use super::selection::checkbox;
-use super::table_layout::{aligned_rows, column_widths};
+use super::table_layout::{aligned_rows, column_widths, COLUMN_PADDING};
 use super::tui::{config_panel_body, config_scrollbar, LIME, PANEL, TEAL, TEXT};
 use crate::ui::theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -246,7 +246,10 @@ fn render_config_grid_table<const N: usize>(
         let mut remaining =
             usize::from(content.width).saturating_sub(spacing + minimums[N - 1].min(12));
         for i in 0..N - 1 {
-            let reserve: usize = minimums[i + 1..N - 1].iter().sum();
+            let reserve: usize = minimums[i + 1..N - 1]
+                .iter()
+                .map(|width| width + COLUMN_PADDING)
+                .sum();
             let desired = match widths[i] {
                 Constraint::Length(width) => usize::from(width),
                 _ => 0,
