@@ -14,6 +14,14 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     run_with_prepared_sources(args, None)
 }
 
+fn workspace_label<'a>(name: &'a str, id: &'a str) -> &'a str {
+    if name.trim().is_empty() {
+        id
+    } else {
+        name
+    }
+}
+
 pub(super) fn run_with_prepared_sources(
     args: &Args,
     prepared: Option<&PreparedSources>,
@@ -95,7 +103,7 @@ pub(super) fn run_reporting(
     let mut owned_view = if inherited_view.is_none() && !args.json && !args.quiet {
         console::tui::Progress::start_with_config(
             "APPLY",
-            &config.manifest.id,
+            workspace_label(&config.manifest.name, &config.manifest.id),
             &console::tui::config_id(&config.root, Some(&config.manifest.id)),
             if dry_run {
                 &[

@@ -949,6 +949,16 @@ fn refresh_catalogs(
         }
     }
     let mut current = 0;
+    let plan: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            subjects
+                .get(source)
+                .map(|items| items.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_else(|| vec!["configured source".into()])
+        })
+        .collect();
+    let mut messages = Vec::new();
     let report = cache.refresh(sources, |source| {
         current += 1;
         let subject = subjects
@@ -961,6 +971,10 @@ fn refresh_catalogs(
                     .join(", ")
             })
             .unwrap_or_else(|| "configured source".into());
+        messages.push(crate::sources::source_action(
+            source.kind != "local",
+            &subject,
+        ));
         tui.draw(|frame| {
             let body = tui::config_shell(
                 frame,
@@ -970,14 +984,7 @@ fn refresh_catalogs(
                 &config_id,
                 "Refreshing metadata",
             );
-            tui::render_source_progress(
-                frame,
-                body,
-                current,
-                sources.len(),
-                &subject,
-                &crate::sources::source_action(source.kind != "local", &subject),
-            );
+            tui::render_source_progress(frame, body, current, &plan, &messages);
         })?;
         Ok(source.fetch(root))
     })?;
@@ -4690,11 +4697,14 @@ pub fn run(
                     }
                 };
                 let prepared_sources = if choice == 1 {
+                    let plan = super::catalog_cache::metadata_plan(&proposed)?;
+                    let mut messages = Vec::new();
                     let prepared =
-                        super::refresh_metadata_for_apply(&proposed, |current, total, update| {
-                            let crate::progress::Update::Task { label, message } = update else {
+                        super::refresh_metadata_for_apply(&proposed, |current, _, update| {
+                            let crate::progress::Update::Task { message, .. } = update else {
                                 return Ok(());
                             };
+                            messages.push(message.to_owned());
                             tui.draw(|frame| {
                                 let body = tui::config_shell(
                                     frame,
@@ -4704,9 +4714,7 @@ pub fn run(
                                     &config_id,
                                     "Checking source availability",
                                 );
-                                tui::render_source_progress(
-                                    frame, body, current, total, label, message,
-                                );
+                                tui::render_source_progress(frame, body, current, &plan, &messages);
                             })
                         })
                         .and_then(|sources| {

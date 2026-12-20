@@ -81,7 +81,7 @@ fn source_error(config: &Config, error: crate::AppError, help: &str) -> crate::A
     })
 }
 
-fn configured(
+pub(crate) fn configured(
     config: &Config,
     mut market_name: impl FnMut(&Marketplace) -> String,
 ) -> Result<BTreeMap<SourceKey, BTreeSet<String>>> {

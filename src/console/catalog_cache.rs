@@ -157,6 +157,36 @@ impl RefreshReport {
     }
 }
 
+fn marketplace_label(cache: &mut CatalogCache, market: &crate::config::Marketplace) -> String {
+    let kind = match market.source_type {
+        MarketplaceType::Local => "local",
+        MarketplaceType::Github => "github",
+        _ => "remote",
+    };
+    let source = CatalogSource {
+        kind: kind.into(),
+        source: market.source.clone(),
+        reference: market.reference.clone(),
+        sparse: market.sparse.clone(),
+    }
+    .fetch_key();
+    cache
+        .cached(&source)
+        .and_then(|info| info.name.as_ref().or(info.id.as_ref()))
+        .cloned()
+        .unwrap_or_else(|| crate::sources::marketplace_name(&market.source, &market.source_type))
+}
+
+pub(super) fn metadata_plan(config: &crate::config::Config) -> crate::Result<Vec<Vec<String>>> {
+    let mut cache = CatalogCache::new(&config.root);
+    Ok(
+        crate::sources::configured(config, |market| marketplace_label(&mut cache, market))?
+            .into_values()
+            .map(|subjects| subjects.into_iter().collect())
+            .collect(),
+    )
+}
+
 pub fn refresh_metadata_for_apply(
     config: &crate::config::Config,
     mut progress: impl FnMut(usize, usize, crate::progress::Update<'_>) -> crate::Result<()>,
@@ -213,22 +243,7 @@ pub fn refresh_metadata_for_apply(
     let mut cache = CatalogCache::new(&config.root);
     let mut prepared = crate::sources::PreparedSources::prepare_reporting(
         config,
-        |market| {
-            let source = source_for(
-                &market.source_type,
-                &market.source,
-                market.reference.as_deref(),
-                market.sparse.as_deref(),
-            );
-            source
-                .as_ref()
-                .and_then(|(source, _)| cache.cached(source))
-                .and_then(|info| info.name.as_ref().or(info.id.as_ref()))
-                .cloned()
-                .unwrap_or_else(|| {
-                    crate::sources::marketplace_name(&market.source, &market.source_type)
-                })
-        },
+        |market| marketplace_label(&mut cache, market),
         &mut progress,
     )?;
     let total = sources.len();

@@ -1303,22 +1303,72 @@ pub(super) fn render_source_progress(
     frame: &mut Frame<'_>,
     area: Rect,
     current: usize,
-    total: usize,
-    subject: &str,
-    message: &str,
+    subjects: &[Vec<String>],
+    messages: &[String],
 ) {
-    let rows = [
-        TreeRow::Expanded("● Refresh source metadata".into()),
-        TreeRow::branch(&format!("● {subject}"), &[], true),
-    ];
+    let total = subjects.len();
+    let mut rows = Vec::new();
+    let mut selected = None;
+    for (heading, prefix) in [
+        ("Marketplaces", "marketplace "),
+        ("Skills", "skill "),
+        ("Other sources", ""),
+    ] {
+        let mut entries = Vec::new();
+        for (index, labels) in subjects.iter().enumerate() {
+            for label in labels {
+                let name = if prefix.is_empty() {
+                    if label.starts_with("marketplace ") || label.starts_with("skill ") {
+                        None
+                    } else {
+                        Some(label.as_str())
+                    }
+                } else {
+                    label.strip_prefix(prefix)
+                };
+                if let Some(name) = name {
+                    entries.push((index, name));
+                }
+            }
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        rows.push(TreeRow::Expanded(heading.into()));
+        for (position, (index, name)) in entries.iter().enumerate() {
+            let marker = if index + 1 < current {
+                "✓"
+            } else if index + 1 == current {
+                "●"
+            } else {
+                "○"
+            };
+            if index + 1 == current && selected.is_none() {
+                selected = Some(rows.len());
+            }
+            rows.push(TreeRow::branch(
+                &format!("{marker} {name}"),
+                &[],
+                position + 1 == entries.len(),
+            ));
+        }
+    }
     let mut activity = ProgressActivity::default();
-    activity.push(format!("Source {current} of {total}"));
-    activity.start_task(message);
+    for (index, message) in messages.iter().enumerate() {
+        activity.push_with_level(
+            if index + 1 == current {
+                ActivityLevel::Work
+            } else {
+                ActivityLevel::Done
+            },
+            message,
+        );
+    }
     render_progress_columns(
         frame,
         area,
         &rows,
-        1,
+        selected.unwrap_or(0),
         total,
         current.saturating_sub(1),
         &mut activity,
@@ -1334,10 +1384,17 @@ fn render_progress_output(
     activity: &mut ProgressActivity,
     failed: bool,
 ) {
-    let panel = theme::config_panel(if failed { RED } else { theme::FOCUSED_BORDER });
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
-    let [heading, gauge, activity_heading, content] = Layout::vertical([
+    let accent = if failed { RED } else { theme::FOCUSED_BORDER };
+    let [progress_area, _, activity_area] = Layout::vertical([
+        Constraint::Length(6),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let panel = theme::config_panel(accent);
+    let inner = panel.inner(progress_area);
+    frame.render_widget(panel, progress_area);
+    let [heading, _, gauge, _] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -1356,8 +1413,13 @@ fn render_progress_output(
             .percent(percent),
         gauge,
     );
+    let panel = theme::config_panel(accent);
+    let inner = panel.inner(activity_area);
+    frame.render_widget(panel, activity_area);
+    let [activity_heading, content] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
     config_heading(frame, activity_heading, "ACTIVITY");
-    activity.render(frame, area, content);
+    activity.render(frame, activity_area, content);
 }
 
 fn rule_text(character: char, width: u16) -> String {
@@ -1567,7 +1629,10 @@ pub(super) fn config_shell_with_metadata(
         .constraints([
             Constraint::Min(1),
             Constraint::Length(2),
-            Constraint::Length(14),
+            Constraint::Length(
+                (tool.chars().count().saturating_add(4).max(14) as u16)
+                    .min(header_inner.width.saturating_sub(3)),
+            ),
         ])
         .split(header_inner);
     frame.render_widget(
@@ -1672,14 +1737,26 @@ pub(super) fn config_shell_with_metadata(
             ),
         ])
         .split(footer_rows[2]);
+    let mut context = Vec::new();
+    if !workspace.is_empty() {
+        context.push(Span::styled("Workspace  ", Style::default().fg(DIM)));
+        context.push(Span::styled(
+            workspace.to_owned(),
+            Style::default().fg(TEXT),
+        ));
+    }
+    if !config_id.is_empty() {
+        if !context.is_empty() {
+            context.push(Span::styled("  ·  ", Style::default().fg(DIM)));
+        }
+        context.push(Span::styled("Config  ", Style::default().fg(DIM)));
+        context.push(Span::styled(
+            config_id.to_owned(),
+            Style::default().fg(TEXT),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Workspace  ", Style::default().fg(DIM)),
-            Span::styled(workspace.to_owned(), Style::default().fg(TEXT)),
-            Span::styled("  ·  Config  ", Style::default().fg(DIM)),
-            Span::styled(config_id.to_owned(), Style::default().fg(TEXT)),
-        ]))
-        .style(Style::default().bg(CHROME)),
+        Paragraph::new(Line::from(context)).style(Style::default().bg(CHROME)),
         footer_parts[0],
     );
     frame.render_widget(
@@ -1883,6 +1960,81 @@ pub fn config_list(
         focused,
         accent,
     );
+}
+
+pub fn config_workspace_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    entries: &[(String, String, bool)],
+    selected: usize,
+) {
+    let mut rows = Vec::new();
+    let mut selected_row = usize::MAX;
+    for (index, (name, id, active)) in entries.iter().enumerate() {
+        if index == selected {
+            selected_row = rows.len();
+        }
+        rows.push((name.clone(), true));
+        rows.push((format!("  ({id})"), false));
+        if *active && index + 1 < entries.len() {
+            rows.push((String::new(), false));
+        }
+    }
+    render_config_list(
+        frame,
+        area,
+        "WORKSPACES",
+        rows.iter()
+            .map(|(label, marker)| (label.as_str(), String::new(), *marker)),
+        selected_row,
+        true,
+        TEAL,
+    );
+}
+
+pub fn config_scrolled_details(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    fields: &[(String, String)],
+    offset: usize,
+) -> usize {
+    let content = config_panel_body(frame, area, title, theme::INSPECTOR_ACCENT);
+    let width = usize::from(content.width.saturating_sub(1)).max(1);
+    let lines = fields
+        .iter()
+        .flat_map(|(label, value)| {
+            if label.is_empty() {
+                vec![Line::default()]
+            } else {
+                let label_width = key_column_width(fields).min(width / 2);
+                let prefix = format!("{} ", pad_label(label, label_width));
+                let value_width = width
+                    .saturating_sub(Span::raw(prefix.as_str()).width())
+                    .max(1);
+                wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, part)| {
+                        Line::from(vec![
+                            Span::styled(
+                                if index == 0 {
+                                    prefix.clone()
+                                } else {
+                                    " ".repeat(Span::raw(prefix.as_str()).width())
+                                },
+                                Style::default().fg(DIM),
+                            ),
+                            Span::styled(part, Style::default().fg(TEXT)),
+                        ])
+                    })
+                    .collect()
+            }
+        })
+        .collect::<Vec<_>>();
+    let max_offset = lines.len().saturating_sub(usize::from(content.height));
+    super::tui::render_text_viewport(frame, area, content, lines, offset);
+    max_offset
 }
 
 pub(super) fn config_tree_list(
@@ -2687,11 +2839,11 @@ mod settings_layout_tests {
             activity.push(format!("Later {i}"));
         }
         activity.jump_to_message(error);
-        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, true))
             .unwrap();
-        assert!(lines(&terminal)[4].contains("Codex failure"));
+        assert!(lines(&terminal)[10].contains("Codex failure"));
     }
 
     #[test]
@@ -2700,20 +2852,20 @@ mod settings_layout_tests {
         activity.warning("Cached source used");
         activity.push_with_level(ActivityLevel::Error, "Source unavailable");
         activity.push_with_level(ActivityLevel::Error, "Next: Verify the configured source");
-        let mut terminal = Terminal::new(TestBackend::new(50, 9)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(50, 15)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 2, 1, &mut activity, true))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(2, 4)].fg, theme::STATUS_YELLOW);
-        assert_eq!(buffer[(2, 5)].fg, RED);
-        assert!(buffer[(2, 6)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(2, 10)].fg, theme::STATUS_YELLOW);
+        assert_eq!(buffer[(2, 11)].fg, RED);
+        assert!(buffer[(2, 12)].modifier.contains(Modifier::BOLD));
     }
 
     #[test]
     fn progress_updates_status_in_place_and_aligns_wrapped_messages() {
         let mut activity = ProgressActivity::default();
-        let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(50, 20)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, activity: &mut ProgressActivity| {
             terminal
                 .draw(|frame| render_progress_output(frame, frame.area(), 2, 0, activity, false))
@@ -2724,11 +2876,11 @@ mod settings_layout_tests {
         activity.start_task("Fetch marketplace");
         let working = render(&mut terminal, &mut activity);
         assert_eq!(
-            working[4].trim_matches([' ', '│']),
+            working[10].trim_matches([' ', '│']),
             "[WORK ] Refresh sources"
         );
         assert_eq!(
-            working[5].trim_matches([' ', '│']),
+            working[11].trim_matches([' ', '│']),
             "[WORK ] Fetch marketplace"
         );
 
@@ -2740,12 +2892,12 @@ mod settings_layout_tests {
         activity.start_task("Check generated settings");
         activity.finish_phase(ActivityLevel::Error);
         let finished = render(&mut terminal, &mut activity);
-        assert!(finished[4].contains("[WARN ] Refresh sources"));
-        assert!(finished[5].contains("[DONE ] Fetch marketplace"));
-        assert!(finished[6].contains("[WARN ] Fetch skill"));
-        assert!(finished[7].contains("[WARN ] Cached source used"));
-        assert_eq!(finished[7].find("Cached"), finished[8].find("Next:"));
-        assert!(!finished[8].contains("[WARN ]"));
+        assert!(finished[10].contains("[WARN ] Refresh sources"));
+        assert!(finished[11].contains("[DONE ] Fetch marketplace"));
+        assert!(finished[12].contains("[WARN ] Fetch skill"));
+        assert!(finished[13].contains("[WARN ] Cached source used"));
+        assert_eq!(finished[13].find("Cached"), finished[14].find("Next:"));
+        assert!(!finished[14].contains("[WARN ]"));
         assert!(finished
             .iter()
             .any(|row| row.contains("[ERROR] Verify workspace")));
@@ -2763,17 +2915,17 @@ mod settings_layout_tests {
         }
         activity.push_with_level(ActivityLevel::Plain, "");
         activity.push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
-        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(39, 4)].symbol(), "↑");
-        assert_eq!(buffer[(39, 7)].symbol(), "↓");
+        assert_eq!(buffer[(39, 10)].symbol(), "↑");
+        assert_eq!(buffer[(39, 13)].symbol(), "↓");
         let rows = lines(&terminal);
-        assert!(rows[5].contains("Activity 24"));
-        assert!(rows[6][..39].trim().is_empty());
-        assert!(rows[7].contains(FINISHED_PROMPT));
+        assert!(rows[11].contains("Activity 24"));
+        assert!(rows[12][..39].trim().is_empty());
+        assert!(rows[13].contains(FINISHED_PROMPT));
 
         assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
         for _ in 0..24 {
@@ -2783,8 +2935,8 @@ mod settings_layout_tests {
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
-        assert!(rows[4].contains("Activity 1"));
-        assert!(rows[7].contains("Activity 4"));
+        assert!(rows[10].contains("Activity 1"));
+        assert!(rows[13].contains("Activity 4"));
 
         for _ in 0..24 {
             assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)));
@@ -2792,7 +2944,7 @@ mod settings_layout_tests {
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
-        assert!(lines(&terminal)[7].contains(FINISHED_PROMPT));
+        assert!(lines(&terminal)[13].contains(FINISHED_PROMPT));
     }
 
     #[test]
@@ -2802,11 +2954,11 @@ mod settings_layout_tests {
         for i in 2..=6 {
             activity.push(format!("Activity {i}"));
         }
-        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
-        assert!(lines(&terminal)[7].contains("Activity 6"));
+        assert!(lines(&terminal)[13].contains("Activity 6"));
 
         for _ in 0..2 {
             activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
@@ -2816,9 +2968,9 @@ mod settings_layout_tests {
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
-        assert_eq!(rows[4].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
-        assert!(rows[5].contains("Activity 2"));
-        assert!(rows[7].contains("Activity 4"));
+        assert_eq!(rows[10].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
+        assert!(rows[11].contains("Activity 2"));
+        assert!(rows[13].contains("Activity 4"));
     }
 
     fn assert_compact_table(
@@ -3296,6 +3448,63 @@ mod chrome_border_tests {
             }
             assert!(row(25).trim_start().starts_with("Tab Pages"));
         }
+    }
+
+    #[test]
+    fn source_refresh_shows_all_planned_sources_and_current_step() {
+        let subjects = vec![
+            vec!["marketplace tools".into()],
+            vec!["skill review".into()],
+            vec!["skill testing".into()],
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_source_progress(
+                    frame,
+                    frame.area(),
+                    2,
+                    &subjects,
+                    &[
+                        "Inspect marketplace tools".into(),
+                        "Fetch skill review".into(),
+                    ],
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..20)
+            .flat_map(|y| (0..120).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol())
+            .collect();
+        assert!(screen.contains("Marketplaces"));
+        assert!(screen.contains("Skills"));
+        assert!(screen.contains("✓ tools"));
+        assert!(screen.contains("● review"));
+        assert!(screen.contains("○ testing"));
+        assert!(screen.contains("Inspect marketplace tools"));
+        assert!(screen.contains("Fetch skill review"));
+        assert!(!screen.contains("Source 2 of 3"));
+    }
+
+    #[test]
+    fn workspace_load_header_is_boxed_at_right_without_footer_context() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_shell(frame, "WORKSPACE LOAD", "Esc Exit", "", "", "2 workspaces");
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..30)
+            .map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        assert!(rows.iter().any(
+            |row| row.find("WORKSPACE LOAD").is_some_and(|index| index > 75) && row.contains('│')
+        ));
+        assert!(!rows
+            .iter()
+            .any(|row| row.contains("Workspace  ") || row.contains("Config  ")));
     }
 
     #[test]

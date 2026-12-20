@@ -36,6 +36,7 @@ pub struct Manifest {
     #[serde(rename = "apiVersion")]
     pub api_version: String,
     pub id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default = "default_project_version")]
     pub version: String,
