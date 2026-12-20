@@ -442,6 +442,12 @@ impl MarketplaceDraft {
         }
         Ok(())
     }
+
+    pub fn save_and_reload(&mut self) -> Result<()> {
+        self.save()?;
+        *self = Self::load(&self.root)?;
+        Ok(())
+    }
 }
 
 fn write_file(root: &Path, relative: &Path, bytes: Option<&[u8]>) -> Result<()> {
@@ -520,6 +526,21 @@ mod tests {
         draft.catalog.name = "Changed".into();
         drop(draft);
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn saving_keeps_the_draft_open_for_further_changes() {
+        let root = fixture();
+        let mut draft = MarketplaceDraft::load(root.path()).unwrap();
+        draft.catalog.name = "First".into();
+        draft.save_and_reload().unwrap();
+        assert!(draft.planned().unwrap().is_empty());
+        draft.catalog.name = "Second".into();
+        draft.save_and_reload().unwrap();
+        assert_eq!(
+            MarketplaceDraft::load(root.path()).unwrap().catalog.name,
+            "Second"
+        );
     }
 
     #[test]

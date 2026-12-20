@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const NOT_INDEXED: &str = "Metadata not cached · F11 / Ctrl+R to refresh";
+pub(super) const NOT_INDEXED: &str = "Metadata not cached · F11 Refresh Metadata";
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(super) struct CatalogSource {

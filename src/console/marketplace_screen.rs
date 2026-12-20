@@ -990,7 +990,7 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
         } else {
             "Esc Preview"
         };
-        return format!("{back}  ·  Ctrl+U Clear  ·  F2 Apply  ·  F10 Exit (Ctrl+C)");
+        return format!("{back}  ·  Ctrl+U Clear  ·  F2 Apply  ·  F10 Exit");
     }
     let actions = available_actions(nav, draft, mode);
     let mut keys = if mode.editing() {
@@ -1004,11 +1004,11 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
     };
     actions.edit_hints(&mut keys);
     if mode.editing() {
-        keys.extend(["F2 Apply", "Esc Cancel", "F10 Exit (Ctrl+C)"]);
+        keys.extend(["F2 Apply", "Esc Cancel", "F10 Exit"]);
     } else {
         keys.push("F2 Save");
         actions.collection_hints(&mut keys);
-        keys.push("F10 Exit (Ctrl+C)");
+        keys.push("F10 Exit");
     }
     keys.join("  ·  ")
 }
@@ -2003,7 +2003,7 @@ fn edit_key(
     })
 }
 
-fn save(tui: &mut Tui, draft: &MarketplaceDraft, nav: &Navigation) -> Result<bool> {
+fn save(tui: &mut Tui, draft: &mut MarketplaceDraft, nav: &Navigation) -> Result<bool> {
     if draft.id_warnings()
         && tui.confirm(
             "Marketplace",
@@ -2013,7 +2013,7 @@ fn save(tui: &mut Tui, draft: &MarketplaceDraft, nav: &Navigation) -> Result<boo
     {
         return Ok(false);
     }
-    match draft.save() {
+    match draft.save_and_reload() {
         Ok(()) => Ok(true),
         Err(error) => {
             tui.validation_error(
@@ -2089,7 +2089,7 @@ pub fn run(root: &Path) -> Result<()> {
             )?;
             match choice {
                 Some(0) if !mode.editing() => {
-                    if save(&mut tui, &draft, &nav)? {
+                    if save(&mut tui, &mut draft, &nav)? {
                         return Ok(());
                     }
                 }
@@ -2112,15 +2112,11 @@ pub fn run(root: &Path) -> Result<()> {
         status = "Editing".into();
         let node = nav.node(&draft);
         let actions = available_actions(&nav, &draft, &mode);
-        let code = match (key.code, key.modifiers) {
-            (KeyCode::Char('a'), KeyModifiers::NONE) => KeyCode::F(7),
-            (KeyCode::Char('x'), KeyModifiers::NONE) => KeyCode::F(8),
-            (code, _) => code,
-        };
+        let code = selection::collection_shortcut(key).code;
         match code {
             KeyCode::F(2) => {
-                if save(&mut tui, &draft, &nav)? {
-                    return Ok(());
+                if save(&mut tui, &mut draft, &nav)? {
+                    status = "Saved".into();
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {
@@ -2414,8 +2410,8 @@ mod tests {
 
         nav.tab = 1;
         let keys = legend(&nav, &draft, &Mode::View);
-        assert!(keys.contains("F7 Add (a)"));
-        assert!(keys.contains("F8 Delete (x)"));
+        assert!(keys.contains("F7 Add"));
+        assert!(keys.contains("F8 Delete"));
         assert!(!keys.contains("Reorder"));
 
         nav.focus = 2;
@@ -2429,7 +2425,7 @@ mod tests {
         nav.field = 3;
         nav.agent = None;
         let keys = legend(&nav, &draft, &Mode::View);
-        assert!(keys.contains("F7 Add (a)"));
+        assert!(keys.contains("F7 Add"));
         assert!(!keys.contains("F8 Delete"));
         assert!(!keys.contains("Reorder"));
         for command in ["git status", "git diff"] {
@@ -2442,7 +2438,7 @@ mod tests {
         }
         let keys = legend(&nav, &draft, &Mode::View);
         assert!(keys.contains("F5/F6 Reorder"));
-        assert!(keys.contains("F8 Delete (x)"));
+        assert!(keys.contains("F8 Delete"));
 
         nav.field = 4;
         let Hook::Ai(ai) = Hook::new(true) else {

@@ -630,15 +630,15 @@ fn edit_node(
                     );
                     tui::details(frame, panes[1], "DETAILS", &detail);
                 })?;
-                match tui.key()?.code {
+                match selection::collection_shortcut(tui.key()?).code {
                     KeyCode::Up => selected = selected.saturating_sub(1),
                     KeyCode::Down => selected = (selected + 1).min(rows.len() - 1),
                     KeyCode::Left | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('a') => {
+                    KeyCode::F(7) => {
                         seq.push(template(context));
                         selected = seq.len() - 1;
                     }
-                    KeyCode::Char('x') if selected < seq.len() => {
+                    KeyCode::F(8) if selected < seq.len() => {
                         seq.remove(selected);
                         selected = selected.min(seq.len());
                     }
@@ -4144,14 +4144,11 @@ pub fn run(
             || target != initial_target_snapshot
             || pending_input
             || agents.changed();
-        let status = format!(
-            "{} · {status}",
-            if modified {
-                "Config modified"
-            } else {
-                "Config unchanged"
-            }
-        );
+        let config_display = if modified {
+            format!("{config_id} (modified)")
+        } else {
+            config_id.clone()
+        };
         let (can_new, can_delete) = match &inspector {
             InspectorState::View if active_tab == 0 => (
                 column_focus == 1 && selected_section == 2,
@@ -4215,7 +4212,7 @@ pub fn run(
         };
         actions.edit_hints(&mut legend);
         actions.collection_hints(&mut legend);
-        legend.push("F10 Exit (Ctrl+C)");
+        legend.push("F10 Exit");
         let keys = legend.join("  ·  ");
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
             path_skill_entries(&yaml, path_selected.checked_sub(1))
@@ -4243,7 +4240,7 @@ pub fn run(
                 "config",
                 &keys,
                 &workspace,
-                &config_id,
+                &config_display,
                 &status,
                 Some(tui::MetadataFooter {
                     updated: &metadata_status,
@@ -4537,13 +4534,8 @@ pub fn run(
                 continue;
             }
         }
-        if matches!(inspector, InspectorState::View) {
-            if key_event.code == KeyCode::F(7) && can_new {
-                key_event.code = KeyCode::Char('a');
-            }
-            if key_event.code == KeyCode::F(8) && can_delete {
-                key_event.code = KeyCode::Char('x');
-            }
+        if matches!(inspector, InspectorState::View) && !agents.editing() {
+            key_event = selection::collection_shortcut(key_event);
         } else if can_new && key_event.code == KeyCode::F(7) {
             key_event.code = KeyCode::Char('n');
         }
@@ -5368,7 +5360,7 @@ pub fn run(
                     market_artifact_cursor =
                         (market_artifact_cursor + 1).min(count.saturating_sub(1));
                 }
-                KeyCode::Char('a') if market_focus < 2 => {
+                KeyCode::F(7) if market_focus < 2 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -5385,7 +5377,7 @@ pub fn run(
                     });
                     continue;
                 }
-                KeyCode::Char('x') if market_focus < 2 && market_count > 0 => {
+                KeyCode::F(8) if market_focus < 2 && market_count > 0 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -5738,7 +5730,7 @@ pub fn run(
                         }
                     }
                 }
-                KeyCode::Char('a') if path_focus == 0 => {
+                KeyCode::F(7) if path_focus == 0 => {
                     let Some(target_root) = target.as_deref().filter(|path| path.is_dir()) else {
                         notice = "Select a target directory before adding a project path".into();
                         continue;
@@ -5763,7 +5755,7 @@ pub fn run(
                         directory_name: TextBuffer::default(),
                     });
                 }
-                KeyCode::Char('x') if path_focus == 0 && path_selected > 0 => {
+                KeyCode::F(8) if path_focus == 0 && path_selected > 0 => {
                     if let Some(paths) = get_mut(&mut yaml, "project")
                         .and_then(|project| get_mut(project, "paths"))
                         .and_then(Value::as_sequence_mut)
@@ -5774,10 +5766,10 @@ pub fn run(
                     path_focus = 0;
                     configure_profiles = true;
                 }
-                KeyCode::Char('x') if path_focus == 0 && path_selected == 0 => {
+                KeyCode::F(8) if path_focus == 0 && path_selected == 0 => {
                     notice = "The Global scope cannot be removed".into()
                 }
-                KeyCode::Char('a') if path_field_cursor == 2 && path_focus >= 2 => {
+                KeyCode::F(7) if path_field_cursor == 2 && path_focus >= 2 => {
                     let Some(entries) = skill_list_mut(&mut yaml, scope) else {
                         continue;
                     };
@@ -5797,15 +5789,15 @@ pub fn run(
                         selected: 2,
                     });
                 }
-                KeyCode::Char('a') if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(7) if path_field_cursor == 4 && path_focus == 2 => {
                     rule_editor = Some(CommandRuleEditor::new(None, None));
                 }
-                KeyCode::Char('x') if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(8) if path_field_cursor == 4 && path_focus == 2 => {
                     remove_command_rule(&mut yaml, path_rule_cursor);
                     path_rule_cursor =
                         path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
                 }
-                KeyCode::Char('x') if path_field_cursor == 2 && path_focus >= 2 => {
+                KeyCode::F(8) if path_field_cursor == 2 && path_focus >= 2 => {
                     if let Some(skill) = skills
                         .get(path_skill_cursor)
                         .filter(|skill| !skill.inherited)
@@ -6190,7 +6182,7 @@ pub fn run(
                     toggle_setting(&mut yaml, selected_section, index);
                 }
             }
-            KeyCode::Char('a') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+            KeyCode::F(7) if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
                 let index = get(&yaml, "project")
                     .and_then(|project| get(project, "environmentVariables"))
                     .and_then(Value::as_sequence)
@@ -6201,7 +6193,7 @@ pub fn run(
                     String::new(),
                 ));
             }
-            KeyCode::Char('x') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+            KeyCode::F(8) if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
                 if let Some(entries) = environment_entries_mut(&mut yaml) {
                     if field_cursor < entries.len() {
                         entries.remove(field_cursor);
@@ -6513,7 +6505,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
             }
             KeyCode::Left | KeyCode::Esc if focus_right => focus_right = false,
             KeyCode::Esc => return Ok(None),
-            KeyCode::Char('a') if collection && (page != 1 || market_focus == 0) => {
+            KeyCode::F(7) if collection && (page != 1 || market_focus == 0) => {
                 if selected == 4 {
                     if let Some(seq) =
                         section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
@@ -6560,7 +6552,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     }
                 }
             }
-            KeyCode::Char('x') if collection && (page != 1 || market_focus == 0) => {
+            KeyCode::F(8) if collection && (page != 1 || market_focus == 0) => {
                 if selected == 9 {
                     let locations = skill_locations(&yaml);
                     if let Some((scope, index, _)) = locations.get(right_cursor) {

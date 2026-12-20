@@ -100,7 +100,15 @@ pub(super) enum Input {
 // A resize wakes the caller's render loop without changing its input state.
 fn actionable_key(event: Event) -> Option<KeyEvent> {
     match event {
-        Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+        Event::Key(mut key) if key.kind == KeyEventKind::Press => {
+            if matches!(key.code, KeyCode::Char('s' | 'S'))
+                && key.modifiers == KeyModifiers::CONTROL
+            {
+                key.code = KeyCode::F(2);
+                key.modifiers = KeyModifiers::NONE;
+            }
+            Some(key)
+        }
         Event::Resize(_, _) => Some(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)),
         _ => None,
     }
@@ -1475,7 +1483,7 @@ pub fn shell(
             Constraint::Length(3),
             Constraint::Length(2),
             Constraint::Min(5),
-            Constraint::Length(3),
+            Constraint::Length(4),
         ])
         .split(area);
     let inner = vertical[0];
@@ -1505,6 +1513,7 @@ pub fn shell(
                 concat!("·  version: ", env!("CARGO_PKG_VERSION"), "  "),
                 Style::default().fg(DIM),
             ),
+            Span::styled(format!("·  ● {status}  "), Style::default().fg(TEAL)),
             theme::badge(section.to_uppercase()),
         ]))
         .style(Style::default().bg(HEADER)),
@@ -1533,19 +1542,20 @@ pub fn shell(
     );
     let footer_inner = below_top_edge(vertical[3]);
     chrome_background(frame, vertical[3], FOOTER, false);
-    let foot_row = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(70), Constraint::Min(1)])
-        .split(footer_inner);
+    let [context, legend, _] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(footer_inner);
     frame.render_widget(
-        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
-        foot_row[0],
+        Paragraph::new(format!("Workspace  {workspace}"))
+            .style(Style::default().fg(TEXT).bg(FOOTER)),
+        context,
     );
     frame.render_widget(
-        Paragraph::new(format!("● {workspace}  ·  {status}"))
-            .alignment(ratatui::layout::Alignment::Right)
-            .style(Style::default().fg(TEAL).bg(FOOTER)),
-        foot_row[1],
+        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
+        legend,
     );
     vertical[2]
 }
@@ -1563,7 +1573,21 @@ fn footer_legend(keys: &str) -> Line<'_> {
         }
         let (key, action) = hint.split_once(' ').unwrap_or((hint, ""));
         hints.push(Span::styled(key, Style::default().fg(TEXT)));
-        hints.push(Span::styled(format!(" {action}"), Style::default().fg(DIM)));
+        let underline = (key == "F2" && action == "Save")
+            || (key == "F11" && action == "Refresh Metadata")
+            || (key == "F7" && action == "Add")
+            || (key == "F8" && action == "Delete");
+        hints.push(Span::styled(" ", Style::default().fg(DIM)));
+        if underline {
+            let (initial, rest) = action.split_at(1);
+            hints.push(Span::styled(
+                initial,
+                Style::default().fg(DIM).add_modifier(Modifier::UNDERLINED),
+            ));
+            hints.push(Span::styled(rest, Style::default().fg(DIM)));
+        } else {
+            hints.push(Span::styled(action, Style::default().fg(DIM)));
+        }
     }
     Line::from(hints)
 }
@@ -1630,29 +1654,51 @@ pub(super) fn config_shell_with_metadata(
             Constraint::Min(1),
             Constraint::Length(2),
             Constraint::Length(
-                (tool.chars().count().saturating_add(4).max(14) as u16)
+                (tool
+                    .chars()
+                    .count()
+                    .saturating_add(4)
+                    .max(if header_inner.width < 72 { 8 } else { 14 }) as u16)
                     .min(header_inner.width.saturating_sub(3)),
             ),
         ])
         .split(header_inner);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    let compact_header = header_parts[0].width < 45;
+    let mut branding = Vec::new();
+    if !compact_header {
+        branding.extend([
             Span::styled(
                 ">_ ",
                 Style::default().fg(LIME).add_modifier(Modifier::BOLD),
             ),
             Span::styled("│", Style::default().fg(LINE)),
             Span::raw("  "),
-            Span::styled(
-                "agentenv",
-                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                concat!("  ·  version: ", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(DIM),
-            ),
-        ]))
-        .style(Style::default().bg(CHROME)),
+        ]);
+    }
+    branding.extend([
+        Span::styled(
+            "agentenv",
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            if compact_header {
+                concat!(" · version: ", env!("CARGO_PKG_VERSION"))
+            } else {
+                concat!("  ·  version: ", env!("CARGO_PKG_VERSION"))
+            },
+            Style::default().fg(DIM),
+        ),
+        Span::styled(
+            if compact_header {
+                format!(" · ● {status}")
+            } else {
+                format!("  ·  ● {status}")
+            },
+            Style::default().fg(TEAL),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(Line::from(branding)).style(Style::default().bg(CHROME)),
         Rect::new(
             header_parts[0].x,
             header_parts[0].y.saturating_add(1),
@@ -1680,63 +1726,12 @@ pub(super) fn config_shell_with_metadata(
 
     let footer_inner = below_top_edge(regions[4]).inner(ratatui::layout::Margin::new(1, 0));
     chrome_background(frame, regions[4], CHROME, false);
-    let footer_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(footer_inner);
-    let mut keys_area = footer_rows[0];
-    if let Some(metadata) = metadata {
-        let refresh_label = "F11 Refresh Metadata (Ctrl+R)";
-        let shortcut = if metadata.can_refresh {
-            footer_legend(refresh_label)
-        } else {
-            Line::styled(refresh_label, Style::default().fg(DIM))
-        };
-        let width = (shortcut.width() as u16).min(keys_area.width);
-        let shortcut_area = Rect::new(
-            keys_area.right().saturating_sub(width),
-            keys_area.y,
-            width,
-            keys_area.height,
-        );
-        keys_area.width = keys_area.width.saturating_sub(width + 1);
-        frame.render_widget(
-            Paragraph::new(shortcut)
-                .alignment(ratatui::layout::Alignment::Right)
-                .style(Style::default().bg(CHROME)),
-            shortcut_area,
-        );
-
-        let line = Line::styled(metadata.updated, Style::default().fg(DIM));
-        let offset = line
-            .width()
-            .saturating_sub(usize::from(footer_rows[1].width));
-        frame.render_widget(
-            Paragraph::new(line)
-                .alignment(ratatui::layout::Alignment::Right)
-                .style(Style::default().bg(CHROME))
-                .scroll((0, offset.min(usize::from(u16::MAX)) as u16)),
-            footer_rows[1],
-        );
-    }
-    frame.render_widget(
-        Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
-        keys_area,
-    );
-    let footer_parts = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(
-                (status.chars().count().saturating_add(3).min(48) as u16)
-                    .min(footer_inner.width / 2),
-            ),
-        ])
-        .split(footer_rows[2]);
+    let footer_rows: [Rect; 3] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(footer_inner);
     let mut context = Vec::new();
     if !workspace.is_empty() {
         context.push(Span::styled("Workspace  ", Style::default().fg(DIM)));
@@ -1755,18 +1750,52 @@ pub(super) fn config_shell_with_metadata(
             Style::default().fg(TEXT),
         ));
     }
+    let mut context_area = footer_rows[0];
+    let mut legend_area = footer_rows[2];
+    if let Some(metadata) = metadata {
+        let updated = Line::styled(metadata.updated, Style::default().fg(DIM));
+        let width = (updated.width() as u16).min(context_area.width);
+        let updated_area = Rect::new(
+            context_area.right().saturating_sub(width),
+            context_area.y,
+            width,
+            context_area.height,
+        );
+        context_area.width = context_area.width.saturating_sub(width + 1);
+        frame.render_widget(
+            Paragraph::new(updated)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME)),
+            updated_area,
+        );
+        let refresh_label = "F11 Refresh Metadata";
+        let shortcut = if metadata.can_refresh {
+            footer_legend(refresh_label)
+        } else {
+            Line::styled(refresh_label, Style::default().fg(DIM))
+        };
+        let width = (shortcut.width() as u16).min(legend_area.width);
+        let shortcut_area = Rect::new(
+            legend_area.right().saturating_sub(width),
+            legend_area.y,
+            width,
+            legend_area.height,
+        );
+        legend_area.width = legend_area.width.saturating_sub(width + 1);
+        frame.render_widget(
+            Paragraph::new(shortcut)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME)),
+            shortcut_area,
+        );
+    }
     frame.render_widget(
         Paragraph::new(Line::from(context)).style(Style::default().bg(CHROME)),
-        footer_parts[0],
+        context_area,
     );
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("● ", Style::default().fg(TEAL)),
-            Span::styled(status.to_owned(), Style::default().fg(TEAL)),
-        ]))
-        .alignment(ratatui::layout::Alignment::Right)
-        .style(Style::default().bg(CHROME)),
-        footer_parts[1],
+        Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
+        legend_area,
     );
     regions[2]
 }
@@ -2755,6 +2784,27 @@ mod terminal_event_tests {
             Some(KeyCode::Enter)
         );
     }
+
+    #[test]
+    fn save_shortcut_and_legend_use_the_same_action() {
+        let key = actionable_key(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )))
+        .unwrap();
+        assert_eq!(key.code, KeyCode::F(2));
+        assert_eq!(key.modifiers, KeyModifiers::NONE);
+        for (hint, initial) in [
+            ("F2 Save", "S"),
+            ("F11 Refresh Metadata", "R"),
+            ("F7 Add", "A"),
+            ("F8 Delete", "D"),
+        ] {
+            let legend = footer_legend(hint);
+            assert!(legend.spans.iter().any(|span| span.content == initial
+                && span.style.add_modifier.contains(Modifier::UNDERLINED)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3413,7 +3463,7 @@ mod chrome_border_tests {
     #[test]
     fn refresh_and_updated_timestamp_share_the_right_edge_of_the_footer() {
         let updated = "Updated: 2024-01-02 03:04:05 UTC";
-        let shortcut = "F11 Refresh Metadata (Ctrl+R)";
+        let shortcut = "F11 Refresh Metadata";
         for (width, can_refresh) in [(100, true), (50, false)] {
             let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
             terminal
@@ -3421,7 +3471,7 @@ mod chrome_border_tests {
                     config_shell_with_metadata(
                         frame,
                         "config",
-                        "Tab Pages  ·  Enter Select  ·  F2 Save  ·  F10 Exit (Ctrl+C)",
+                        "Tab Pages  ·  Enter Select  ·  F2 Save  ·  F10 Exit",
                         "Workspace",
                         "sample",
                         "Ready",
@@ -3438,7 +3488,7 @@ mod chrome_border_tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             };
-            for (y, label) in [(25, shortcut), (26, updated)] {
+            for (y, label) in [(27, shortcut), (25, updated)] {
                 let rendered = row(y);
                 let position = rendered
                     .find(label)
@@ -3446,7 +3496,12 @@ mod chrome_border_tests {
                 assert_eq!(position, Some(usize::from(width) - 2 - label.len()));
                 assert!(rendered.trim_end().ends_with(label));
             }
-            assert!(row(25).trim_start().starts_with("Tab Pages"));
+            assert!(row(27).trim_start().starts_with("Tab Pages"));
+            assert!(row(25).contains("Workspace"));
+            assert!(row(2).contains("version:"), "{}", row(2));
+            if width >= 100 {
+                assert!(row(2).contains("● Ready"), "{}", row(2));
+            }
         }
     }
 

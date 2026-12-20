@@ -1,4 +1,16 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+pub(super) fn collection_shortcut(mut key: KeyEvent) -> KeyEvent {
+    if key.modifiers == KeyModifiers::CONTROL {
+        key.code = match key.code {
+            KeyCode::Char('a' | 'A') => KeyCode::F(7),
+            KeyCode::Char('d' | 'D') => KeyCode::F(8),
+            _ => return key,
+        };
+        key.modifiers = KeyModifiers::NONE;
+    }
+    key
+}
 
 pub(super) fn checkbox(checked: bool) -> &'static str {
     if checked {
@@ -71,10 +83,30 @@ impl AvailableActions {
             keys.push("F5/F6 Reorder");
         }
         if self.add {
-            keys.push("F7 Add (a)");
+            keys.push("F7 Add");
         }
         if self.delete {
-            keys.push("F8 Delete (x)");
+            keys.push("F8 Delete");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_shortcuts_require_control() {
+        for (letter, function) in [('a', KeyCode::F(7)), ('d', KeyCode::F(8))] {
+            assert_eq!(
+                collection_shortcut(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
+                    .code,
+                function
+            );
+            assert_eq!(
+                collection_shortcut(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE)).code,
+                KeyCode::Char(letter)
+            );
         }
     }
 }
