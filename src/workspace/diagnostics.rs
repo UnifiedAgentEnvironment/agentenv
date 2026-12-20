@@ -69,7 +69,21 @@ fn check_workspace(
     progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
 ) -> Result<(Vec<Check>, i32)> {
     let [configuration, repository, sources, files, registrations, summary] = DOCTOR_PHASES;
-    progress(Update::Phase(configuration))?;
+    let mut checks: Vec<Check> = Vec::new();
+    let mut phase = configuration;
+    let mut phase_start = 0;
+    // Keep diagnostic output associated with the phase that produced it.
+    macro_rules! enter_phase {
+        ($next:expr) => {{
+            for check in &mut checks[phase_start..] {
+                check.phase = Some(phase);
+            }
+            phase_start = checks.len();
+            phase = $next;
+            progress(Update::Phase(phase))?;
+        }};
+    }
+    progress(Update::Phase(phase))?;
     progress(Update::task(
         "Read project manifest",
         &format!(
@@ -81,13 +95,12 @@ fn check_workspace(
         error.code = 17;
         error
     })?;
-    let mut checks = Vec::new();
     let Some(target) = &workspace.target_root else {
         return Ok((
-            vec![Check::fail(
-                "workspace.target",
-                "Run agentenv apply --target <repo>",
-            )],
+            vec![
+                Check::fail("workspace.target", "Run agentenv apply --target <repo>")
+                    .in_phase(phase),
+            ],
             17,
         ));
     };
@@ -96,11 +109,19 @@ fn check_workspace(
         &format!("Validate the registered target at {}", target.display()),
     ))?;
     if let Err(error) = super::validate_binding(&config, workspace, Some(target)) {
-        return Ok((vec![Check::fail("workspace.binding", error.message)], 17));
+        return Ok((
+            vec![Check::fail("workspace.binding", error.message).in_phase(phase)],
+            17,
+        ));
     }
     let git = match validate_target(&config, target) {
         Ok(git) => git,
-        Err(error) => return Ok((vec![Check::fail("repository.origin", error.message)], 17)),
+        Err(error) => {
+            return Ok((
+                vec![Check::fail("repository.origin", error.message).in_phase(phase)],
+                17,
+            ))
+        }
     };
     let specification_root = config.specification_root(target);
     let specification_error =
@@ -141,7 +162,7 @@ fn check_workspace(
             ),
         ));
     }
-    progress(Update::Phase(repository))?;
+    enter_phase!(repository);
     progress(Update::task("Validate workspace state", "Compare the project manifest, profile selections and repository source with the workspace registration"))?;
     checks.push(Check::new(
         "workspace.source",
@@ -165,11 +186,11 @@ fn check_workspace(
     let roots = match project_roots(&config, target) {
         Ok(roots) => roots,
         Err(error) => {
-            checks.push(Check::fail("workspace.layout", error.message));
+            checks.push(Check::fail("workspace.layout", error.message).in_phase(phase));
             return Ok((checks, 17));
         }
     };
-    progress(Update::Phase(sources))?;
+    enter_phase!(sources);
     progress(Update::task(
         "Resolve skills",
         "Resolve standalone and Marketplace skills for each configured path",
@@ -205,7 +226,7 @@ fn check_workspace(
             super::available_profiles(&available, profiles::activate(&config, &catalog)?)
         }
     };
-    progress(Update::Phase(files))?;
+    enter_phase!(files);
     progress(Update::task("Compare desired state", "Compare managed copies, links, skill selections and native hook settings with their sources"))?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git).map_err(
         |mut error| {
@@ -334,8 +355,9 @@ fn check_workspace(
             "Git worktree uses the AgentEnv hook directory. Run agentenv apply to restore it.",
         ));
     }
-    progress(Update::Phase(registrations))?;
+    enter_phase!(registrations);
     for agent in &config.manifest.agents {
+        let first_check = checks.len();
         progress(Update::task(agent, &format!("Check native Marketplace registrations, plugins, command rules and hooks for {agent}")))?;
         let native = if agent == "claude-code" {
             "claude"
@@ -347,6 +369,9 @@ fn check_workspace(
                 format!("agent.{native}"),
                 format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
             ));
+            checks[first_check..]
+                .iter_mut()
+                .for_each(|check| check.task = Some(agent.clone()));
             continue;
         }
         checks.push(Check::new(
@@ -398,13 +423,19 @@ fn check_workspace(
                 format!("Managed Claude settings are clean for {}. Remove unexpected settings if this fails.", target.display()),
             ));
         }
+        for check in &mut checks[first_check..] {
+            check.task = Some(agent.clone());
+        }
     }
     checks.push(Check::new(
         "skills.behavior",
         true,
         "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
     ));
-    progress(Update::Phase(summary))?;
+    enter_phase!(summary);
+    for check in &mut checks[phase_start..] {
+        check.phase = Some(phase);
+    }
     let code = if checks
         .iter()
         .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))

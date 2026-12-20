@@ -67,14 +67,24 @@ pub struct Check {
     pub status: String,
     pub mandatory: bool,
     pub message: String,
+    #[serde(skip)]
+    pub phase: Option<&'static str>,
+    #[serde(skip)]
+    pub task: Option<String>,
 }
 impl Check {
+    pub fn in_phase(mut self, phase: &'static str) -> Self {
+        self.phase = Some(phase);
+        self
+    }
     pub fn new(id: impl Into<String>, passed: bool, message: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             status: if passed { "PASS" } else { "FAIL" }.into(),
             mandatory: true,
             message: message.into(),
+            phase: None,
+            task: None,
         }
     }
     pub fn fail(id: impl Into<String>, message: impl Into<String>) -> Self {
@@ -86,6 +96,8 @@ impl Check {
             status: "SKIP".into(),
             mandatory: false,
             message: message.into(),
+            phase: None,
+            task: None,
         }
     }
 }

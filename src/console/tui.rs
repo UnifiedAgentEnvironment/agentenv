@@ -696,6 +696,8 @@ pub struct Progress {
     activity: ProgressActivity,
     finished: Option<String>,
     failed: bool,
+    markers: std::collections::BTreeMap<usize, (usize, Option<usize>)>,
+    inspected_task: Option<usize>,
 }
 
 pub const FINISHED_PROMPT: &str = "Finished. Press Enter to close.";
@@ -771,6 +773,7 @@ struct ProgressActivity {
     phase: Option<usize>,
     task: Option<usize>,
     phase_warned: bool,
+    jump_to: Option<usize>,
 }
 
 struct ActivityRow {
@@ -889,14 +892,8 @@ impl ProgressActivity {
         self.push_with_level(ActivityLevel::Warning, message);
     }
 
-    fn first_error_row(&self) -> Option<usize> {
-        self.rows
-            .iter()
-            .position(|row| self.messages[row.message_index].0 == ActivityLevel::Error)
-    }
-
     fn scroll(&mut self, key: KeyEvent) -> bool {
-        if !key.modifiers.contains(KeyModifiers::SHIFT) || key.kind == KeyEventKind::Release {
+        if key.kind == KeyEventKind::Release {
             return false;
         }
         let current = self.offset.unwrap_or(self.last_offset);
@@ -906,7 +903,12 @@ impl ProgressActivity {
             _ => return false,
         };
         self.offset = (next < self.last_offset).then_some(next);
+        self.jump_to = None;
         true
+    }
+
+    fn jump_to_message(&mut self, index: usize) {
+        self.jump_to = Some(index);
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, panel: Rect, content: Rect) {
@@ -925,6 +927,11 @@ impl ProgressActivity {
         }
         let height = usize::from(content.height);
         self.last_offset = self.rows.len().saturating_sub(height);
+        if let Some(index) = self.jump_to.take() {
+            if let Some(row) = self.rows.iter().position(|row| row.message_index == index) {
+                self.offset = Some(row.min(self.last_offset));
+            }
+        }
         let offset = self
             .offset
             .unwrap_or(self.last_offset)
@@ -1001,9 +1008,14 @@ impl Progress {
             activity: ProgressActivity::default(),
             finished: None,
             failed: false,
+            markers: Default::default(),
+            inspected_task: None,
         };
         if let Some(phase) = progress.steps.first() {
             progress.activity.start_phase(&phase.label);
+            if let Some(marker) = progress.activity.phase {
+                progress.markers.insert(marker, (0, None));
+            }
         }
         progress.draw()?;
         Ok(Some(progress))
@@ -1018,23 +1030,32 @@ impl Progress {
                 if let Event::Key(key) = event::read()
                     .map_err(|error| err(2, format!("Cannot read terminal key: {error}")))?
                 {
-                    self.activity.scroll(key);
+                    if self.activity.scroll(key) {
+                        self.follow_log_position();
+                    }
                 }
+            }
+            if self.activity.offset.is_none() {
+                self.inspected = None;
+                self.inspected_task = None;
             }
         }
         let section = self.section.clone();
         let workspace = self.workspace.clone();
         let config_dir = self.config_dir.clone();
         let total = self.steps.len();
-        let (rows, selected) =
+        let (rows, mut selected) =
             progress_rows(&self.steps, self.current, self.inspected, self.failed);
+        if let (Some(phase), Some(task)) = (self.inspected, self.inspected_task) {
+            selected = self.steps[..phase].iter().map(|_| 1usize).sum::<usize>() + 1 + task;
+        }
         let current = self.current;
         let activity = &mut self.activity;
         let finished = self.finished.clone();
         let keys = if finished.is_some() {
-            "↑/↓ Steps  ·  Shift+↑/↓ Scroll  ·  Enter Close"
+            "↑/↓ Scroll  ·  Enter Close"
         } else {
-            "Shift+↑/↓ Scroll"
+            "↑/↓ Scroll"
         };
         let failed = self.failed;
         self.tui.draw(|frame| {
@@ -1091,10 +1112,22 @@ impl Progress {
     }
 
     pub fn failed_check(&mut self, check: &crate::Check) {
-        self.activity.push_with_level(
+        let marker = self.activity.push_with_level(
             ActivityLevel::Error,
             format!("[{}] {}", check.id, check.message),
         );
+        if let Some(phase) = check
+            .phase
+            .and_then(|label| self.steps.iter().position(|step| step.label == label))
+        {
+            let task = check.task.as_ref().and_then(|label| {
+                self.steps[phase]
+                    .tasks
+                    .iter()
+                    .position(|task| task == label)
+            });
+            self.markers.insert(marker, (phase, task));
+        }
     }
 
     pub fn show_error<T>(view: Option<&mut Self>, result: Result<T>) -> Result<T> {
@@ -1132,6 +1165,13 @@ impl Progress {
                     }
                 }
                 self.activity.start_task(message);
+                if let (Some(phase), Some(marker)) =
+                    (self.steps.get(self.current), self.activity.task)
+                {
+                    if let Some(task) = phase.tasks.len().checked_sub(1) {
+                        self.markers.insert(marker, (self.current, Some(task)));
+                    }
+                }
             }
             Update::TaskFinished {
                 warning: Some(message),
@@ -1160,6 +1200,9 @@ impl Progress {
         self.current = index;
         if let Some(phase) = self.steps.get(index) {
             self.activity.start_phase(&phase.label);
+            if let Some(marker) = self.activity.phase {
+                self.markers.insert(marker, (index, None));
+            }
         } else {
             self.activity.finish_phase(ActivityLevel::Done);
         }
@@ -1172,7 +1215,18 @@ impl Progress {
 
     pub fn fail_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
         self.failed = true;
-        self.activity.offset = self.activity.first_error_row();
+        if let Some(marker) = self
+            .activity
+            .messages
+            .iter()
+            .position(|(level, _)| *level == ActivityLevel::Error)
+        {
+            self.activity.jump_to_message(marker);
+            if let Some(&(phase, task)) = self.markers.get(&marker) {
+                self.inspected = Some(phase);
+                self.inspected_task = task;
+            }
+        }
         self.activity.finish_phase(ActivityLevel::Error);
         self.wait_for_close(status)
     }
@@ -1192,25 +1246,24 @@ impl Progress {
                 {
                     return Ok(())
                 }
-                Event::Key(key) if self.activity.scroll(key) => self.draw()?,
-                Event::Key(key)
-                    if matches!(key.code, KeyCode::Up | KeyCode::Down)
-                        && key.kind != KeyEventKind::Release =>
-                {
-                    let last = self.steps.len().saturating_sub(1);
-                    let mut phase = self.inspected.unwrap_or(self.current.min(last));
-                    if selection::move_selection(
-                        &mut phase,
-                        key.code == KeyCode::Down,
-                        self.steps.len(),
-                    ) {
-                        self.inspected = Some(phase);
-                        self.draw()?;
-                    }
+                Event::Key(key) if self.activity.scroll(key) => {
+                    self.follow_log_position();
+                    self.draw()?;
                 }
                 Event::Resize(_, _) => self.draw()?,
                 _ => {}
             }
+        }
+    }
+
+    fn follow_log_position(&mut self) {
+        let offset = self.activity.offset.unwrap_or(self.activity.last_offset);
+        let Some(row) = self.activity.rows.get(offset) else {
+            return;
+        };
+        if let Some((_, &(phase, task))) = self.markers.range(..=row.message_index).next_back() {
+            self.inspected = Some(phase);
+            self.inspected_task = task;
         }
     }
 }
@@ -2606,6 +2659,42 @@ mod settings_layout_tests {
     }
 
     #[test]
+    fn progress_scrolls_logs_with_or_without_shift() {
+        let mut activity = ProgressActivity::default();
+        for i in 0..20 {
+            activity.push(format!("Activity {i}"));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
+            .unwrap();
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        let first = activity.offset;
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
+        assert_eq!(activity.offset, first.map(|offset| offset - 1));
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert!(!activity.scroll(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn progress_jumps_to_message_after_wrapping() {
+        let mut activity = ProgressActivity::default();
+        for i in 0..15 {
+            activity.push(format!("Activity {i}"));
+        }
+        let error = activity.push_with_level(ActivityLevel::Error, "Codex failure");
+        for i in 0..15 {
+            activity.push(format!("Later {i}"));
+        }
+        activity.jump_to_message(error);
+        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, true))
+            .unwrap();
+        assert!(lines(&terminal)[4].contains("Codex failure"));
+    }
+
+    #[test]
     fn progress_renders_errors_and_warnings_with_distinct_severity() {
         let mut activity = ProgressActivity::default();
         activity.warning("Cached source used");
@@ -2686,7 +2775,7 @@ mod settings_layout_tests {
         assert!(rows[6][..39].trim().is_empty());
         assert!(rows[7].contains(FINISHED_PROMPT));
 
-        assert!(!activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
         for _ in 0..24 {
             assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
         }
