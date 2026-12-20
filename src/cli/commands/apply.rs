@@ -162,7 +162,8 @@ fn reconcile(
     let prepared = if dry_run {
         None
     } else {
-        let sources = if let Some(prepared) = prepared.filter(|prepared| prepared.matches(config)) {
+        let reused = prepared.filter(|prepared| prepared.matches(config));
+        let sources = if let Some(prepared) = reused {
             prepared
         } else {
             owned_sources = console::refresh_metadata_for_apply(config, |_, _, update| {
@@ -176,7 +177,9 @@ fn reconcile(
         warnings.clone_from(&sources.warnings);
         for warning in &warnings {
             if let Some(view) = progress {
-                view.warning(warning)?;
+                if reused.is_some() {
+                    view.warning(warning)?;
+                }
             } else if !args.json && !args.quiet {
                 eprintln!("Warning: {warning}");
             }

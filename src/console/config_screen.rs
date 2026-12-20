@@ -4692,6 +4692,9 @@ pub fn run(
                 let prepared_sources = if choice == 1 {
                     let prepared =
                         super::refresh_metadata_for_apply(&proposed, |current, total, update| {
+                            let crate::progress::Update::Task { label, message } = update else {
+                                return Ok(());
+                            };
                             tui.draw(|frame| {
                                 let body = tui::config_shell(
                                     frame,
@@ -4701,11 +4704,9 @@ pub fn run(
                                     &config_id,
                                     "Checking source availability",
                                 );
-                                if let crate::progress::Update::Task { label, message } = update {
-                                    tui::render_source_progress(
-                                        frame, body, current, total, label, message,
-                                    );
-                                }
+                                tui::render_source_progress(
+                                    frame, body, current, total, label, message,
+                                );
                             })
                         })
                         .and_then(|sources| {

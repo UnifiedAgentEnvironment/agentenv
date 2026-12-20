@@ -121,7 +121,7 @@ Apply SHALL generate instruction files in the target scopes for enabled agents, 
 
 ### Requirement: Record only machine-local checkout paths
 
-Apply SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentenv/workspaces/`. The workspace state SHALL identify schema version `2.0.0`. Existing `1.0.0` workspace state SHALL be read with defaults for added fields and saved as `2.0.0` on the next apply. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTENV_USER_HOME` MAY override the user home for isolated runs.
+Apply SHALL store canonical paths, project roots, manifest digest, managed projections, and resolved skill identities in machine-local state under `~/.agentenv/workspaces/`. It SHALL read legacy state `1.0.0` and write `2.0.0`. The private manifest SHALL keep portable source references and repository-relative project paths. `AGENTENV_USER_HOME` MAY override the local home.
 
 #### Scenario: Two developers use one private manifest
 
@@ -260,3 +260,80 @@ Apply SHALL prepare Spec Kit in the layout's specification root and omit Spec Ki
 
 - **WHEN** Spec Kit is enabled
 - **THEN** `.specify/` and `specs/` are prepared beneath the config directory for Dual with Config, beneath the target directory for Dual with Code, or beneath the common root for Single Repository
+
+### Requirement: Resolve command rules per agent
+
+Apply SHALL combine project and applicable profile rules after checking optional-profile approvals. For each configured agent and normalized token prefix, it SHALL deduplicate rules and choose the most restrictive decision in the order `deny`, `ask`, `allow`. Source order SHALL not affect the result. Distinct prefixes SHALL remain distinct. An agent excluded by a rule or absent from the manifest SHALL receive no output for that rule.
+
+#### Scenario: Conflicting decisions
+
+- **WHEN** the project allows a prefix and a forced profile denies the same prefix for Codex
+- **THEN** Codex receives the deny decision regardless of source order
+- **AND** other agents receive their independently resolved decisions
+
+#### Scenario: Skip an unapproved allow
+
+- **WHEN** an optional profile proposes an unapproved allow and the project independently declares the same prefix
+- **THEN** AgentEnv reports the skipped profile rule and resolves the project rule normally
+
+### Requirement: Render managed native command rules
+
+After merging native settings, AgentEnv SHALL render applicable rules for each configured agent. Unsupported rendering SHALL fail before affected output is written. Codex SHALL receive literal prefixes in `rules/agentenv-managed.rules`, headed by a generated-file notice. Claude Code SHALL receive native permission entries.
+
+#### Scenario: Render both agents
+
+- **WHEN** the project declares allow, ask, and deny prefixes for both agents
+- **THEN** Claude Code receives `Bash(<tokens> *)` on macOS and Linux or `PowerShell(<tokens> *)` on Windows in the appropriate permission array
+- **AND** Codex receives prefix rules with `allow`, `prompt`, or `forbidden`
+- **AND** native command tokens and Codex justification are safely serialized
+
+#### Scenario: Agent is not configured
+
+- **WHEN** the manifest does not configure an agent
+- **THEN** apply does not render or modify that agent's home
+
+### Requirement: Reconcile owned command-rule output
+
+AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime state under `.agents/`. Apply SHALL remove previously owned entries before adding current rules, preserving unrelated and pre-existing entries. It SHALL rewrite only its owned Codex rules file and report an unowned file at that path. `default.rules` SHALL stay untouched.
+
+#### Scenario: Remove a rule and preserve native settings
+
+- **WHEN** a previously rendered rule is removed and a user has added unrelated permissions
+- **THEN** apply removes the owned entry, preserves user and native entries, and leaves unrelated settings intact
+
+#### Scenario: An entry already exists in native settings
+
+- **WHEN** a rendered Claude permission is already present in native settings
+- **THEN** AgentEnv does not duplicate or claim that entry and does not remove it when the portable rule is later deleted
+
+#### Scenario: Protect Codex user rules
+
+- **WHEN** apply changes or removes generated Codex rules
+- **THEN** `default.rules` and other user rules files remain unchanged
+- **AND** an unowned file at `agentenv-managed.rules` is reported without being overwritten
+
+### Requirement: Preview command-rule changes without writing
+
+Dry-run SHALL report planned command-rule additions, removals, skipped approvals, and unsupported renderings without changing native files or ownership state.
+
+#### Scenario: Preview a changed rule
+
+- **WHEN** a dry-run would remove a managed permission and add another
+- **THEN** the preview reports both changes and leaves all files unchanged
+
+### Requirement: Reconcile native configuration for enabled AI hooks
+
+Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json` and their matching trust state into `.codex/config.toml`. It SHALL merge enabled Claude Code hooks into the target's `.claude/settings.json` and the configuration checkout's managed `.agents/claude/settings.json`. Claude Code uses native hook entries without a per-hook trust field. Both outputs SHALL reflect the same project selection wherever the native harnesses support it.
+
+#### Scenario: Enable, change, or disable a hook
+
+- **WHEN** a supported selected hook is changed or deselected
+- **THEN** Apply replaces or removes only managed entries and preserves unrelated native configuration
+- **AND** applying the same selection repeatedly produces no duplicates
+
+#### Scenario: Detect incompatible or changed native settings
+
+- **WHEN** affected settings are malformed, contain conflicting edits to managed entries, or have a detected option that disables the selected hooks
+- **THEN** AgentEnv reports the affected agent and configuration
+- **AND** dry-run previews the consequences without writing native files
+- **AND** Doctor checks generated hook and approval output against the active selection

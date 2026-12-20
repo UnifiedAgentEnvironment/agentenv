@@ -159,7 +159,7 @@ impl RefreshReport {
 
 pub fn refresh_metadata_for_apply(
     config: &crate::config::Config,
-    progress: impl FnMut(usize, usize, crate::progress::Update<'_>) -> crate::Result<()>,
+    mut progress: impl FnMut(usize, usize, crate::progress::Update<'_>) -> crate::Result<()>,
 ) -> crate::Result<crate::sources::PreparedSources> {
     let source_for =
         |kind: &MarketplaceType, source: &str, reference: Option<&str>, sparse: Option<&str>| {
@@ -229,8 +229,9 @@ pub fn refresh_metadata_for_apply(
                     crate::sources::marketplace_name(&market.source, &market.source_type)
                 })
         },
-        progress,
+        &mut progress,
     )?;
+    let total = sources.len();
     for (source, key) in sources {
         let key = key?;
         if prepared.refreshed(&key) {
@@ -238,10 +239,12 @@ pub fn refresh_metadata_for_apply(
             let info = catalog::inspect(&snapshot.directory, String::new());
             if info.status == "Ready" {
                 if let Err(error) = cache.persist(&source, &Snapshot::new(info)) {
-                    prepared.warnings.push(format!(
+                    let warning = format!(
                         "Could not update editor metadata for {}: {error}",
                         source.source
-                    ));
+                    );
+                    progress(total, total, crate::progress::Update::Warning(&warning))?;
+                    prepared.warnings.push(warning);
                 }
             }
         }

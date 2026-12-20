@@ -4,6 +4,8 @@
 pub enum Update<'a> {
     Phase(&'a str),
     Task { label: &'a str, message: &'a str },
+    TaskFinished { warning: Option<&'a str> },
+    Warning(&'a str),
     Detail(&'a str),
 }
 
@@ -14,7 +16,11 @@ impl<'a> Update<'a> {
 
     pub fn message(self) -> &'a str {
         match self {
-            Self::Phase(message) | Self::Task { message, .. } | Self::Detail(message) => message,
+            Self::Phase(message)
+            | Self::Task { message, .. }
+            | Self::Warning(message)
+            | Self::Detail(message) => message,
+            Self::TaskFinished { warning } => warning.unwrap_or_default(),
         }
     }
 }

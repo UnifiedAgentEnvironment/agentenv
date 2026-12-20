@@ -764,17 +764,80 @@ fn progress_rows(
 #[derive(Default)]
 struct ProgressActivity {
     messages: Vec<(ActivityLevel, String)>,
-    rows: Vec<(ActivityLevel, String)>,
+    rows: Vec<ActivityRow>,
     width: usize,
     offset: Option<usize>,
     last_offset: usize,
+    phase: Option<usize>,
+    task: Option<usize>,
+    phase_warned: bool,
 }
 
-#[derive(Clone, Copy)]
+struct ActivityRow {
+    message_index: usize,
+    first: bool,
+    text: String,
+}
+
+const ACTIVITY_STATUS_WIDTH: usize = 8; // [ERROR] and one space
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivityLevel {
+    Plain,
     Info,
+    Work,
+    Done,
     Warning,
     Error,
+}
+
+impl ActivityLevel {
+    fn status(self) -> (&'static str, Style) {
+        let (label, color) = match self {
+            Self::Plain => ("", TEXT),
+            Self::Info => ("INFO", DIM),
+            Self::Work => ("WORK", TEAL),
+            Self::Done => ("DONE", LIME),
+            Self::Warning => ("WARN", theme::STATUS_YELLOW),
+            Self::Error => ("ERROR", RED),
+        };
+        (
+            label,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )
+    }
+
+    fn message_style(self) -> Style {
+        match self {
+            Self::Warning | Self::Error => self.status().1,
+            _ => Style::default().fg(TEXT),
+        }
+    }
+}
+
+fn activity_rows(
+    index: usize,
+    level: ActivityLevel,
+    message: &str,
+    width: usize,
+) -> impl Iterator<Item = ActivityRow> {
+    let indent = activity_indent(level, width);
+    wrap_diagnostic(message, width - indent)
+        .into_iter()
+        .enumerate()
+        .map(move |(row, text)| ActivityRow {
+            message_index: index,
+            first: row == 0,
+            text,
+        })
+}
+
+fn activity_indent(level: ActivityLevel, width: usize) -> usize {
+    if level != ActivityLevel::Plain && width > ACTIVITY_STATUS_WIDTH {
+        ACTIVITY_STATUS_WIDTH
+    } else {
+        0
+    }
 }
 
 impl ProgressActivity {
@@ -782,16 +845,54 @@ impl ProgressActivity {
         self.push_with_level(ActivityLevel::Info, message);
     }
 
-    fn push_with_level(&mut self, level: ActivityLevel, message: impl Into<String>) {
+    fn push_with_level(&mut self, level: ActivityLevel, message: impl Into<String>) -> usize {
+        let index = self.messages.len();
         let message = message.into();
         if self.width > 0 {
-            self.rows.extend(
-                wrap_diagnostic(&message, self.width)
-                    .into_iter()
-                    .map(|row| (level, row)),
-            );
+            self.rows
+                .extend(activity_rows(index, level, &message, self.width));
         }
         self.messages.push((level, message));
+        index
+    }
+
+    fn start_phase(&mut self, label: &str) {
+        self.finish_phase(ActivityLevel::Done);
+        self.phase = Some(self.push_with_level(ActivityLevel::Work, label));
+    }
+
+    fn start_task(&mut self, message: &str) {
+        self.finish_task(ActivityLevel::Done);
+        self.task = Some(self.push_with_level(ActivityLevel::Work, message));
+    }
+
+    fn finish_task(&mut self, level: ActivityLevel) {
+        if let Some(task) = self.task.take() {
+            self.messages[task].0 = level;
+        }
+    }
+
+    fn finish_phase(&mut self, level: ActivityLevel) {
+        self.finish_task(level);
+        if let Some(phase) = self.phase.take() {
+            self.messages[phase].0 = if self.phase_warned && level == ActivityLevel::Done {
+                ActivityLevel::Warning
+            } else {
+                level
+            };
+        }
+        self.phase_warned = false;
+    }
+
+    fn warning(&mut self, message: &str) {
+        self.phase_warned = true;
+        self.push_with_level(ActivityLevel::Warning, message);
+    }
+
+    fn first_error_row(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| self.messages[row.message_index].0 == ActivityLevel::Error)
     }
 
     fn scroll(&mut self, key: KeyEvent) -> bool {
@@ -818,11 +919,8 @@ impl ProgressActivity {
             self.rows = self
                 .messages
                 .iter()
-                .flat_map(|(level, message)| {
-                    wrap_diagnostic(message, width)
-                        .into_iter()
-                        .map(|row| (*level, row))
-                })
+                .enumerate()
+                .flat_map(|(index, (level, message))| activity_rows(index, *level, message, width))
                 .collect();
         }
         let height = usize::from(content.height);
@@ -837,17 +935,20 @@ impl ProgressActivity {
             .iter()
             .skip(offset)
             .take(height)
-            .map(|(level, line)| {
-                Line::styled(
-                    line.as_str(),
-                    match level {
-                        ActivityLevel::Info => Style::default().fg(TEXT),
-                        ActivityLevel::Warning => Style::default().fg(theme::STATUS_YELLOW),
-                        ActivityLevel::Error => {
-                            Style::default().fg(RED).add_modifier(Modifier::BOLD)
-                        }
-                    },
-                )
+            .map(|row| {
+                let level = self.messages[row.message_index].0;
+                let indent = activity_indent(level, width);
+                let message = Span::styled(row.text.as_str(), level.message_style());
+                if indent == 0 {
+                    return Line::from(message);
+                }
+                let (label, style) = level.status();
+                let status = if row.first {
+                    format!("[{label:<5}] ")
+                } else {
+                    " ".repeat(indent)
+                };
+                Line::from(vec![Span::styled(status, style), message])
             })
             .collect();
         frame.render_widget(
@@ -901,6 +1002,9 @@ impl Progress {
             finished: None,
             failed: false,
         };
+        if let Some(phase) = progress.steps.first() {
+            progress.activity.start_phase(&phase.label);
+        }
         progress.draw()?;
         Ok(Some(progress))
     }
@@ -982,15 +1086,14 @@ impl Progress {
     }
 
     pub fn warning(&mut self, message: &str) -> Result<()> {
-        self.activity
-            .push_with_level(ActivityLevel::Warning, format!("WARNING: {message}"));
+        self.activity.warning(message);
         self.draw()
     }
 
     pub fn failed_check(&mut self, check: &crate::Check) {
         self.activity.push_with_level(
             ActivityLevel::Error,
-            format!("ERROR [{}]: {}", check.id, check.message),
+            format!("[{}] {}", check.id, check.message),
         );
     }
 
@@ -999,8 +1102,8 @@ impl Progress {
             view.activity.push_with_level(
                 ActivityLevel::Error,
                 match &error.title {
-                    Some(title) => format!("ERROR: {title}\n{}", error.message),
-                    None => format!("ERROR: {}", error.message),
+                    Some(title) => format!("{title}\n{}", error.message),
+                    None => error.message.clone(),
                 },
             );
             for (label, value) in super::format::error_context_fields(error) {
@@ -1017,45 +1120,68 @@ impl Progress {
         match update {
             Update::Phase(label) => {
                 if let Some(index) = self.steps.iter().position(|phase| phase.label == label) {
-                    self.current = index;
+                    self.select_phase(index);
+                } else {
+                    self.activity.push(label);
                 }
             }
-            Update::Task { label, .. } => {
+            Update::Task { label, message } => {
                 if let Some(phase) = self.steps.get_mut(self.current) {
                     if phase.tasks.last().is_none_or(|last| last != label) {
                         phase.tasks.push(label.into());
                     }
                 }
+                self.activity.start_task(message);
             }
-            Update::Detail(_) => {}
+            Update::TaskFinished {
+                warning: Some(message),
+            } => {
+                self.activity.finish_task(ActivityLevel::Warning);
+                self.activity.warning(message);
+            }
+            Update::TaskFinished { warning: None } => {
+                self.activity.finish_task(ActivityLevel::Done);
+            }
+            Update::Warning(message) => self.activity.warning(message),
+            Update::Detail(message) => self.activity.push(message),
         }
-        self.note(update.message())
-    }
-
-    pub fn advance(&mut self) -> Result<()> {
-        self.current = (self.current + 1).min(self.steps.len());
         self.draw()
     }
 
+    pub fn advance(&mut self) -> Result<()> {
+        self.select_phase((self.current + 1).min(self.steps.len()));
+        self.draw()
+    }
+
+    fn select_phase(&mut self, index: usize) {
+        if self.current == index {
+            return;
+        }
+        self.current = index;
+        if let Some(phase) = self.steps.get(index) {
+            self.activity.start_phase(&phase.label);
+        } else {
+            self.activity.finish_phase(ActivityLevel::Done);
+        }
+    }
+
     pub fn finish_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
-        self.current = self.steps.len();
+        self.select_phase(self.steps.len());
         self.wait_for_close(status)
     }
 
     pub fn fail_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
         self.failed = true;
-        self.activity.offset = self
-            .activity
-            .rows
-            .iter()
-            .position(|(level, _)| matches!(level, ActivityLevel::Error));
+        self.activity.offset = self.activity.first_error_row();
+        self.activity.finish_phase(ActivityLevel::Error);
         self.wait_for_close(status)
     }
 
     fn wait_for_close(&mut self, status: impl Into<String>) -> Result<()> {
         self.finished = Some(status.into());
-        self.activity.push("");
-        self.activity.push(FINISHED_PROMPT);
+        self.activity.push_with_level(ActivityLevel::Plain, "");
+        self.activity
+            .push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
         self.draw()?;
         loop {
             match event::read()
@@ -1134,7 +1260,7 @@ pub(super) fn render_source_progress(
     ];
     let mut activity = ProgressActivity::default();
     activity.push(format!("Source {current} of {total}"));
-    activity.push(message);
+    activity.start_task(message);
     render_progress_columns(
         frame,
         area,
@@ -2482,8 +2608,8 @@ mod settings_layout_tests {
     #[test]
     fn progress_renders_errors_and_warnings_with_distinct_severity() {
         let mut activity = ProgressActivity::default();
-        activity.push_with_level(ActivityLevel::Warning, "WARNING: Cached source used");
-        activity.push_with_level(ActivityLevel::Error, "ERROR: Source unavailable");
+        activity.warning("Cached source used");
+        activity.push_with_level(ActivityLevel::Error, "Source unavailable");
         activity.push_with_level(ActivityLevel::Error, "Next: Verify the configured source");
         let mut terminal = Terminal::new(TestBackend::new(50, 9)).unwrap();
         terminal
@@ -2496,13 +2622,58 @@ mod settings_layout_tests {
     }
 
     #[test]
+    fn progress_updates_status_in_place_and_aligns_wrapped_messages() {
+        let mut activity = ProgressActivity::default();
+        let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, activity: &mut ProgressActivity| {
+            terminal
+                .draw(|frame| render_progress_output(frame, frame.area(), 2, 0, activity, false))
+                .unwrap();
+            lines(terminal)
+        };
+        activity.start_phase("Refresh sources");
+        activity.start_task("Fetch marketplace");
+        let working = render(&mut terminal, &mut activity);
+        assert_eq!(
+            working[4].trim_matches([' ', '│']),
+            "[WORK ] Refresh sources"
+        );
+        assert_eq!(
+            working[5].trim_matches([' ', '│']),
+            "[WORK ] Fetch marketplace"
+        );
+
+        activity.finish_task(ActivityLevel::Done);
+        activity.start_task("Fetch skill");
+        activity.finish_task(ActivityLevel::Warning);
+        activity.warning("Cached source used\nNext: Check the configured Git reference.");
+        activity.start_phase("Verify workspace");
+        activity.start_task("Check generated settings");
+        activity.finish_phase(ActivityLevel::Error);
+        let finished = render(&mut terminal, &mut activity);
+        assert!(finished[4].contains("[WARN ] Refresh sources"));
+        assert!(finished[5].contains("[DONE ] Fetch marketplace"));
+        assert!(finished[6].contains("[WARN ] Fetch skill"));
+        assert!(finished[7].contains("[WARN ] Cached source used"));
+        assert_eq!(finished[7].find("Cached"), finished[8].find("Next:"));
+        assert!(!finished[8].contains("[WARN ]"));
+        assert!(finished
+            .iter()
+            .any(|row| row.contains("[ERROR] Verify workspace")));
+        assert!(finished
+            .iter()
+            .any(|row| row.contains("[ERROR] Check generated settings")));
+        assert!(finished.iter().all(|row| !row.contains("[WORK ]")));
+    }
+
+    #[test]
     fn finished_progress_scrolls_through_all_activity_and_back_to_the_prompt() {
         let mut activity = ProgressActivity::default();
         for i in 1..=24 {
             activity.push(format!("Activity {i}"));
         }
-        activity.push("");
-        activity.push(FINISHED_PROMPT);
+        activity.push_with_level(ActivityLevel::Plain, "");
+        activity.push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
         let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
@@ -2538,7 +2709,7 @@ mod settings_layout_tests {
     #[test]
     fn progress_output_uses_the_inner_width_and_keeps_a_scrolled_view_on_new_output() {
         let mut activity = ProgressActivity::default();
-        activity.push("x".repeat(37));
+        activity.push("x".repeat(37 - ACTIVITY_STATUS_WIDTH));
         for i in 2..=6 {
             activity.push(format!("Activity {i}"));
         }
@@ -2556,7 +2727,7 @@ mod settings_layout_tests {
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
-        assert_eq!(rows[4].matches('x').count(), 37);
+        assert_eq!(rows[4].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
         assert!(rows[5].contains("Activity 2"));
         assert!(rows[7].contains("Activity 4"));
     }

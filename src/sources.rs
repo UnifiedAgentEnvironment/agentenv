@@ -161,7 +161,10 @@ impl PreparedSources {
         Self::prepare_reporting(
             config,
             |market| marketplace_name(&market.source, &market.source_type),
-            |current, total, _| progress(current, total),
+            |current, total, update| match update {
+                Update::Task { .. } => progress(current, total),
+                _ => Ok(()),
+            },
         )
     }
 
@@ -192,46 +195,57 @@ impl PreparedSources {
                     message: &message,
                 },
             )?;
+            let warning_count = prepared.warnings.len();
             let snapshot = match key {
-                SourceKey::Local(path) => SourceSnapshot {
+                SourceKey::Local(path) => Some(SourceSnapshot {
                     directory: local_directory(&config.root, path)
                         .map_err(|error| source_error(config, error, LOCAL_SOURCE_HELP))?,
                     commit: None,
                     refreshed: true,
-                },
+                }),
                 SourceKey::Git { remote, reference } => {
                     let directory = source_directory(&config.root, key)?;
                     match refresh_git(&directory, remote, reference) {
-                        Ok(snapshot) => snapshot,
+                        Ok(snapshot) => Some(snapshot),
                         Err(refresh_error) => {
                             let cached = cached_git(&directory).or_else(|cache_error| {
                                 crate::workspace::previous_skill_source(config, key)
                                     .ok_or(cache_error)
                             });
-                            let snapshot = match cached {
-                                Ok(snapshot) => snapshot,
+                            match cached {
+                                Ok(snapshot) => {
+                                    prepared.warnings.push(format!(
+                                        "Could not refresh {subject} at {reference}. Using local revision {}. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}",
+                                        snapshot.commit.as_deref().unwrap_or_default()
+                                    ));
+                                    Some(snapshot)
+                                }
                                 Err(_) if native_only(config, key)
                                     && crate::runtime::cached_native_source(config, key) =>
                                 {
                                     prepared.warnings.push(format!(
                                         "Could not refresh {subject} at {reference}. Using local native Marketplace registrations. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}"
                                     ));
-                                    continue;
+                                    None
                                 }
                                 Err(cache_error) => return Err(source_error(config, err(11, format!(
                                     "Apply blocked. No verified local source for {subject} at {reference}.\nFetch: {refresh_error}\nLocal cache: {cache_error}"
                                 )), REMOTE_SOURCE_HELP)),
-                            };
-                            prepared.warnings.push(format!(
-                                    "Could not refresh {subject} at {reference}. Using local revision {}. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}",
-                                snapshot.commit.as_deref().unwrap_or_default()
-                            ));
-                            snapshot
+                            }
                         }
                     }
                 }
             };
-            prepared.entries.insert(key.clone(), snapshot);
+            if let Some(snapshot) = snapshot {
+                prepared.entries.insert(key.clone(), snapshot);
+            }
+            progress(
+                index + 1,
+                keys.len(),
+                Update::TaskFinished {
+                    warning: prepared.warnings.get(warning_count).map(String::as_str),
+                },
+            )?;
         }
         Ok(prepared)
     }

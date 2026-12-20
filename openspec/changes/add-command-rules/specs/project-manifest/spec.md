@@ -1,4 +1,4 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Parse portable command rules
 
@@ -37,5 +37,5 @@ AgentEnv SHALL compare literal command tokens separated by whitespace. A single 
 #### Scenario: Keep argument boundaries
 
 - **WHEN** a rule declares `git add`
-- **THEN** its rendered prefix matches `git add file` and `git add` according to the native agent's matching behavior
-- **AND** it does not match `git address`
+- **THEN** the rendered rule preserves `git` and `add` as separate tokens
+- **AND** matching at execution time follows each native agent's rules

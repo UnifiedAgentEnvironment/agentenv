@@ -65,7 +65,7 @@ Config SHALL omit unset optional fields such as `ref` and `sparse` when serializ
 
 ### Requirement: Validate scopes, variables, and plugin references
 
-AgentEnv SHALL validate manifest values against the framework contract. It SHALL additionally require Marketplace and plugin agent filters to refer to declared agents, resolve plugin selectors against registered native Marketplace names, reject duplicate environment variable keys, and reject unsafe project and sparse paths. The implementation SHALL continue to read the legacy `plugins: false` Marketplace flag. When an optional value such as `ref` or `sparse` is unset, serialization SHALL omit it instead of writing YAML `null`.
+AgentEnv SHALL validate the framework fields and require Marketplace and plugin agent filters to reference declared agents. It SHALL check native Marketplace plugin selectors, reject duplicate environment keys and unsafe project and sparse paths, honor `plugins: false`, and omit unset optional fields on save.
 
 #### Scenario: Plugin names an absent native marketplace
 
@@ -152,3 +152,43 @@ The public specification list SHALL omit `framework` when `spec-driven` is false
 
 - **WHEN** the editor saves None for Spec-Driven
 - **THEN** the public manifest contains `spec-driven: false` without a framework or path
+
+### Requirement: Parse portable command rules
+
+AgentEnv SHALL accept optional `project.commandRules` in `uae@v2`. Each entry SHALL contain a `command` string and a `decision` of `allow`, `ask`, or `deny`, and MAY contain `agents` and `justification`. An omitted `agents` list SHALL apply to all configured agents. An explicit list SHALL contain supported agent IDs. AgentEnv SHALL preserve rules when saving the manifest and reject unknown rule fields.
+
+#### Scenario: Round-trip project rules
+
+- **WHEN** a manifest contains rules with and without agent restrictions and justification
+- **THEN** loading and saving preserves their meaning and fields
+- **AND** a legacy manifest without `commandRules` remains valid
+
+#### Scenario: Reject invalid rule syntax
+
+- **WHEN** a command is empty, contains a wildcard other than one trailing `*` token, or includes quotes, shell operators, redirections, substitutions, or environment assignments
+- **THEN** validation identifies the rule and rejects the manifest before apply
+
+#### Scenario: Reject invalid decisions and agents
+
+- **WHEN** a rule has an unknown decision, an unsupported agent ID, an empty explicit agent list, or an unknown field
+- **THEN** validation reports the offending field and does not silently discard the rule
+
+#### Scenario: Reject path-scoped rules
+
+- **WHEN** `project.paths[]` contains `commandRules`, including an empty list
+- **THEN** validation rejects the field and explains that command rules can only be declared at project root or in profiles
+
+### Requirement: Normalize command prefixes
+
+AgentEnv SHALL compare literal command tokens separated by whitespace. A single trailing `*` token SHALL be optional and SHALL NOT change the meaning of the prefix. There SHALL be no exact-match form.
+
+#### Scenario: Equivalent prefixes
+
+- **WHEN** rules declare `git add` and `git add *`
+- **THEN** both resolve to the same token prefix
+
+#### Scenario: Keep argument boundaries
+
+- **WHEN** a rule declares `git add`
+- **THEN** the rendered rule preserves `git` and `add` as separate tokens
+- **AND** matching at execution time follows each native agent's rules

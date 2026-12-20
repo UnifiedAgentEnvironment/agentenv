@@ -1,4 +1,4 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Resolve command rules per agent
 
@@ -17,12 +17,13 @@ Apply SHALL combine project and applicable profile rules after checking optional
 
 ### Requirement: Render managed native command rules
 
-After applying native Marketplace and project settings, AgentEnv SHALL render resolved rules for configured agents into their managed homes. Claude Code SHALL receive `Bash(<tokens> *)` on macOS and Linux or `PowerShell(<tokens> *)` on Windows in `permissions.allow`, `permissions.ask`, or `permissions.deny`. Codex SHALL receive literal-token `prefix_rule` entries in `rules/agentenv-managed.rules` with decisions `allow`, `prompt`, or `forbidden` and optional justification. The Codex file SHALL start with a generated, do-not-edit notice. AgentEnv SHALL report an unsupported rendering and stop before writing affected output.
+After merging native settings, AgentEnv SHALL render applicable rules for each configured agent. Unsupported rendering SHALL fail before affected output is written. Codex SHALL receive literal prefixes in `rules/agentenv-managed.rules`, headed by a generated-file notice. Claude Code SHALL receive native permission entries.
 
 #### Scenario: Render both agents
 
 - **WHEN** the project declares allow, ask, and deny prefixes for both agents
-- **THEN** Claude Code receives the corresponding permission entries and Codex receives the corresponding prefix rules
+- **THEN** Claude Code receives `Bash(<tokens> *)` on macOS and Linux or `PowerShell(<tokens> *)` on Windows in the appropriate permission array
+- **AND** Codex receives prefix rules with `allow`, `prompt`, or `forbidden`
 - **AND** native command tokens and Codex justification are safely serialized
 
 #### Scenario: Agent is not configured
@@ -32,7 +33,7 @@ After applying native Marketplace and project settings, AgentEnv SHALL render re
 
 ### Requirement: Reconcile owned command-rule output
 
-AgentEnv SHALL track the Claude permission entries it adds in Git-excluded runtime state under `.agents/`. On subsequent applies it SHALL remove previously owned entries before merging current native defaults and adding current rules. It SHALL preserve native and manually added entries, avoid duplicates, and not claim ownership of pre-existing entries. AgentEnv SHALL completely rewrite its owned Codex rules file on each apply, including when no rules remain. It SHALL never modify `default.rules` and SHALL report a conflicting unowned file at the managed path.
+AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime state under `.agents/`. Apply SHALL remove previously owned entries before adding current rules, preserving unrelated and pre-existing entries. It SHALL rewrite only its owned Codex rules file and report an unowned file at that path. `default.rules` SHALL stay untouched.
 
 #### Scenario: Remove a rule and preserve native settings
 

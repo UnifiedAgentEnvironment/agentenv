@@ -1,23 +1,29 @@
-# Project configuration TUI
+# Project and Marketplace configuration TUI
 
 **Contract version:** 2.0.0
 
 ## Purpose
 
-`agentenv config [PROJECT_CONFIG_DIR] [--target DIR]` creates or edits the private project manifest in a full-screen terminal interface. With no path, it uses the current directory or the workspace selected from that directory. The interface has three top-level tabs: **Project Settings**, **Marketplaces**, and **Path Configuration**. Tab and Shift+Tab switch only these tabs. Enter opens or confirms the focused item; Esc backs out within a view. F10 opens the save/exit dialog from every tab.
+`agentenv config [PROJECT_CONFIG_DIR] [--target DIR]` creates or edits the private project manifest in a full-screen terminal interface. With no path, it uses the current directory or the workspace selected from that directory. The project editor has three top-level tabs: **Project Settings**, **Marketplaces**, and **Path Configuration**. `agentenv config --marketplace DIR` opens the separate Marketplace editor. Tab and Shift+Tab switch top-level tabs. Enter opens or confirms the focused item. Esc backs out within a view. F10 opens the save/exit dialog from every tab.
 
 ## Requirements
 
 ### Requirement: Path settings and skill details
 
-Path Configuration SHALL use a 40-character path navigation column and a details column using the remaining width. Enter or Right on a path SHALL expand its fields as a tree. Only one path SHALL be expanded at a time. Left or Esc from the expanded fields SHALL collapse the tree and return focus to the path list. The global scope SHALL show Command Rules immediately above Plugins. Child paths SHALL omit both fields.
+Path Configuration SHALL use a 40-character navigation column beside a details column. Enter or Right SHALL expand only the focused path. Left or Esc SHALL collapse the tree. The global scope SHALL show Command Rules before Plugins. Other scopes SHALL omit both.
 
-Path Settings SHALL show the path relative to the target and display the absolute path of the selected directory as Resolved location below a blank line, wrapping long paths. The global scope SHALL resolve to the target root. The path browser SHALL display locations relative to the target root. Profiles and their details SHALL be separated by a blank row, with eight rows reserved for details. Enter or Right on a profile SHALL replace the profile list with hooks and command rules and show the selected hook's details below. Profile details SHALL show ID and name together and leave a blank row after the heading. Global and path skills SHALL share one table with a Scope column showing `[G]` or `[P]`. A blank row and 13 rows of skill details SHALL follow the table.
+#### Scenario: Inspect configured profiles and skills
+
+- **WHEN** a user opens a path's Profiles or Skills
+- **THEN** Profiles reserves eight detail rows separated from the list by a blank row, shows ID and name together and leaves a blank row after the heading
+- **AND** Enter or Right on a profile replaces the list with hooks and command rules and shows the selected hook below
+- **AND** Skills combines global and scoped skills in one table with `[G]` or `[P]` in the Scope column and reserves 13 detail rows after a blank row
 
 #### Scenario: Expand path settings
 
 - **WHEN** a user opens a path from the Path Configuration list
-- **THEN** the editor expands only that path and shows its relative and resolved paths in the details pane
+- **THEN** the editor expands only that path and shows its relative path and, after a blank row, its absolute Resolved location, wrapping long paths
+- **AND** the global scope resolves to the target root and the path browser displays locations relative to that root
 
 ### Requirement: Edit project settings
 
@@ -50,7 +56,7 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 #### Scenario: Configure a supported agent
 
 - **WHEN** the user highlights Agents, the overview lists all supported agents in an Agent and Activated table
-- **AND** Enter or Right on Agents immediately expands the navigation tree with the first agent selected
+- **THEN** Enter or Right on Agents immediately expands the navigation tree with the first agent selected
 - **AND** Space on an agent toggles its activation in the manifest
 - **AND** Enter on an agent focuses its Activate, Instructions, and Settings controls in a compact upper panel
 - **AND** Activate shows the agent's current state and toggles with Space or Enter
@@ -75,11 +81,14 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 
 ### Requirement: Manage Marketplaces
 
-The Marketplaces tab SHALL show configured entries by marketplace name and source, without repeating the source type in the list. Users SHALL add entries with `a`, remove the selected entry with `x`, and edit it with Enter. Type SHALL be the first editable field, before Source, because the source editor depends on the type. For local entries, Source SHALL use the directory browser. Missing optional Ref or Sparse values SHALL display as unset and SHALL be omitted from YAML.
+The Marketplaces tab SHALL list entries by name and source. Users SHALL add with `a`, remove with `x`, and edit with Enter. Type SHALL precede Source. Missing Ref or Sparse values SHALL display as unset and be omitted from YAML. The editor SHALL allow profile integration and native plugin integration to be toggled independently.
 
-The detail area SHALL reserve 12 rows including padding for Marketplace properties and keep its profile and artefact panels visible, including when those panels have no content. Browse Profiles and Browse Artefacts SHALL align their counts using three and two spaces respectively. An unconfigured Marketplace SHALL show empty field values. Artefacts SHALL be informational and SHALL NOT be selectable as Marketplace settings. AgentEnv SHALL load local Marketplace metadata and previously cached remote metadata when the editor opens. Catalog status and errors SHALL be visible. The user SHALL be able to enable or disable AgentEnv profile metadata and native plugin registration for a Marketplace.
+#### Scenario: Inspect Marketplace metadata
 
-The Marketplace profile table SHALL show activation as `Req` or `Opt` and display tags. Profile and artefact panels SHALL show vertical scrollbars with arrows. During a manual refresh the editor SHALL show progress and display any failures before returning to the configuration. After a successful refresh the detail view SHALL show profiles and artefacts.
+- **WHEN** the user highlights a Marketplace entry
+- **THEN** the detail area reserves 12 rows for properties and padding, displays empty values for an unconfigured entry, and keeps both profile and informational artefact panels visible
+- **AND** Browse Profiles and Browse Artefacts precede their counts with three and two spaces respectively
+- **AND** catalog status and errors are visible, activation appears as `Req` or `Opt` beside profile tags, and overflowing panels have scrollbars with arrows
 
 #### Scenario: Add a local Marketplace
 
@@ -88,7 +97,13 @@ The Marketplace profile table SHALL show activation as `Req` or `Opt` and displa
 
 ### Requirement: Refresh remote editor metadata on demand
 
-The project editor SHALL read remote Marketplace and Git skill metadata from a machine-local cache. Starting the editor, opening a tab or selecting a skill for viewing SHALL NOT initiate a remote fetch. Confirming an edit to a Marketplace or skill SHALL load the missing metadata for the affected source and persist successful results in the local workspace cache. The footer SHALL show the most recent successful metadata update for the configured sources in UTC. F11 and Ctrl+R SHALL refresh the configured Marketplace and standalone Git skill sources for the current project draft. A refresh SHALL fetch each distinct source and ref once per run and persist successful remote metadata for reopening the editor.
+The project editor SHALL read Marketplace and Git skill metadata from the local workspace cache. Opening the editor, browsing tabs, and viewing skills SHALL NOT fetch remotes. F11 and Ctrl+R SHALL refresh configured Marketplace and standalone Git skill sources for the current draft. The footer SHALL show the last successful refresh time in UTC.
+
+#### Scenario: Refresh configured sources
+
+- **WHEN** the user refreshes metadata from the project editor
+- **THEN** each distinct source and ref is fetched once, progress is displayed, and successful results are cached for future sessions
+- **AND** the editor shows any failures before returning to configuration and displays available profiles and artefacts
 
 #### Scenario: Open with an empty cache
 
@@ -110,13 +125,21 @@ The project editor SHALL read remote Marketplace and Git skill metadata from a m
 
 ### Requirement: Configure project paths and scoped selections
 
-The Path Configuration tab SHALL include a persistent `global` scope representing the repository root; it SHALL not be removable. Other paths SHALL be stored relative to the target checkout, browsed and created within that target, and SHALL NOT escape it. Users SHALL add and remove non-global paths with `a` and `x`.
+Path Configuration SHALL retain the nonremovable `/ (global)` scope. Other paths SHALL be added with `a`, removed with `x`, and stored relative to the target. Each scope SHALL offer profiles and skills. Root selections SHALL be inherited and locked for child paths. Disabling a profile SHALL clear its hook selections in that scope.
 
-The global scope SHALL be labeled `/ (global)`. Each scope SHALL expose its relative path, profiles, and skills. Only the global scope SHALL expose plugin activation. The detail pane SHALL display the relative path and the resolved target directory, wrapping long directory paths. Profiles SHALL be selectable from loaded Marketplace catalogs and may include per-hook activation. The profile table SHALL show Status, Marketplace, and Name, with profile metadata below. Disabling a profile in a scope SHALL also clear all hook selections for that profile and scope. A profile or skill selected globally SHALL be inherited and locked for child paths. Skills SHALL be shown in aligned Scope, Name, Type, and Source columns; inherited skills SHALL be read-only. Skills MAY be added, edited, and removed at a path. Empty optional values SHALL be omitted from YAML.
+#### Scenario: Browse and change a scoped selection
 
-Global plugin selection SHALL list plugins from registered Marketplaces and show their name, description, version, and available owner and license in a nine-row details panel separated from the list by a blank row. Enter or Right on a plugin with hooks SHALL replace the plugin list with its read-only hooks and show the selected hook's details below. Profile details SHALL show ID, name, description, tags, and activation. Profile hook details SHALL show the profile, event or rule, hook or command, and status. Path skills SHALL allow selecting a Marketplace and one of its known skills, storing `type: marketplace`, the Marketplace ID as `source`, and the skill name as `name`. Apply SHALL copy resolved Marketplace skills to the registered target path using the same rules as other standalone skills.
+- **WHEN** the user browses an expanded project path
+- **THEN** the tree uses short branches and a fixed left marker, Left and Right navigate except during input, and changing a parent selects its first child
+- **AND** the profile table shows Status, Marketplace, and Name above the profile metadata and available approval controls
+- **AND** skills show Scope, Name, Type, and Source, and local entries can be added, edited, and removed
+- **AND** a Marketplace skill is stored with `type: marketplace`, the Marketplace ID as `source`, and its `name`
+- **AND** saved YAML omits unset optional values
 
-The expanded path tree SHALL use short branches with a fixed left selection marker. Changing a parent selection SHALL reset its child selection to the first entry. Left and Right SHALL navigate between levels except while typing in an input field.
+#### Scenario: Inspect global plugins
+
+- **WHEN** the user opens Plugins under `/ (global)`
+- **THEN** the list uses registered Marketplaces and shows the selected plugin’s name, description, version, and available owner and license in a nine-row panel below a blank row
 
 #### Scenario: Edit project command rules
 
@@ -140,7 +163,13 @@ The expanded path tree SHALL use short branches with a fixed left selection mark
 
 ### Requirement: Save and apply configuration
 
-Config SHALL load the existing manifest or use framework defaults. On save it SHALL validate and serialize the current public shape, prepare required directories owned by the config root, and synchronize profile and hook selections. Save & Apply SHALL attempt to refresh and verify availability of the configured Marketplace and standalone skill sources before saving the draft and SHALL use the same reconciliation as apply. A failed refresh SHALL warn and continue if the required source is available locally. A missing required source SHALL leave the draft open for editing. For Dual Repository with location Code, save-only SHALL leave target documentation preparation to explicit browser actions or apply.
+Config SHALL load an existing manifest or use framework defaults. On save it SHALL validate and serialize the public shape, prepare config-owned directories, and synchronize profile and hook selections. Save & Apply SHALL verify available sources before saving and use the same reconciliation as apply.
+
+#### Scenario: Save and apply when a remote fetch fails
+
+- **WHEN** Save & Apply cannot refresh a Marketplace or standalone skill source
+- **THEN** a verified local copy allows the operation to continue with a warning
+- **AND** a missing required source leaves the draft open for editing
 
 #### Scenario: Save, apply, or leave the editor
 
@@ -156,11 +185,17 @@ Config SHALL load the existing manifest or use framework defaults. On save it SH
 
 ### Requirement: Keep the TUI presentation consistent
 
-Config SHALL use the shared Deep Petrol & Electric Lime theme from `src/ui/theme.rs`. The header and footer SHALL retain the branded background, logo, command badge, tab navigation, workspace/config location, keyboard help, and current-view status. Content layouts MAY use multiple panels or subdivided panes as appropriate; a fixed two-column layout SHALL NOT constrain every editor or browser. Within a screen, Tab and Shift+Tab SHALL be reserved for top-level tab navigation. Enter and Esc SHALL move between selection, detail, edit, and browser states; Space SHALL toggle Boolean and multi-select values where applicable.
+Config SHALL use the shared Deep Petrol & Electric Lime theme. The header and footer SHALL retain the logo, command badge, tabs, Config ID, keyboard help, and status. Tab and Shift+Tab SHALL switch top-level tabs. Enter and Esc SHALL navigate selection, detail, and edit states. Space SHALL toggle Boolean and multiselect values where applicable.
 
-The header SHALL show the application version in a muted color. The active tab and content area SHALL share a background, with the content background visible through padding and gutters. Inactive tabs SHALL use native Ratatui left, top, and right borders. Active panel edges SHALL be green. Scrollbars, including their arrows, SHALL use subtle neutral gray in every focus state. The left navigation column SHALL remain green while a menu or its expanded submenu has focus and return to the inactive accent when focus moves to the details or editor. Selected rows SHALL retain the panel background and use bold, light labels or a selection marker. Checkboxes SHALL retain their state colors. The footer SHALL show configuration modification state, white shortcut keys, muted explanations, and a cyan status. Dialogs SHALL have one row and column of inner padding. Terminal resize events SHALL trigger a redraw.
+#### Scenario: Inspect focus, layout, and shortcut labels
 
-The footer SHALL show the Config ID, falling back to the configuration directory name when absent. New configurations SHALL set the ID automatically. The legend SHALL show Tab, Enter, F2, context-dependent F7 and F8, and F10 in that order. Ctrl+C SHALL open the exit dialog, and a completed save SHALL validate before returning to editing or exiting.
+- **WHEN** a user browses a project or Marketplace editor
+- **THEN** layouts size their panes for the current view, dialogs have one row and column of inner padding, and the header shows the version in muted color
+- **AND** the active tab and content share a background, inactive tabs use left, top, and right borders, and focused panels use green edges
+- **AND** the left edge stays green while its tree has focus and selected rows retain the panel background with bold labels or a selection marker
+- **AND** checkboxes retain state colors and scrollbars stay neutral gray
+- **AND** the footer shows modification state, white shortcut keys, muted explanations, and a cyan status, using the config directory name if the ID is unavailable
+- **AND** new configurations set their ID automatically, context-specific shortcuts appear when available, Ctrl+C opens the exit dialog, and saving validates the draft
 
 #### Scenario: Resize the terminal
 
@@ -183,14 +218,61 @@ Equivalent Project and Marketplace controls SHALL follow the same conventions fo
 - **THEN** the editor returns to the preview or information view with the edited text held in memory
 - **AND** adding files for a previously inactive Marketplace agent requires explicit acceptance
 
+### Requirement: Edit a Marketplace and its profiles
+
+`agentenv config --marketplace DIR` SHALL open the interactive editor for `DIR/.agentenv/marketplace.yaml`. The catalog MUST exist. A project directory, `--target`, and `--json` SHALL be rejected in this mode. The **Marketplace Settings** tab SHALL offer inline catalog ID and name editing. The **Profiles** tab SHALL show a profile summary and offer **+ Add Profile** after the list.
+
+#### Scenario: Open a profile
+
+- **WHEN** a user opens a profile
+- **THEN** the tree shows Information, Relative Path, Agents, Command Rules, and Hooks in that order and remains visible during editing
+- **AND** Information edits ID, Name, and Tags inline, Description in a separate multiline editor below the information, and Activation in a full-panel selection
+- **AND** the directory browser is bounded to the catalog directory and shows paths relative to it
+
+#### Scenario: Edit profile settings and hooks
+
+- **WHEN** the user opens a profile's Agents, Command Rules, or Hooks section
+- **THEN** Agents expands into the individual agent settings and previews the selected profile's files, using the same editing controls as Project Settings
+- **AND** Command Rules lists Agents, Command, Decision, and Justification and allows editing in the detail panel
+- **AND** Hooks shows AI above Git with a blank row between the groups when both are present, lists Type, Event, ID, and Matcher, and shows Command and Windows Command in the details
+- **AND** F5/F6 reorders entries when possible, with hooks staying in their group
+- **AND** a new hook's type is selected first and stays fixed, and Git hooks have no matcher
+- **AND** inline command editing wraps a single logical line for Command and Windows Command where present
+
+#### Scenario: Save or discard Marketplace edits
+
+- **WHEN** the user saves, discards, or continues editing from the Marketplace editor
+- **THEN** F2 at the top level and Save & Exit write a valid draft, while Exit without Saving discards it
+- **AND** conflicting external changes or invalid fields prevent saving and show the affected file or field
+- **AND** removing a profile declaration preserves its files, and changing a Marketplace or profile ID warns about existing project references
+- **AND** the editor leaves project files and native plugin manifests untouched
+
 ### Requirement: Use shared progress and workspace views
 
-Interactive apply, doctor, workspace load, workspace cleanup, and workspace selection SHALL use the shared full-screen header/footer. Process views SHALL show phases on the left and expand the current phase to highlight its active substep. The right column SHALL contain the progress bar and activity log. A source fetch SHALL identify the Marketplace or skill before running Git. When the log overflows, it SHALL show a vertical scrollbar and support Shift+Up/Down. The log SHALL show the latest activity until the user scrolls upward. After completion, Up/Down SHALL let the user inspect each phase's substeps, and the view SHALL append a blank line and `Finished. Press Enter to close.` to the log and wait for Enter. Workspace selection SHALL list loadable workspaces on the left and details for the selected workspace on the right. Enter selects the workspace, while F10 or Esc exits without loading.
+Apply, Doctor, Workspace Load, Workspace Cleanup, and workspace selection SHALL share a header and footer. Progress views SHALL expand the active phase on the left. The right pane SHALL show a progress bar and a log with status and message columns. A phase or task SHALL start as `WORK` and update in place to `DONE`, `WARN`, or `ERROR`.
+
+#### Scenario: Read the activity log while work is in progress
+
+- **WHEN** a process reports a task, a source fetch, or an informational message
+- **THEN** the task or fetch gets a status row, with the Marketplace or skill identified before Git runs, and standalone information is labeled `INFO`
+- **AND** wrapped text aligns with the message column, and overflowing activity shows a scrollbar and scrolls with Shift+Up/Down
+- **AND** the log follows new output until the user scrolls upward
+
+#### Scenario: Choose a workspace
+
+- **WHEN** the workspace selector opens
+- **THEN** it lists loadable workspaces on the left and selected workspace details on the right, with Enter to select and F10 or Esc to exit
+
+#### Scenario: Continue after a failed source refresh
+
+- **WHEN** Apply falls back to a verified local source after a remote fetch failure
+- **THEN** the fetch row changes from `WORK` to `WARN` and the log reports the fallback and corrective guidance
 
 #### Scenario: An interactive process finishes
 
 - **WHEN** apply, doctor, workspace load, or workspace cleanup finishes in the TUI
-- **THEN** the step list, activity, and close prompt remain visible until the user presses Enter
+- **THEN** the view appends a blank line and `Finished. Press Enter to close.` and waits for Enter
+- **AND** Up/Down lets the user inspect each phase and its substeps
 
 #### Scenario: An interactive process encounters an error
 
@@ -293,7 +375,11 @@ Directory pickers for Arc42, ADR, and configurable specification paths SHALL sta
 
 Directory browsers SHALL show `Current: <path>` followed by a blank row. `Use this directory` SHALL be followed by a blank row. `+ New Directory` SHALL appear after the directory list with a blank row before it.
 
-Repository targets SHALL be displayed as absolute paths and the target browser SHALL start in the config directory's parent. Specification paths SHALL be relative to the effective specification root and remain inside it. Local Marketplace sources SHALL be displayed and saved relative to the config directory. Project paths SHALL be displayed and saved relative to the target root.
+#### Scenario: Resolve browser paths against the current context
+
+- **WHEN** a user browses a repository target, specification, or project path
+- **THEN** the repository target browser starts in the config directory’s parent and displays absolute paths
+- **AND** specification paths remain relative to and inside their effective specification root, while project paths remain relative to and inside the target
 
 #### Scenario: Browse a local Marketplace beside the config directory
 

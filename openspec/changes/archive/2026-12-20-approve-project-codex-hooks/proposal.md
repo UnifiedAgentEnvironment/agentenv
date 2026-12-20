@@ -20,6 +20,6 @@ AgentEnv generates `.codex/hooks.json` for selected Marketplace hooks. Codex als
 
 ## Impact
 
-Existing selections remain valid. Applying an enabled hook also approves its current definition for Codex. Changes to a trusted Marketplace hook therefore become approved on the next apply; teams should review source updates through their normal repository process. No global Codex configuration is changed. The [Claude change](../approve-project-claude-hooks/proposal.md) uses the same selection and scope contract with Claude's native format.
+Existing selections remain valid. Applying an enabled hook also approves its current definition for Codex. Changes to a trusted Marketplace hook therefore become approved on the next apply; teams should review source updates through their normal repository process. No global Codex configuration is changed. The [Claude change](../2026-12-20-approve-project-claude-hooks/proposal.md) uses the same selection and scope contract with Claude's native format.
 
 Codex currently reads hook state from user and session layers only. A project-local record alone does not grant trust to that version when Codex is launched directly. The design covers `agentenv start codex` and documents this limitation.

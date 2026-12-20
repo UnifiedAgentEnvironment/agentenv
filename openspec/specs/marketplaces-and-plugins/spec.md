@@ -10,15 +10,19 @@ Register declared Marketplace sources, refresh unpinned sources on apply, and in
 
 ### Requirement: Register applicable marketplaces
 
-An applicable Marketplace has its `plugins` capability enabled, which defaults to enabled. Agent defaults, profiles and Marketplace skills require `agentenv`. Artifact kinds describe catalog contents and are not configurable. MCP servers bundled in native plugins are managed by the native agent.
+Native Marketplace registration SHALL use the `plugins` capability, enabled by default. AgentEnv SHALL use `agentenv` for profiles and Marketplace skills. Apply SHALL register each applicable source with the native agent CLI, record its native name, honor agent filters, and retain pinned or local native registrations at their configured source.
 
-The configuration TUI SHALL refresh the catalog when a Marketplace setting changes and show only enabled profiles, plugins, and skills. Native plugins are registered as whole plugins; their bundled contents remain managed by the native agent.
+#### Scenario: Inspect and record available catalog contents
 
-Catalog discovery SHALL resolve local paths before comparing paths, including temporary directories reached through aliases. The editor SHALL record only discovered artifact kinds in `artefacts` when saving. It SHALL NOT offer artifact kinds as toggle settings or treat MCP servers as separately installable plugins.
+- **WHEN** the user opens a Marketplace in project configuration
+- **THEN** the editor uses local or cached metadata, fetches missing data on source edits, and records only discovered `artefacts` on save
+- **AND** local source aliases resolve to the same directory and native plugins are installed as whole plugins, including their bundled MCP servers
 
-Apply SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
+#### Scenario: Register an applicable native Marketplace
 
-Apply SHALL attempt to refresh each already registered Git Marketplace without a `ref` through the native agent CLI when its source is reachable. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Apply SHALL not refresh pinned or local native Marketplaces. A failed fetch or native refresh SHALL warn and retain the verified local native registration. A required offline native Marketplace with no local registration SHALL block apply.
+- **WHEN** Apply registers a Marketplace with optional revision and sparse selection
+- **THEN** Codex receives supported `--ref` and `--sparse` options and Claude Code receives `source#ref`, `--sparse`, and `--scope user` as applicable
+- **AND** if refresh fails, Apply warns and uses a verified local native registration when available, and blocks an unavailable required source with no local registration
 
 #### Scenario: Refresh an unpinned Marketplace
 
@@ -37,14 +41,13 @@ Apply SHALL attempt to refresh each already registered Git Marketplace without a
 
 ### Requirement: Install plugins once per project and agent
 
-Apply SHALL invoke `codex plugin add` or `claude plugin install` for plugins in top-level `plugins`, using one managed home per configuration directory and agent under `.agents/<agent>/`. Native Marketplace and plugin registration records SHALL live in the corresponding agent home. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
-
-AgentEnv SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to apply the plugin or Marketplace, pin a compatible Marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
+Apply SHALL use `codex plugin add` or `claude plugin install` for top-level plugins and store native registrations in the managed agent home shared by all starts for that project. Bundled skills SHALL stay project-wide. Path declarations SHALL reject plugins. AgentEnv SHALL leave native approval prompts to the agent.
 
 #### Scenario: Catalog supplies an incompatible version
 
 - **WHEN** a project requests `^1.4.0` and the native CLI installs `2.0.0`
 - **THEN** apply fails and reports the requested and installed versions
+- **AND** Apply and Doctor check exact and caret constraints against the installed plugin because the native installer does not select a plugin version
 
 ### Requirement: Keep registration retryable
 

@@ -10,7 +10,7 @@ Make project configuration, apply, start, workspace selection, and cleanup under
 
 ### Requirement: Organize command help
 
-Running `agentenv` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration; `start` and `workspace` under Workspaces; and `upgrade` under Tools. The workspace command SHALL default to workspace selection. The removed `workspace list` and `workspace info` commands, redundant `status` and `agent` commands, and global `--workspace` option SHALL not be offered. Workspace selection for context-sensitive commands SHALL follow the current directory.
+Running `agentenv` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration, `start` and `workspace` under Workspaces, and `upgrade` under Tools. `workspace` defaults to selection. Context-sensitive commands SHALL use the current directory to locate a workspace.
 
 #### Scenario: Show top-level help
 
@@ -19,33 +19,14 @@ Running `agentenv` without arguments SHALL display help and exit successfully. H
 
 ### Requirement: Use a consistent console operation report
 
-Human-readable results for install, upgrade, config, apply, doctor, workspace load,
-unload and cleanup, and agent start SHALL use the AgentEnv TUI brand header,
-an operation name, a short sequence of completed steps, and a summary with
-fields relevant to the operation. The header SHALL precede the steps in the
-report. The summary SHALL distinguish success, preview, cancellation and failure.
-Reports SHALL preserve useful change details and actionable error context.
+Human-readable operation results SHALL use the AgentEnv header, a list of steps, and a summary with useful results and corrective guidance. Success, preview, cancellation, and failure SHALL be distinguishable without color. Reports SHALL honor terminal detection, `NO_COLOR`, and quiet mode. JSON and shell integration SHALL preserve machine-readable stdout. Native agent output SHALL pass through unchanged.
 
-The header SHALL show the green `>_` symbol, bold `agentenv`, a muted version,
-and a cyan operation name aligned to the right without a badge. Green rules
-SHALL span the terminal width, using a fallback when the width is unavailable.
-Success, warning and failure markers SHALL be distinguishable
-without color. Color SHALL respect terminal detection and `NO_COLOR`.
-Interactive operations SHALL retain their TUI progress and show the report
-after leaving the alternate screen. Quiet mode SHALL suppress human reports.
+#### Scenario: Display a readable operation report
 
-Install and upgrade summaries SHALL show the installed version, source commit
-when available, and binary location. Apply and preview SHALL show the project,
-target and change count. Doctor SHALL show the workspace and counts of passed,
-failed and skipped checks. Config SHALL show the project and manifest location.
-Workspace load and unload SHALL identify the workspace when known. Cleanup
-SHALL distinguish removed registrations from preview candidates. Start SHALL
-identify the agent and workspace before handing control to the native agent.
-
-JSON and shell integration output SHALL remain machine-readable. Shell
-initializers and workspace shell commands SHALL keep stdout suitable for
-evaluation, with human reports on stderr when appropriate. Native agent output
-SHALL remain untouched.
+- **WHEN** an interactive operation leaves its progress view or a command prints a plain result
+- **THEN** the header comes before the steps and shows the green `>_` symbol, bold `agentenv`, muted version, and a cyan operation name aligned to the right, with a width-appropriate rule
+- **AND** Install and Upgrade report the version, source commit when known, and binary location; Apply and its preview report project, target, and change count; and Doctor reports passed, failed, and skipped counts
+- **AND** Config reports the project and manifest location, Workspace Load and Unload report the workspace when known, Cleanup distinguishes removals from previews, and Start names the agent and workspace before launch
 
 #### Scenario: Apply completes in the terminal
 
@@ -82,7 +63,7 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 ### Requirement: Keep interactive process results visible
 
-Interactive `agentenv apply`, `agentenv doctor`, `agentenv workspace load`, and `agentenv workspace cleanup` SHALL use the full-screen terminal UI with the shared header and footer. Their content SHALL show process steps in a left panel and details for the active step in a right panel. After completion, these progress views and the text reports for interactive `agentenv workspace unload` and `agentenv upgrade` SHALL display `Finished. Press Enter to close.` after a blank line and wait for Enter. JSON, quiet, and noninteractive execution SHALL continue without waiting for input.
+Interactive Apply, Doctor, Workspace Load, and Workspace Cleanup SHALL show full-screen process steps and activity. When they finish, and after interactive Workspace Unload and Upgrade reports, AgentEnv SHALL display a blank line and `Finished. Press Enter to close.` and wait for Enter. JSON, quiet, and noninteractive execution SHALL skip that prompt.
 
 #### Scenario: Read a completed diagnostic
 
@@ -131,7 +112,7 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 ### Requirement: Apply an existing workspace
 
-`apply` SHALL use the registered checkout and private project configuration when a workspace is already bound. For an unbound project, apply SHALL resolve or select the checkout according to the layout as specified by [Workspace apply](../workspace-apply/spec.md). Apply SHALL reconcile managed instructions, standalone skills, layout-specific specification directories and links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
+Apply SHALL use a bound workspace’s registered config and checkout, or resolve the target for an unbound project as described by [Workspace apply](../workspace-apply/spec.md). It SHALL reconcile managed configuration, run diagnostics, and report any failure. A dry-run SHALL preview changes without mutating the workspace. Modified managed files and unowned destinations SHALL be protected.
 
 #### Scenario: An instruction copy is missing
 
@@ -178,7 +159,15 @@ A human-readable configuration error SHALL show `Project configuration error` in
 
 ### Requirement: Enter and leave a workspace shell
 
-AgentEnv SHALL provide shell initializers for bash, zsh, and PowerShell. `workspace shell-init` without a shell name SHALL display integration instructions for all three shells. With a shell name it SHALL emit only code suitable for evaluation by that shell. In an initialized interactive shell, `workspace` and `workspace load [DIRECTORY_OR_ID]` SHALL show all loadable workspaces in a full-screen two-column selector, with the selected workspace details on the right. A matching directory or ID SHALL preselect an entry. Enter SHALL apply the selected workspace and change that shell's directory to the registered checkout, export root-level project environment variables, and set `AGENTENV_WORKSPACE_NAME`. F10 or Esc SHALL exit without loading. Noninteractive loading SHALL require an explicit directory or ID. `workspace unload` SHALL restore the prior directory and prior values or unset status of those variables. Loading a different workspace SHALL unload the current one before applying the next. The underlying workspace selection and environment data SHALL be independent of the host operating system. The active workspace SHALL appear first, with one blank line before the remaining entries when present. The remaining entries SHALL be sorted alphabetically. A missing private project or checkout SHALL not be loadable.
+Bash, Zsh, and PowerShell SHALL be supported. `workspace shell-init` SHALL display setup instructions or emit only code for the named shell. `workspace` and `workspace load [DIRECTORY_OR_ID]` SHALL open the selector in an initialized interactive shell. An explicit matching destination preselects it. Noninteractive loading SHALL require an explicit destination. `workspace unload` SHALL restore the prior directory and environment values or unset status.
+
+#### Scenario: List and confirm loadable workspaces
+
+- **WHEN** the workspace selector opens
+- **THEN** it lists all registrations with an existing config and checkout on the left and selected workspace details on the right
+- **AND** the active workspace appears first, followed by a blank row if more are present, with the rest in alphabetical order
+- **AND** Enter applies the chosen workspace, changes to its checkout, exports root environment variables, and sets `AGENTENV_WORKSPACE_NAME`
+- **AND** F10 or Esc exits without loading
 
 #### Scenario: Choose from a single workspace
 
@@ -188,7 +177,7 @@ AgentEnv SHALL provide shell initializers for bash, zsh, and PowerShell. `worksp
 #### Scenario: Switch between workspaces
 
 - **WHEN** a shell has one workspace loaded and `workspace load` selects another
-- **THEN** the first workspace's variables and directory are restored before the next workspace is applied
+- **THEN** after successful Apply, the shell restores the first workspace's prior variables and directory before setting those of the next workspace
 
 #### Scenario: Leave a workspace
 
@@ -197,9 +186,12 @@ AgentEnv SHALL provide shell initializers for bash, zsh, and PowerShell. `worksp
 
 ### Requirement: Keep the supported scope explicit
 
-One project configuration binds one code repository. Shared conformance profiles and policy hooks come from declared AgentEnv Marketplaces. Spec Kit files remain in the project configuration directory. Native marketplace and plugin commands may require network access, authentication, or native confirmation. Windows symlinks require OS permission.
+One project configuration SHALL bind one code repository. Conformance profiles and policy hooks SHALL come from declared AgentEnv Marketplaces. Spec Kit files SHALL use the configured specification owner. AgentEnv SHALL distinguish configuration enforcement from model behavior and SHALL NOT claim that instructions or skill selection provide a hard path boundary. Native agent and Git features are subject to host permissions and confirmation.
 
-AgentEnv SHALL distinguish configuration enforcement from model behavior. It SHALL NOT claim that standalone skill selection, `AGENTS.md`, or descriptions provide a hard path boundary. A separately constrained process or environment is required for hard isolation. Machine-wide personal skills discovered by a native agent SHALL not be reported as project-selected or governed merely because AgentEnv uses a managed agent home.
+#### Scenario: Report machine-wide skills separately
+
+- **WHEN** a native agent can see machine-wide personal skills alongside project skills
+- **THEN** AgentEnv does not describe the personal skills as project selections or as governed by the managed home
 
 #### Scenario: Organization-wide profile is declared
 

@@ -97,6 +97,8 @@ In **Project Settings → Agents**, the table lists all supported agents and the
 
 Interactive config, apply, doctor, workspace load, workspace cleanup, and workspace selection use the full-screen terminal UI. Config uses panes tailored to each editor. The interface expects a wide terminal and does not reflow to one column. Apply, doctor, workspace load, and workspace cleanup show a progress bar and an activity log that scrolls with Shift+Up/Down. Completed progress views and interactive reports for upgrade and workspace unload wait for Enter. On Windows, interactive upgrade shows its report in the installer's own console. `--json` returns machine-readable AgentEnv output with `schemaVersion: 2.0.0`, including errors. Config requires an interactive terminal. Workspace loading applies configuration before writing shell commands to stdout. Selector UI and completion messages use stderr.
 
+The activity log shows `WORK`, `DONE`, `WARN`, `ERROR`, and `INFO` in a fixed status column. A running step updates its original row when it finishes. Wrapped details, including the cause and next steps for a failed operation, align below the message.
+
 A teammate with a fresh machine can run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentenv/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive apply from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the project lead's choices.
 
 A Marketplace profile can provide native settings under its own `agents/` directory. Apply merges settings from forced and root-selected profiles in Marketplace declaration and catalog order, then merges project settings with highest precedence. Path-only settings are skipped and reported because the agent home is shared. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in native settings for canonical paths. The target option is `--target`.
@@ -250,7 +252,7 @@ Set `agentenv: true` on a Marketplace entry to load its `.agentenv/marketplace.y
         verify.sh
 ```
 
-For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default; at least one of `agentenv` or `plugins` must be enabled. An organization-wide configuration is a normal Marketplace with `agentenv: true`; its forced profiles apply to the whole project.
+For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default, and at least one of `agentenv` or `plugins` must be enabled. If a source has no `.agentenv/marketplace.yaml`, Apply skips profile loading and Doctor reports the omission. Native plugin registration can still proceed. An organization-wide configuration is a normal Marketplace with `agentenv: true`. Its forced profiles apply to the whole project.
 
 ```yaml
 # .agentenv/marketplace.yaml
