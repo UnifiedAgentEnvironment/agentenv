@@ -1,6 +1,8 @@
 # AgentEnv – Release Notes
 
-## Unreleased
+## 2.1 – AgentEnv release
+
+AgentEnv 2.1 continues to use the `uae@v2` configuration contract and JSON and workspace schema version `2.0.0`. V1 configurations still require migration as described in the 2.0 notes below.
 
 ### Marketplace configuration
 
