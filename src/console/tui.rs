@@ -9,6 +9,7 @@ pub use super::tables::{
 };
 use super::text_input::TextBuffer;
 use super::tree::TreeRow;
+use crate::progress::Update;
 use crate::ui::theme;
 use crate::{err, Result};
 use crossterm::event::{
@@ -336,28 +337,14 @@ impl Tui {
         config_dir: &str,
     ) -> Result<()> {
         let mut lines = vec![error.message.clone()];
-        if let Some(context) = &error.context {
+        let fields = super::format::error_context_fields(error);
+        if !fields.is_empty() {
             lines.push(String::new());
-            if let Some(file) = &context.file {
-                let location = match context.line {
-                    Some(line) => format!("{} · line {line}", file.display()),
-                    None => file.display().to_string(),
-                };
-                lines.push(format!("File: {location}"));
-            }
-            if let Some(field) = &context.field {
-                lines.push(format!("Field: {field}"));
-            }
-            if let Some(expected) = &context.expected {
-                lines.push(format!("Expected: {expected}"));
-            }
-            if let Some(found) = &context.found {
-                lines.push(format!("Found: {found}"));
-            }
-            if let Some(help) = &context.help {
-                lines.push(String::new());
-                lines.push(format!("How to fix: {help}"));
-            }
+            lines.extend(
+                fields
+                    .into_iter()
+                    .map(|(label, value)| format!("{label}: {value}")),
+            );
         }
         let text = lines.join("\n");
         let mut scroll = 0u16;
@@ -436,6 +423,17 @@ impl Tui {
         lines: &[String],
         controls: &str,
     ) -> Result<bool> {
+        self.config_preview_with_accent(title, context, lines, controls, TEAL)
+    }
+
+    pub(super) fn config_preview_with_accent(
+        &mut self,
+        title: &str,
+        context: &str,
+        lines: &[String],
+        controls: &str,
+        accent: Color,
+    ) -> Result<bool> {
         let text = lines.join("\n");
         let controls = format!("↑/↓ Scroll  ·  PgUp/PgDn Page  ·  {controls}");
         let mut scroll = 0u16;
@@ -443,7 +441,7 @@ impl Tui {
             let mut max_scroll = 0u16;
             self.draw(|frame| {
                 let body = config_shell(frame, "CONFIG", &controls, context, "", title);
-                let block = theme::config_panel(TEAL);
+                let block = theme::config_panel(accent);
                 let inner = block.inner(body);
                 frame.render_widget(block, body);
                 let regions = Layout::default()
@@ -692,30 +690,108 @@ pub struct Progress {
     section: String,
     workspace: String,
     config_dir: Option<String>,
-    steps: Vec<String>,
+    steps: Vec<ProgressPhase>,
     current: usize,
+    inspected: Option<usize>,
     activity: ProgressActivity,
     finished: Option<String>,
+    failed: bool,
 }
 
 pub const FINISHED_PROMPT: &str = "Finished. Press Enter to close.";
 
+struct ProgressPhase {
+    label: String,
+    tasks: Vec<String>,
+}
+
+fn progress_rows(
+    steps: &[ProgressPhase],
+    current: usize,
+    inspected: Option<usize>,
+    failed: bool,
+) -> (Vec<TreeRow>, usize) {
+    let expanded = inspected.unwrap_or_else(|| current.min(steps.len().saturating_sub(1)));
+    let mut rows = Vec::new();
+    let mut selected = 0;
+    for (index, phase) in steps.iter().enumerate() {
+        let label = format!(
+            "{} {}",
+            if index < current {
+                "✓"
+            } else if index == current {
+                if failed {
+                    "✗"
+                } else {
+                    "●"
+                }
+            } else {
+                "○"
+            },
+            phase.label
+        );
+        if index != expanded {
+            rows.push(TreeRow::Root(label));
+            continue;
+        }
+        selected = rows.len();
+        if phase.tasks.is_empty() {
+            rows.push(TreeRow::Root(label));
+            continue;
+        }
+        rows.push(TreeRow::Expanded(label));
+        for (task, name) in phase.tasks.iter().enumerate() {
+            let last = task + 1 == phase.tasks.len();
+            let active = index == current && last;
+            if active {
+                selected = rows.len();
+            }
+            let marker = if active {
+                if failed {
+                    "✗"
+                } else {
+                    "●"
+                }
+            } else {
+                "✓"
+            };
+            rows.push(TreeRow::branch(&format!("{marker} {name}"), &[], last));
+        }
+    }
+    (rows, selected)
+}
+
 #[derive(Default)]
 struct ProgressActivity {
-    messages: Vec<String>,
-    rows: Vec<String>,
+    messages: Vec<(ActivityLevel, String)>,
+    rows: Vec<(ActivityLevel, String)>,
     width: usize,
     offset: Option<usize>,
     last_offset: usize,
 }
 
+#[derive(Clone, Copy)]
+enum ActivityLevel {
+    Info,
+    Warning,
+    Error,
+}
+
 impl ProgressActivity {
     fn push(&mut self, message: impl Into<String>) {
+        self.push_with_level(ActivityLevel::Info, message);
+    }
+
+    fn push_with_level(&mut self, level: ActivityLevel, message: impl Into<String>) {
         let message = message.into();
         if self.width > 0 {
-            self.rows.extend(wrap_diagnostic(&message, self.width));
+            self.rows.extend(
+                wrap_diagnostic(&message, self.width)
+                    .into_iter()
+                    .map(|row| (level, row)),
+            );
         }
-        self.messages.push(message);
+        self.messages.push((level, message));
     }
 
     fn scroll(&mut self, key: KeyEvent) -> bool {
@@ -742,7 +818,11 @@ impl ProgressActivity {
             self.rows = self
                 .messages
                 .iter()
-                .flat_map(|message| wrap_diagnostic(message, width))
+                .flat_map(|(level, message)| {
+                    wrap_diagnostic(message, width)
+                        .into_iter()
+                        .map(|row| (*level, row))
+                })
                 .collect();
         }
         let height = usize::from(content.height);
@@ -757,7 +837,18 @@ impl ProgressActivity {
             .iter()
             .skip(offset)
             .take(height)
-            .map(|line| Line::raw(line.as_str()))
+            .map(|(level, line)| {
+                Line::styled(
+                    line.as_str(),
+                    match level {
+                        ActivityLevel::Info => Style::default().fg(TEXT),
+                        ActivityLevel::Warning => Style::default().fg(theme::STATUS_YELLOW),
+                        ActivityLevel::Error => {
+                            Style::default().fg(RED).add_modifier(Modifier::BOLD)
+                        }
+                    },
+                )
+            })
             .collect();
         frame.render_widget(
             Paragraph::new(lines).style(Style::default().fg(TEXT)),
@@ -797,10 +888,18 @@ impl Progress {
             section: section.to_owned(),
             workspace: workspace.to_owned(),
             config_dir: config_dir.map(str::to_owned),
-            steps: steps.iter().map(|s| (*s).to_owned()).collect(),
+            steps: steps
+                .iter()
+                .map(|label| ProgressPhase {
+                    label: (*label).into(),
+                    tasks: Vec::new(),
+                })
+                .collect(),
             current: 0,
+            inspected: None,
             activity: ProgressActivity::default(),
             finished: None,
+            failed: false,
         };
         progress.draw()?;
         Ok(Some(progress))
@@ -822,32 +921,34 @@ impl Progress {
         let section = self.section.clone();
         let workspace = self.workspace.clone();
         let config_dir = self.config_dir.clone();
-        let steps = self.steps.clone();
+        let total = self.steps.len();
+        let (rows, selected) =
+            progress_rows(&self.steps, self.current, self.inspected, self.failed);
         let current = self.current;
         let activity = &mut self.activity;
         let finished = self.finished.clone();
         let keys = if finished.is_some() {
-            "Shift+↑/↓ Scroll  ·  Enter Close"
+            "↑/↓ Steps  ·  Shift+↑/↓ Scroll  ·  Enter Close"
         } else {
             "Shift+↑/↓ Scroll"
         };
+        let failed = self.failed;
         self.tui.draw(|frame| {
             if let Some(config_dir) = config_dir {
                 let status = finished
                     .as_deref()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{} / {} complete", current, steps.len()));
+                    .unwrap_or_else(|| format!("{current} / {total} complete"));
                 let body = config_shell(frame, &section, keys, &workspace, &config_dir, &status);
-                render_config_progress(frame, body, &steps, current, activity);
+                render_progress_columns(
+                    frame, body, &rows, selected, total, current, activity, failed,
+                );
                 return;
             }
-            let needs_attention = finished
-                .as_deref()
-                .is_some_and(|status| status.contains("failed") || status.contains("failure"));
             let body = shell(
                 frame,
                 &section,
-                if needs_attention {
+                if failed {
                     "ATTENTION"
                 } else if finished.is_some() {
                     "COMPLETE"
@@ -867,49 +968,68 @@ impl Progress {
                 &workspace,
                 finished
                     .as_deref()
-                    .unwrap_or(&format!("{} / {} complete", current, steps.len())),
+                    .unwrap_or(&format!("{current} / {total} complete")),
             );
-            let panes = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(30),
-                    Constraint::Length(1),
-                    Constraint::Min(1),
-                ])
-                .split(body);
-            let [left, right] = [panes[0], panes[2]];
-            let rows = steps
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    format!(
-                        "{} {s}",
-                        if i < current {
-                            "✓"
-                        } else if i == current {
-                            "●"
-                        } else {
-                            "○"
-                        }
-                    )
-                })
-                .collect::<Vec<_>>();
-            list_focus(
-                frame,
-                left,
-                "STEPS",
-                &rows,
-                current.min(rows.len().saturating_sub(1)),
-                TEAL,
-                false,
+            render_progress_columns(
+                frame, body, &rows, selected, total, current, activity, failed,
             );
-            render_progress_output(frame, right, steps.len(), current, activity);
         })
     }
 
     pub fn note(&mut self, message: impl Into<String>) -> Result<()> {
         self.activity.push(message);
         self.draw()
+    }
+
+    pub fn warning(&mut self, message: &str) -> Result<()> {
+        self.activity
+            .push_with_level(ActivityLevel::Warning, format!("WARNING: {message}"));
+        self.draw()
+    }
+
+    pub fn failed_check(&mut self, check: &crate::Check) {
+        self.activity.push_with_level(
+            ActivityLevel::Error,
+            format!("ERROR [{}]: {}", check.id, check.message),
+        );
+    }
+
+    pub fn show_error<T>(view: Option<&mut Self>, result: Result<T>) -> Result<T> {
+        if let (Some(view), Err(error)) = (view, &result) {
+            view.activity.push_with_level(
+                ActivityLevel::Error,
+                match &error.title {
+                    Some(title) => format!("ERROR: {title}\n{}", error.message),
+                    None => format!("ERROR: {}", error.message),
+                },
+            );
+            for (label, value) in super::format::error_context_fields(error) {
+                view.activity
+                    .push_with_level(ActivityLevel::Error, format!("{label}: {value}"));
+            }
+            // Preserve the command error even if the terminal can no longer display it.
+            let _ = view.fail_and_wait(format!("{} failed", view.section));
+        }
+        result
+    }
+
+    pub fn report(&mut self, update: Update<'_>) -> Result<()> {
+        match update {
+            Update::Phase(label) => {
+                if let Some(index) = self.steps.iter().position(|phase| phase.label == label) {
+                    self.current = index;
+                }
+            }
+            Update::Task { label, .. } => {
+                if let Some(phase) = self.steps.get_mut(self.current) {
+                    if phase.tasks.last().is_none_or(|last| last != label) {
+                        phase.tasks.push(label.into());
+                    }
+                }
+            }
+            Update::Detail(_) => {}
+        }
+        self.note(update.message())
     }
 
     pub fn advance(&mut self) -> Result<()> {
@@ -919,6 +1039,20 @@ impl Progress {
 
     pub fn finish_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
         self.current = self.steps.len();
+        self.wait_for_close(status)
+    }
+
+    pub fn fail_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
+        self.failed = true;
+        self.activity.offset = self
+            .activity
+            .rows
+            .iter()
+            .position(|(level, _)| matches!(level, ActivityLevel::Error));
+        self.wait_for_close(status)
+    }
+
+    fn wait_for_close(&mut self, status: impl Into<String>) -> Result<()> {
         self.finished = Some(status.into());
         self.activity.push("");
         self.activity.push(FINISHED_PROMPT);
@@ -933,6 +1067,21 @@ impl Progress {
                     return Ok(())
                 }
                 Event::Key(key) if self.activity.scroll(key) => self.draw()?,
+                Event::Key(key)
+                    if matches!(key.code, KeyCode::Up | KeyCode::Down)
+                        && key.kind != KeyEventKind::Release =>
+                {
+                    let last = self.steps.len().saturating_sub(1);
+                    let mut phase = self.inspected.unwrap_or(self.current.min(last));
+                    if selection::move_selection(
+                        &mut phase,
+                        key.code == KeyCode::Down,
+                        self.steps.len(),
+                    ) {
+                        self.inspected = Some(phase);
+                        self.draw()?;
+                    }
+                }
                 Event::Resize(_, _) => self.draw()?,
                 _ => {}
             }
@@ -940,12 +1089,16 @@ impl Progress {
     }
 }
 
-fn render_config_progress(
+#[allow(clippy::too_many_arguments)]
+fn render_progress_columns(
     frame: &mut Frame<'_>,
     area: Rect,
-    steps: &[String],
+    rows: &[TreeRow],
+    selected: usize,
+    total: usize,
     current: usize,
     activity: &mut ProgressActivity,
+    failed: bool,
 ) {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
@@ -955,29 +1108,43 @@ fn render_config_progress(
             Constraint::Min(1),
         ])
         .split(area);
-    let left = config_panel_body(frame, columns[0], "STEPS", TEAL);
-    let rows = steps
-        .iter()
-        .enumerate()
-        .map(|(index, step)| {
-            theme::item(
-                format!(
-                    "{} {step}",
-                    if index < current {
-                        "✓"
-                    } else if index == current {
-                        "●"
-                    } else {
-                        "○"
-                    }
-                ),
-                false,
-            )
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(List::new(rows), left);
+    config_tree_list(
+        frame,
+        columns[0],
+        "STEPS",
+        rows,
+        selected,
+        true,
+        if failed { RED } else { TEAL },
+    );
+    render_progress_output(frame, columns[2], total, current, activity, failed);
+}
 
-    render_progress_output(frame, columns[2], steps.len(), current, activity);
+pub(super) fn render_source_progress(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    current: usize,
+    total: usize,
+    subject: &str,
+    message: &str,
+) {
+    let rows = [
+        TreeRow::Expanded("● Refresh source metadata".into()),
+        TreeRow::branch(&format!("● {subject}"), &[], true),
+    ];
+    let mut activity = ProgressActivity::default();
+    activity.push(format!("Source {current} of {total}"));
+    activity.push(message);
+    render_progress_columns(
+        frame,
+        area,
+        &rows,
+        1,
+        total,
+        current.saturating_sub(1),
+        &mut activity,
+        false,
+    );
 }
 
 fn render_progress_output(
@@ -986,8 +1153,9 @@ fn render_progress_output(
     steps: usize,
     current: usize,
     activity: &mut ProgressActivity,
+    failed: bool,
 ) {
-    let panel = theme::config_panel(theme::FOCUSED_BORDER);
+    let panel = theme::config_panel(if failed { RED } else { theme::FOCUSED_BORDER });
     let inner = panel.inner(area);
     frame.render_widget(panel, area);
     let [heading, gauge, activity_heading, content] = Layout::vertical([
@@ -1001,7 +1169,11 @@ fn render_progress_output(
     let percent = (current * 100).checked_div(steps).unwrap_or(100) as u16;
     frame.render_widget(
         Gauge::default()
-            .gauge_style(Style::default().fg(LIME).bg(FOCUS))
+            .gauge_style(
+                Style::default()
+                    .fg(if failed { RED } else { LIME })
+                    .bg(FOCUS),
+            )
             .percent(percent),
         gauge,
     );
@@ -2275,6 +2447,55 @@ mod settings_layout_tests {
     }
 
     #[test]
+    fn progress_expands_the_active_phase_and_keeps_its_current_task_selected() {
+        let steps = [
+            ProgressPhase {
+                label: "Refresh sources".into(),
+                tasks: vec!["marketplace Team Tools".into(), "skill review".into()],
+            },
+            ProgressPhase {
+                label: "Configure agents".into(),
+                tasks: vec!["Prepare Codex".into()],
+            },
+        ];
+        let (rows, selected) = progress_rows(&steps, 0, None, false);
+        assert_eq!(selected, 2);
+        assert!(matches!(&rows[0], TreeRow::Expanded(label) if label == "● Refresh sources"));
+        assert_eq!(
+            rows[1],
+            TreeRow::branch("✓ marketplace Team Tools", &[], false)
+        );
+        assert_eq!(rows[selected], TreeRow::branch("● skill review", &[], true));
+        assert_eq!(rows[3].label(), "○ Configure agents");
+
+        let (rows, selected) = progress_rows(&steps, steps.len(), Some(0), false);
+        assert_eq!(selected, 0);
+        assert_eq!(rows[2].label(), "✓ skill review");
+        assert_eq!(rows[3].label(), "✓ Configure agents");
+
+        let (rows, selected) = progress_rows(&steps, 0, None, true);
+        assert_eq!(rows[0].label(), "✗ Refresh sources");
+        assert_eq!(rows[selected].label(), "✗ skill review");
+        assert_eq!(rows[3].label(), "○ Configure agents");
+    }
+
+    #[test]
+    fn progress_renders_errors_and_warnings_with_distinct_severity() {
+        let mut activity = ProgressActivity::default();
+        activity.push_with_level(ActivityLevel::Warning, "WARNING: Cached source used");
+        activity.push_with_level(ActivityLevel::Error, "ERROR: Source unavailable");
+        activity.push_with_level(ActivityLevel::Error, "Next: Verify the configured source");
+        let mut terminal = Terminal::new(TestBackend::new(50, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 2, 1, &mut activity, true))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 4)].fg, theme::STATUS_YELLOW);
+        assert_eq!(buffer[(2, 5)].fg, RED);
+        assert!(buffer[(2, 6)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
     fn finished_progress_scrolls_through_all_activity_and_back_to_the_prompt() {
         let mut activity = ProgressActivity::default();
         for i in 1..=24 {
@@ -2284,7 +2505,7 @@ mod settings_layout_tests {
         activity.push(FINISHED_PROMPT);
         let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
         terminal
-            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(39, 4)].symbol(), "↑");
@@ -2299,7 +2520,7 @@ mod settings_layout_tests {
             assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
         }
         terminal
-            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
         assert!(rows[4].contains("Activity 1"));
@@ -2309,7 +2530,7 @@ mod settings_layout_tests {
             assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)));
         }
         terminal
-            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity))
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         assert!(lines(&terminal)[7].contains(FINISHED_PROMPT));
     }
@@ -2323,7 +2544,7 @@ mod settings_layout_tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
         terminal
-            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity))
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
         assert!(lines(&terminal)[7].contains("Activity 6"));
 
@@ -2332,7 +2553,7 @@ mod settings_layout_tests {
         }
         activity.push("New output");
         terminal
-            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity))
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
         assert_eq!(rows[4].matches('x').count(), 37);

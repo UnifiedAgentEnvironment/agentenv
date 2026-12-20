@@ -12,7 +12,10 @@ pub use defaults::{
     preview_project_settings,
 };
 pub use home::{agent_home, claude_home_clean, ensure_home};
-pub use launch::{launch, launch_with_report, prepare_workspace, prepare_workspace_with_sources};
+pub use launch::{
+    launch, launch_with_report, prepare_workspace, prepare_workspace_reporting,
+    prepare_workspace_with_sources,
+};
 pub(crate) use marketplaces::cached_native_source;
 pub use marketplaces::{marketplaces_current, preflight_marketplace_sources, sync_marketplaces};
 pub use plugins::{plugins_current, sync_plugins};

@@ -1,5 +1,6 @@
 //! Verified, ref-specific source snapshots used by an Apply operation.
-use crate::config::{canonical, git_source, Config, MarketplaceType};
+use crate::config::{canonical, git_source, Config, Marketplace, MarketplaceType};
+use crate::progress::Update;
 use crate::{err, home, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,34 +41,76 @@ impl SourceKey {
     }
 }
 
-fn configured(config: &Config) -> Result<BTreeSet<SourceKey>> {
+pub(crate) fn marketplace_name(source: &str, kind: &MarketplaceType) -> String {
+    let remote = if *kind == MarketplaceType::Local {
+        None
+    } else {
+        git_source(source).ok().map(|parsed| parsed.source)
+    };
+    let source = remote.as_deref().unwrap_or(source);
+    let path = source
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['/', '\\']);
+    path.rsplit(['/', '\\', ':'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("source")
+        .trim_end_matches(".git")
+        .to_owned()
+}
+
+pub(crate) fn source_action(remote: bool, subject: &str) -> String {
+    if remote {
+        format!("Fetch remote repository for {subject}...")
+    } else {
+        format!("Inspect local directory for {subject}...")
+    }
+}
+
+pub(crate) const REMOTE_SOURCE_HELP: &str = "Check the configured Git URL and ref, then verify network access and your Git credentials. Retry when the source is reachable.";
+pub(crate) const LOCAL_SOURCE_HELP: &str =
+    "Restore the local source directory or correct its path in project.yaml.";
+
+fn source_error(config: &Config, error: crate::AppError, help: &str) -> crate::AppError {
+    error.with_context(crate::ErrorContext {
+        file: Some(crate::config::project_manifest(&config.root)),
+        help: Some(help.into()),
+        ..Default::default()
+    })
+}
+
+fn configured(
+    config: &Config,
+    mut market_name: impl FnMut(&Marketplace) -> String,
+) -> Result<BTreeMap<SourceKey, BTreeSet<String>>> {
     let project = &config.manifest.project;
-    config
-        .manifest
-        .marketplaces
+    let mut keys = BTreeMap::<_, BTreeSet<_>>::new();
+    for market in &config.manifest.marketplaces {
+        keys.entry(SourceKey::new(
+            &market.source_type,
+            &market.source,
+            market.reference.as_deref(),
+        )?)
+        .or_default()
+        .insert(format!("marketplace {}", market_name(market)));
+    }
+    for skill in project
+        .skills
         .iter()
-        .map(|market| {
-            SourceKey::new(
-                &market.source_type,
-                &market.source,
-                market.reference.as_deref(),
-            )
-        })
-        .chain(
-            project
-                .skills
-                .iter()
-                .chain(project.paths.iter().flat_map(|path| &path.skills))
-                .filter(|skill| skill.source_type != MarketplaceType::Marketplace)
-                .map(|skill| {
-                    SourceKey::new(
-                        &skill.source_type,
-                        &skill.source,
-                        skill.reference.as_deref(),
-                    )
-                }),
-        )
-        .collect()
+        .chain(project.paths.iter().flat_map(|path| &path.skills))
+        .filter(|skill| skill.source_type != MarketplaceType::Marketplace)
+    {
+        keys.entry(SourceKey::new(
+            &skill.source_type,
+            &skill.source,
+            skill.reference.as_deref(),
+        )?)
+        .or_default()
+        .insert(format!("skill {}", skill.name));
+    }
+    Ok(keys)
 }
 
 pub(crate) fn fetch_for_catalog(root: &Path, key: &SourceKey) -> Result<SourceSnapshot> {
@@ -115,18 +158,44 @@ impl PreparedSources {
         config: &Config,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<Self> {
-        let keys = configured(config)?;
+        Self::prepare_reporting(
+            config,
+            |market| marketplace_name(&market.source, &market.source_type),
+            |current, total, _| progress(current, total),
+        )
+    }
+
+    pub(crate) fn prepare_reporting(
+        config: &Config,
+        market_name: impl FnMut(&Marketplace) -> String,
+        mut progress: impl FnMut(usize, usize, Update<'_>) -> Result<()>,
+    ) -> Result<Self> {
+        let keys = configured(config, market_name)?;
         let mut prepared = Self {
             root: config.root.clone(),
-            keys: keys.clone(),
+            keys: keys.keys().cloned().collect(),
             entries: BTreeMap::new(),
             warnings: Vec::new(),
         };
-        for (index, key) in keys.iter().enumerate() {
-            progress(index + 1, keys.len())?;
+        for (index, (key, subjects)) in keys.iter().enumerate() {
+            let subject = subjects
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message = source_action(matches!(key, SourceKey::Git { .. }), &subject);
+            progress(
+                index + 1,
+                keys.len(),
+                Update::Task {
+                    label: &subject,
+                    message: &message,
+                },
+            )?;
             let snapshot = match key {
                 SourceKey::Local(path) => SourceSnapshot {
-                    directory: local_directory(&config.root, path)?,
+                    directory: local_directory(&config.root, path)
+                        .map_err(|error| source_error(config, error, LOCAL_SOURCE_HELP))?,
                     commit: None,
                     refreshed: true,
                 },
@@ -145,16 +214,16 @@ impl PreparedSources {
                                     && crate::runtime::cached_native_source(config, key) =>
                                 {
                                     prepared.warnings.push(format!(
-                                        "Could not refresh {remote} at {reference}. Using local native Marketplace registrations. {refresh_error}"
+                                        "Could not refresh {subject} at {reference}. Using local native Marketplace registrations. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}"
                                     ));
                                     continue;
                                 }
-                                Err(cache_error) => return Err(err(11, format!(
-                                    "Apply blocked. No verified local source for {remote} at {reference}. Refresh failed: {refresh_error}. {cache_error}"
-                                ))),
+                                Err(cache_error) => return Err(source_error(config, err(11, format!(
+                                    "Apply blocked. No verified local source for {subject} at {reference}.\nFetch: {refresh_error}\nLocal cache: {cache_error}"
+                                )), REMOTE_SOURCE_HELP)),
                             };
                             prepared.warnings.push(format!(
-                                "Could not refresh {remote} at {reference}. Using local revision {}. {refresh_error}",
+                                    "Could not refresh {subject} at {reference}. Using local revision {}. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}",
                                 snapshot.commit.as_deref().unwrap_or_default()
                             ));
                             snapshot
@@ -169,7 +238,8 @@ impl PreparedSources {
 
     pub fn matches(&self, config: &Config) -> bool {
         self.root == config.root
-            && configured(config).is_ok_and(|sources| sources == self.keys)
+            && configured(config, |_| String::new())
+                .is_ok_and(|sources| sources.keys().eq(self.keys.iter()))
             && self
                 .keys
                 .iter()
@@ -349,4 +419,61 @@ fn cached_git(directory: &Path) -> Result<SourceSnapshot> {
         commit: Some(commit),
         refreshed: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_the_known_marketplace_name_and_skill_before_fetching_a_shared_source() {
+        let project = tempfile::tempdir().unwrap();
+        let config = crate::config::validate_text(
+            project.path(),
+            "\
+apiVersion: uae@v2
+projectLayout: single
+id: demo
+name: Demo
+agents: [codex]
+marketplaces:
+  - {type: github, source: team/catalog}
+project:
+  specification: {type: openspec, path: openspec}
+  skills:
+    - {type: github, source: team/catalog, name: review}
+  paths: []
+",
+        )
+        .unwrap();
+        let mut updates = Vec::new();
+        let result = PreparedSources::prepare_reporting(
+            &config,
+            |_| "Team Tools".into(),
+            |current, total, update| {
+                assert_eq!((current, total), (1, 1));
+                let Update::Task { label, message } = update else {
+                    panic!("expected a source task")
+                };
+                updates.push((label.to_owned(), message.to_owned()));
+                Err(err(99, "Stop before running Git"))
+            },
+        );
+        assert_eq!(result.err().unwrap().code, 99);
+        assert_eq!(
+            updates,
+            vec![(
+                "marketplace Team Tools, skill review".into(),
+                "Fetch remote repository for marketplace Team Tools, skill review...".into(),
+            )]
+        );
+        assert_eq!(
+            marketplace_name("team/catalog@v1", &MarketplaceType::Github),
+            "catalog"
+        );
+        assert_eq!(
+            source_action(false, "skill review"),
+            "Inspect local directory for skill review..."
+        );
+    }
 }

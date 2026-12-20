@@ -3,7 +3,7 @@ use crate::config::{
     canonical, git_source, marketplace_source, valid_identifier, Config, Marketplace,
     MarketplaceType, API_VERSION,
 };
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -235,7 +235,18 @@ fn regular_file(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn git_root(entry: &Marketplace) -> Result<tempfile::TempDir> {
+pub(crate) fn git_root(
+    entry: &Marketplace,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<tempfile::TempDir> {
+    let subject = format!(
+        "marketplace {}",
+        crate::sources::marketplace_name(&entry.source, &entry.source_type)
+    );
+    progress(Update::task(
+        &subject,
+        &crate::sources::source_action(true, &subject),
+    ))?;
     let staging =
         tempfile::tempdir().map_err(|e| err(11, format!("Cannot stage marketplace: {e}")))?;
     let parsed = git_source(&entry.source)?;
@@ -276,11 +287,16 @@ pub(crate) fn git_root(entry: &Marketplace) -> Result<tempfile::TempDir> {
                 )
             })?;
         if !output.status.success() {
+            let help = match args[0] {
+                "fetch" => crate::sources::REMOTE_SOURCE_HELP,
+                "checkout" => "Check that the configured ref points to a commit and that Git can write to its temporary directory.",
+                _ => "Check that Git can initialize a repository in the temporary directory.",
+            };
             return Err(err(
                 11,
                 format!(
-                    "Cannot fetch marketplace {}: {}",
-                    entry.source,
+                    "Git {} failed for {subject} at {reference}: {}\nNext: {help}",
+                    args[0],
                     String::from_utf8_lossy(&output.stderr).trim()
                 ),
             ));
@@ -441,6 +457,14 @@ pub(crate) fn catalog_with_sources(
     config: &Config,
     sources: Option<&crate::sources::PreparedSources>,
 ) -> Result<Catalog> {
+    catalog_reporting(config, sources, &mut |_| Ok(()))
+}
+
+pub(crate) fn catalog_reporting(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<Catalog> {
     let mut catalog = Catalog::default();
     for entry in config
         .manifest
@@ -451,7 +475,7 @@ pub(crate) fn catalog_with_sources(
         let staging = if sources.is_some() || entry.source_type == MarketplaceType::Local {
             None
         } else {
-            Some(git_root(entry)?)
+            Some(git_root(entry, progress)?)
         };
         let root = if let Some(sources) = sources {
             sources.marketplace(entry)?.directory.clone()

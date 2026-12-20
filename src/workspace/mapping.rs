@@ -4,7 +4,7 @@ use super::state::{get, lock, save, validate_binding, CopyRecord, Link, Workspac
 use crate::config::{
     canonical, git_source, inside, load, repository_source, Config, ProjectLayout, SpecSystem,
 };
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -908,7 +908,22 @@ pub fn apply_with_sources(
     sources: Option<&crate::sources::PreparedSources>,
     progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<(Workspace, Vec<String>)> {
-    progress("Loading project configuration")?;
+    apply_reporting(workspace, target, dry_run, sources, &mut |update| {
+        progress(update.message())
+    })
+}
+
+pub fn apply_reporting(
+    workspace: &Workspace,
+    target: &Path,
+    dry_run: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(Workspace, Vec<String>)> {
+    progress(Update::task(
+        "Validate configuration",
+        "Load project configuration and validate the workspace target",
+    ))?;
     let config = load(&workspace.config_root)?;
     let target = canonical(target)?;
     validate_binding(&config, workspace, Some(&target))?;
@@ -946,7 +961,10 @@ pub fn apply_with_sources(
     } else {
         changes.push(format!("Warning: Could not add generated files to exclusion info. No Git repository found at {}.", target.display()));
     }
-    progress("Resolving project paths and profiles")?;
+    progress(Update::task(
+        "Resolve project paths",
+        "Resolve configured project paths",
+    ))?;
     let roots = project_roots(&config, &target)?;
     let owned_sources;
     let sources = if dry_run {
@@ -960,9 +978,11 @@ pub fn apply_with_sources(
         }
         Some(sources)
     } else {
-        owned_sources = crate::sources::PreparedSources::prepare(&config, |current, total| {
-            progress(&format!("Checking source {current} of {total}"))
-        })?;
+        owned_sources = crate::sources::PreparedSources::prepare_reporting(
+            &config,
+            |market| crate::sources::marketplace_name(&market.source, &market.source_type),
+            |_, _, update| progress(update),
+        )?;
         crate::runtime::preflight_marketplace_sources(&config, &owned_sources)?;
         changes.extend(
             owned_sources
@@ -974,21 +994,29 @@ pub fn apply_with_sources(
     };
     let mode = sources.map_or(skills::ResolveMode::Preview, skills::ResolveMode::Setup);
     let available = super::available_config(&config);
-    progress("Resolving Marketplace skills and hooks")?;
+    progress(Update::task(
+        "Resolve skills",
+        "Resolve standalone and Marketplace skills for each scope",
+    ))?;
     let resolved = if available.manifest.agents.is_empty() {
         skills::empty(&roots)
     } else {
-        skills::resolve(&config, &roots, mode)?
+        skills::resolve(&config, &roots, mode, progress)?
     };
     let active_profiles = if available.manifest.agents.is_empty() {
         Vec::new()
     } else {
-        super::available_profiles(
-            &available,
-            crate::profiles::active_with_sources(&config, sources)?,
-        )
+        progress(Update::task(
+            "Resolve profiles and hooks",
+            "Resolve enabled Marketplace profiles, hooks and command rules",
+        ))?;
+        let catalog = crate::profiles::catalog_reporting(&config, sources, progress)?;
+        super::available_profiles(&available, crate::profiles::activate(&config, &catalog)?)
     };
-    progress("Planning managed files and links")?;
+    progress(Update::task(
+        "Plan changes",
+        "Plan changes to managed files, links and native hook settings",
+    ))?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)?;
     let native_plan =
         super::hook_settings::plan(&available, &target, &active_profiles, workspace, git)?;
@@ -1029,7 +1057,10 @@ pub fn apply_with_sources(
     if git && config.manifest.layout == ProjectLayout::Single {
         exclusions.insert("/.agents/".into());
     }
-    progress("Comparing managed links")?;
+    progress(Update::task(
+        "Compare links",
+        "Compare existing links with the desired specification and documentation links",
+    ))?;
     for link in &desired {
         validate_link(link, &workspace.links, &target, git)?;
         if git {
@@ -1060,9 +1091,15 @@ pub fn apply_with_sources(
 
     let mut edits = Vec::new();
     let mut copies = Vec::new();
-    progress("Comparing managed files")?;
+    progress(Update::task(
+        "Compare files",
+        "Check file ownership and compare generated content",
+    ))?;
     for (path, next) in &planned {
-        progress(&format!("Checking {}", path.display()))?;
+        progress(Update::Detail(&format!(
+            "Check managed file {}",
+            path.display()
+        )))?;
         let relative = path.strip_prefix(&target).expect("checkout copy");
         if desired
             .iter()
@@ -1164,7 +1201,10 @@ pub fn apply_with_sources(
                 .map(|old| CopyRecord::new(old.path.clone(), old.content.as_bytes())),
         );
     for stale in stale_files {
-        progress(&format!("Checking stale file {}", stale.path.display()))?;
+        progress(Update::Detail(&format!(
+            "Check stale managed file {}",
+            stale.path.display()
+        )))?;
         let relative = stale
             .path
             .strip_prefix(&target)
@@ -1233,9 +1273,15 @@ pub fn apply_with_sources(
     // Record completed ownership changes as they happen so interrupted update can be retried.
     let mut applied = workspace.clone();
     applied.target_root = Some(target.clone());
-    progress("Removing stale managed links")?;
+    progress(Update::task(
+        "Remove stale links",
+        "Reconcile obsolete specification and documentation links",
+    ))?;
     for stale in stale_links {
-        progress(&format!("Reconciling link {}", stale.target.display()))?;
+        progress(Update::Detail(&format!(
+            "Remove stale managed link {}",
+            stale.target.display()
+        )))?;
         validate_link(stale, &workspace.links, &target, git)?;
         if link_matches(stale) {
             remove_link(stale)?;
@@ -1243,8 +1289,14 @@ pub fn apply_with_sources(
         applied.links.retain(|owned| owned != stale);
         save(&applied)?;
     }
+    if !edits.is_empty() {
+        progress(Update::task(
+            "Update managed files",
+            "Write changed files and remove obsolete managed copies",
+        ))?;
+    }
     for edit in edits {
-        progress(&format!(
+        progress(Update::Detail(&format!(
             "{} {}",
             if edit.next.is_some() {
                 "Writing"
@@ -1252,7 +1304,7 @@ pub fn apply_with_sources(
                 "Removing"
             },
             edit.path.display()
-        ))?;
+        )))?;
         let relative = edit.path.strip_prefix(&target).expect("checkout copy");
         if native_plan.files.iter().any(|file| file.path == edit.path) {
             validate_parent(&edit.path, &target)?;
@@ -1317,8 +1369,15 @@ pub fn apply_with_sources(
         }
     }
     for link in &updated.links {
-        progress(&format!("Linking {}", link.target.display()))?;
         if !link_valid(link) {
+            progress(Update::task(
+                "Create managed links",
+                &format!(
+                    "Link {} to {}",
+                    link.target.display(),
+                    link.source.display()
+                ),
+            ))?;
             create_link(link)?;
             applied.links.push(link.clone());
             save(&applied)?;
@@ -1326,7 +1385,10 @@ pub fn apply_with_sources(
     }
     if let Some(edit) = exclude_edit {
         if edit.next != edit.previous {
-            progress("Updating .git/info/exclude")?;
+            progress(Update::task(
+                "Update Git exclusions",
+                "Update local .git/info/exclude entries for managed files",
+            ))?;
             if let Some(next) = &edit.next {
                 write_copy(
                     &edit.path,
@@ -1337,7 +1399,10 @@ pub fn apply_with_sources(
         }
     }
     if git {
-        progress("Updating Git hook configuration")?;
+        progress(Update::task(
+            "Configure Git hooks",
+            "Reconcile Git hook configuration for the target worktree",
+        ))?;
         git_hooks_apply(
             &target,
             workspace.git_hooks_path.as_deref(),

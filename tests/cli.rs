@@ -153,7 +153,15 @@ fn apply_checks_local_sources_before_creating_a_target_checkout() {
         &["--json", "apply", "--target", target.to_str().unwrap()],
     );
     assert_eq!(output.status.code(), Some(11));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("missing-market"));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("missing-market"));
+    assert!(error["context"]["help"]
+        .as_str()
+        .unwrap()
+        .contains("Restore the local source directory"));
     assert!(!target.exists());
 }
 
@@ -853,10 +861,19 @@ fn monorepo_copies_instructions_and_detects_drift() {
     assert!(!f.repo.join("backend/CLAUDE.md").exists());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     fs::remove_file(repo_frontend.join("AGENTS.md")).unwrap();
-    assert_eq!(
-        f.run(&f.repo, &["--json", "doctor"]).status.code(),
-        Some(17)
-    );
+    let doctor = f.run(&f.repo, &["--json", "doctor"]);
+    assert_eq!(doctor.status.code(), Some(17));
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "copy.frontend/AGENTS.md")
+        .unwrap();
+    assert_eq!(check["status"], "FAIL");
+    let message = check["message"].as_str().unwrap();
+    assert!(message.contains("is missing"));
+    assert!(message.contains("agentenv apply to regenerate it"));
     let update = f.json(&f.repo, &["--json", "apply"]);
     assert_eq!(update["command"], "apply");
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
@@ -2923,7 +2940,15 @@ fn remote_profile_marketplace_loads_git_revision() {
     .unwrap();
     let missing = f.run(&f.private, &["--json", "apply"]);
     assert_eq!(missing.status.code(), Some(11));
-    assert!(String::from_utf8_lossy(&missing.stdout).contains("No verified local source"));
+    let error: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("No verified local source"));
+    assert!(error["context"]["help"]
+        .as_str()
+        .unwrap()
+        .contains("Check the configured Git URL and ref"));
     assert_eq!(fs::read_to_string(&instructions).unwrap(), applied);
     assert_eq!(fs::read(&state).unwrap(), applied_state);
 }

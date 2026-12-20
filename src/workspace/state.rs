@@ -151,16 +151,49 @@ pub fn cleanup_with_progress(
     dry_run: bool,
     progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<Vec<Workspace>> {
-    progress("Read workspace registry")?;
+    cleanup_reporting(dry_run, &mut |update| match update {
+        crate::progress::Update::Phase(label) => progress(label),
+        _ => Ok(()),
+    })
+}
+
+pub const CLEANUP_PHASES: [&str; 3] = [
+    "Read workspace registry",
+    "Check workspace directories",
+    "Summarize cleanup",
+];
+
+pub fn cleanup_reporting(
+    dry_run: bool,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
+) -> Result<Vec<Workspace>> {
+    use crate::progress::Update;
+    let [registry, directories, summary] = CLEANUP_PHASES;
+    progress(Update::Phase(registry))?;
     let candidates = list()?;
-    progress("Inspect paths and reconcile registrations")?;
+    progress(Update::Phase(directories))?;
+    progress(Update::Detail(&format!(
+        "Inspect {} registered workspaces",
+        candidates.len()
+    )))?;
     let mut stale = Vec::new();
     for candidate in candidates {
+        progress(Update::task(
+            &candidate.project_id,
+            &format!(
+                "Check the registered config and checkout directories for {}",
+                candidate.project_id
+            ),
+        ))?;
         let status = path_status(&candidate)?;
         if status.private_exists && status.checkout_exists != Some(false) {
             continue;
         }
         if dry_run {
+            progress(Update::Detail(&format!(
+                "Would remove stale workspace registration {}",
+                candidate.project_id
+            )))?;
             stale.push(candidate);
             continue;
         }
@@ -191,6 +224,10 @@ pub fn cleanup_with_progress(
         if status.private_exists && status.checkout_exists != Some(false) {
             continue;
         }
+        progress(Update::Detail(&format!(
+            "Remove stale workspace registration {}",
+            current.project_id
+        )))?;
         fs::remove_file(&path).map_err(|error| {
             err(
                 10,
@@ -202,7 +239,7 @@ pub fn cleanup_with_progress(
         })?;
         stale.push(current);
     }
-    progress("Summarize result")?;
+    progress(Update::Phase(summary))?;
     Ok(stale)
 }
 

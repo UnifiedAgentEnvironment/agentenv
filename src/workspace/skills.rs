@@ -209,7 +209,12 @@ pub(crate) fn previous_skill_source(
     })
 }
 
-fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> Result<Source> {
+fn source(
+    config: &Config,
+    entry: &SkillDeclaration,
+    mode: ResolveMode<'_>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
+) -> Result<Source> {
     if entry.source_type == MarketplaceType::Marketplace {
         for market in config.manifest.marketplaces.iter().filter(|m| m.agentenv) {
             let declaration = SkillDeclaration {
@@ -225,7 +230,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
                 reference: market.reference.clone(),
             };
             let installed = if matches!(mode, ResolveMode::Installed(_)) {
-                match source(config, &declaration, mode) {
+                match source(config, &declaration, mode, progress) {
                     Ok(source) => Some(source),
                     Err(_) => continue,
                 }
@@ -238,7 +243,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             {
                 None
             } else {
-                Some(crate::profiles::git_root(market)?)
+                Some(crate::profiles::git_root(market, progress)?)
             };
             let root = if let ResolveMode::Setup(sources) = mode {
                 sources.marketplace(market)?.directory.clone()
@@ -260,7 +265,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             {
                 continue;
             }
-            return installed.map_or_else(|| source(config, &declaration, mode), Ok);
+            return installed.map_or_else(|| source(config, &declaration, mode, progress), Ok);
         }
         return Err(err(
             11,
@@ -364,6 +369,11 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             _staging: None,
         });
     }
+    let subject = format!("skill {}", entry.name);
+    progress(crate::progress::Update::task(
+        &subject,
+        &crate::sources::source_action(true, &subject),
+    ))?;
     let staging = tempfile::tempdir()
         .map_err(|e| err(11, format!("Cannot stage Marketplace source: {e}")))?;
     let root = canonical(staging.path())?;
@@ -675,6 +685,7 @@ impl Resolver<'_> {
         skills: &[SkillDeclaration],
         prefix: &str,
         scope: &str,
+        progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
     ) -> Result<BTreeMap<String, Skill>> {
         let mut selected = BTreeMap::new();
         for (index, entry) in skills.iter().enumerate() {
@@ -697,7 +708,7 @@ impl Resolver<'_> {
                 ),
             );
             if !self.sources.contains_key(&key) {
-                let source = source(self.config, entry, self.mode).map_err(|cause| {
+                let source = source(self.config, entry, self.mode, progress).map_err(|cause| {
                     error(format!(
                         "Cannot open skill source {:?}: {}",
                         entry.source, cause.message
@@ -727,6 +738,7 @@ pub(super) fn resolve(
     config: &Config,
     roots: &[PathBuf],
     mode: ResolveMode<'_>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
 ) -> Result<Resolved> {
     let manifest = crate::config::project_manifest(&config.root);
     let text = fs::read_to_string(&manifest)
@@ -740,12 +752,13 @@ pub(super) fn resolve(
         files: BTreeMap::new(),
     };
     let project = &config.manifest.project;
-    let mut scoped = vec![resolver.declarations(&project.skills, "project", ".")?];
+    let mut scoped = vec![resolver.declarations(&project.skills, "project", ".", progress)?];
     for (index, path) in project.paths.iter().enumerate() {
         scoped.push(resolver.declarations(
             &path.skills,
             &format!("project.paths[{index}]"),
             &path.path,
+            progress,
         )?);
     }
     if matches!(mode, ResolveMode::Setup(_)) {

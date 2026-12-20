@@ -5,7 +5,7 @@ use super::plugins::{path_for, sync_plugins};
 use crate::command_rules;
 use crate::config::{canonical, Config, SpecSystem};
 use crate::workspace::{self, Workspace};
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use std::path::Path;
 use std::process::Command;
 
@@ -22,6 +22,16 @@ pub fn prepare_workspace_with_sources(
     config: &Config,
     refresh: bool,
     sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Vec<String>> {
+    prepare_workspace_reporting(workspace, config, refresh, sources, &mut |_| Ok(()))
+}
+
+pub fn prepare_workspace_reporting(
+    workspace: &Workspace,
+    config: &Config,
+    refresh: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
 ) -> Result<Vec<String>> {
     let root = workspace.target_root.as_ref().ok_or_else(|| {
         err(
@@ -43,10 +53,18 @@ pub fn prepare_workspace_with_sources(
             ));
             continue;
         }
+        progress(Update::task(
+            &format!("Prepare {agent}"),
+            &format!("Prepare the isolated {agent} home and verify its Marketplace registrations"),
+        ))?;
         ensure_home(native, &config.root)?;
         let (names, market_changes) =
-            sync_marketplaces_with_sources(native, root, config, refresh, sources)?;
+            sync_marketplaces_with_sources(native, root, config, refresh, sources, progress)?;
         changes.extend(market_changes);
+        progress(Update::task(
+            &format!("Plugins for {agent}"),
+            &format!("Verify and install configured project plugins for {agent}"),
+        ))?;
         changes.extend(sync_plugins(native, root, config, &names)?);
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
         changes.extend(
@@ -55,6 +73,10 @@ pub fn prepare_workspace_with_sources(
                 .into_iter()
                 .map(|message| format!("Skipped {agent}: {message}")),
         );
+        progress(Update::task(
+            &format!("Configure {agent}"),
+            &format!("Apply settings, command rules and hooks for {agent}"),
+        ))?;
         changes.extend(sync_defaults(
             native,
             root,

@@ -161,7 +161,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 .as_ref()
                 .is_some_and(|prepared| prepared.matches(&proposed))
         {
-            let prepared = console::refresh_metadata_for_apply(&proposed, |_, _| Ok(()))?;
+            let prepared = console::refresh_metadata_for_apply(&proposed, |_, _, _| Ok(()))?;
             runtime::preflight_marketplace_sources(&proposed, &prepared)?;
             prepared_sources = Some(prepared);
         }

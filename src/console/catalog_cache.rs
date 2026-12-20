@@ -159,7 +159,7 @@ impl RefreshReport {
 
 pub fn refresh_metadata_for_apply(
     config: &crate::config::Config,
-    progress: impl FnMut(usize, usize) -> crate::Result<()>,
+    progress: impl FnMut(usize, usize, crate::progress::Update<'_>) -> crate::Result<()>,
 ) -> crate::Result<crate::sources::PreparedSources> {
     let source_for =
         |kind: &MarketplaceType, source: &str, reference: Option<&str>, sparse: Option<&str>| {
@@ -210,8 +210,27 @@ pub fn refresh_metadata_for_apply(
         )
         .collect();
 
-    let mut prepared = crate::sources::PreparedSources::prepare(config, progress)?;
-    let cache = CatalogCache::new(&config.root);
+    let mut cache = CatalogCache::new(&config.root);
+    let mut prepared = crate::sources::PreparedSources::prepare_reporting(
+        config,
+        |market| {
+            let source = source_for(
+                &market.source_type,
+                &market.source,
+                market.reference.as_deref(),
+                market.sparse.as_deref(),
+            );
+            source
+                .as_ref()
+                .and_then(|(source, _)| cache.cached(source))
+                .and_then(|info| info.name.as_ref().or(info.id.as_ref()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    crate::sources::marketplace_name(&market.source, &market.source_type)
+                })
+        },
+        progress,
+    )?;
     for (source, key) in sources {
         let key = key?;
         if prepared.refreshed(&key) {
@@ -319,9 +338,15 @@ impl CatalogCache {
         for source in sources {
             let mut info = fetch(source)?;
             if info.status != "Ready" {
-                report
-                    .errors
-                    .push(format!("{} — {}", source.source, info.status));
+                let help = if source.kind == "local" {
+                    crate::sources::LOCAL_SOURCE_HELP
+                } else {
+                    crate::sources::REMOTE_SOURCE_HELP
+                };
+                report.errors.push(format!(
+                    "ERROR: Could not refresh {}.\n{}\nNext: {help}",
+                    source.source, info.status,
+                ));
                 continue;
             }
 
@@ -333,7 +358,7 @@ impl CatalogCache {
             if let Err(error) = self.persist(source, &snapshot) {
                 report
                     .errors
-                    .push(format!("Could not cache {}: {error}", source.source));
+                    .push(format!("ERROR: Could not cache {}: {error}\nNext: Check that the local AgentEnv workspace cache is writable and has free space, then refresh again.", source.source));
             }
             self.snapshots.insert(source.clone(), Some(snapshot));
         }

@@ -3,6 +3,7 @@ pub mod config;
 pub mod console;
 mod hook_settings;
 pub mod profiles;
+pub mod progress;
 pub mod project;
 pub mod runtime;
 pub mod sources;
@@ -23,7 +24,7 @@ pub struct AppError {
     pub context: Option<Box<ErrorContext>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ErrorContext {
     pub file: Option<PathBuf>,
     pub line: Option<usize>,

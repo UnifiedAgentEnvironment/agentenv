@@ -917,9 +917,50 @@ fn refresh_catalogs(
     let workspace = get(yaml, "name")
         .and_then(Value::as_str)
         .unwrap_or(&config_id);
+    let mut subjects = BTreeMap::<CatalogSource, BTreeSet<String>>::new();
+    for market in marketplace_entries(yaml) {
+        if let Some(source) = indexable_source(market).filter(|source| sources.contains(source)) {
+            let kind = if source.kind == "local" {
+                config::MarketplaceType::Local
+            } else {
+                config::MarketplaceType::Remote
+            };
+            let name = cache
+                .cached(&source)
+                .and_then(|info| info.name.as_ref().or(info.id.as_ref()))
+                .cloned()
+                .unwrap_or_else(|| crate::sources::marketplace_name(&source.source, &kind));
+            subjects
+                .entry(source)
+                .or_default()
+                .insert(format!("marketplace {name}"));
+        }
+    }
+    for (_, skill) in project_skill_entries(yaml) {
+        if let Some(source) = indexable_source(skill).filter(|source| sources.contains(source)) {
+            let label = match get(skill, "name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+            {
+                Some(name) => format!("skill {name}"),
+                None => "skill source".into(),
+            };
+            subjects.entry(source).or_default().insert(label);
+        }
+    }
     let mut current = 0;
     let report = cache.refresh(sources, |source| {
         current += 1;
+        let subject = subjects
+            .get(source)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| "configured source".into());
         tui.draw(|frame| {
             let body = tui::config_shell(
                 frame,
@@ -929,25 +970,24 @@ fn refresh_catalogs(
                 &config_id,
                 "Refreshing metadata",
             );
-            tui::config_text(
+            tui::render_source_progress(
                 frame,
                 body,
-                "Refresh metadata",
-                &[
-                    format!("{current} / {}", sources.len()),
-                    source.source.clone(),
-                ],
-                tui::TEAL,
+                current,
+                sources.len(),
+                &subject,
+                &crate::sources::source_action(source.kind != "local", &subject),
             );
         })?;
         Ok(source.fetch(root))
     })?;
     if !report.errors.is_empty() {
-        tui.config_preview(
-            "Catalog Refresh Issues",
+        tui.config_preview_with_accent(
+            "Catalog refresh failed for some sources",
             workspace,
             &report.errors,
             "Enter / Esc Continue Editing",
+            tui::RED,
         )?;
     }
     Ok(report)
@@ -4651,7 +4691,7 @@ pub fn run(
                 };
                 let prepared_sources = if choice == 1 {
                     let prepared =
-                        super::refresh_metadata_for_apply(&proposed, |current, total| {
+                        super::refresh_metadata_for_apply(&proposed, |current, total, update| {
                             tui.draw(|frame| {
                                 let body = tui::config_shell(
                                     frame,
@@ -4661,13 +4701,11 @@ pub fn run(
                                     &config_id,
                                     "Checking source availability",
                                 );
-                                tui::config_text(
-                                    frame,
-                                    body,
-                                    "Refresh metadata",
-                                    &[format!("Source {current} / {total}")],
-                                    tui::TEAL,
-                                );
+                                if let crate::progress::Update::Task { label, message } = update {
+                                    tui::render_source_progress(
+                                        frame, body, current, total, label, message,
+                                    );
+                                }
                             })
                         })
                         .and_then(|sources| {

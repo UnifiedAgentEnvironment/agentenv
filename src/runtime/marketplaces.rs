@@ -273,12 +273,12 @@ pub fn preflight_marketplace_sources(
         let mut required = Vec::new();
         for entry in offline {
             let item = applied.iter().find(|item| item.key == marketplace_key(entry)).ok_or_else(|| {
-                err(12, format!("Apply blocked. The offline Marketplace '{}' has no local {agent} registration.", entry.source))
+                err(12, format!("Apply blocked. The offline Marketplace '{}' has no local {agent} registration. Restore access to its repository and rerun agentenv apply to register it.", entry.source))
             })?;
             required.push(item.clone());
         }
         if !registrations_present(agent, &config.root, config, &required) {
-            return Err(err(12, format!("Apply blocked. A required offline Marketplace is missing from the local {agent} home.")));
+            return Err(err(12, format!("Apply blocked. A required offline Marketplace is missing from the local {agent} home at {}. Check the Marketplace list in that home, restore access to the source, then rerun agentenv apply.", agent_home(agent, &config.root).display())));
         }
     }
     Ok(())
@@ -290,7 +290,7 @@ pub fn sync_marketplaces(
     config: &Config,
     refresh: bool,
 ) -> Result<(BTreeSet<String>, Vec<String>)> {
-    sync_marketplaces_with_sources(agent, directory, config, refresh, None)
+    sync_marketplaces_with_sources(agent, directory, config, refresh, None, &mut |_| Ok(()))
 }
 
 pub(super) fn sync_marketplaces_with_sources(
@@ -299,6 +299,7 @@ pub(super) fn sync_marketplaces_with_sources(
     config: &Config,
     refresh: bool,
     sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
 ) -> Result<(BTreeSet<String>, Vec<String>)> {
     let entries = marketplaces(config, agent);
     let marker = marketplace_marker(agent, &config.root);
@@ -352,6 +353,11 @@ pub(super) fn sync_marketplaces_with_sources(
                     .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             }
+            let subject = format!("marketplace {}", item.native_name);
+            progress(crate::progress::Update::task(
+                &subject,
+                &format!("Fetch remote repository for {subject} using {agent}..."),
+            ))?;
             let failed = match command.output() {
                 Ok(output) if output.status.success() => None,
                 Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
@@ -396,6 +402,16 @@ pub(super) fn sync_marketplaces_with_sources(
                     .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             }
+            let subject = format!(
+                "marketplace {}",
+                crate::sources::marketplace_name(&entry.source, &entry.source_type)
+            );
+            let message = if entry.source_type == MarketplaceType::Local {
+                format!("Register local {subject} with {agent}...")
+            } else {
+                format!("Fetch remote repository for {subject} and register it with {agent}...")
+            };
+            progress(crate::progress::Update::task(&subject, &message))?;
             let output = command.output().map_err(|e| {
                 err(
                     12,

@@ -7,7 +7,16 @@ use super::skills;
 use super::state::{CopyRecord, Workspace};
 use crate::config::{load, repository_source};
 use crate::{command_rules, profiles};
-use crate::{Check, Result};
+use crate::{progress::Update, Check, Result};
+
+pub const DOCTOR_PHASES: [&str; 6] = [
+    "Validate project configuration",
+    "Check repository and workspace state",
+    "Resolve profiles and skills",
+    "Compare managed files and links",
+    "Check native agent registrations",
+    "Summarize findings",
+];
 
 pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
     check_workspace(workspace, skills::ResolveMode::Preview, &mut |_| Ok(()))
@@ -17,14 +26,31 @@ pub fn doctor_with_progress(
     workspace: &Workspace,
     progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<(Vec<Check>, i32)> {
+    doctor_reporting(workspace, &mut |update| match update {
+        Update::Phase(label) => progress(label),
+        _ => Ok(()),
+    })
+}
+
+pub fn doctor_reporting(
+    workspace: &Workspace,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
     check_workspace(workspace, skills::ResolveMode::Preview, progress)
 }
 
 pub fn doctor_installed(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
+    doctor_installed_reporting(workspace, &mut |_| Ok(()))
+}
+
+pub fn doctor_installed_reporting(
+    workspace: &Workspace,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
     check_workspace(
         workspace,
         skills::ResolveMode::Installed(&workspace.selections),
-        &mut |_| Ok(()),
+        progress,
     )
 }
 
@@ -40,9 +66,17 @@ pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
 fn check_workspace(
     workspace: &Workspace,
     mode: skills::ResolveMode<'_>,
-    progress: &mut dyn FnMut(&str) -> Result<()>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
 ) -> Result<(Vec<Check>, i32)> {
-    progress("Validate project configuration")?;
+    let [configuration, repository, sources, files, registrations, summary] = DOCTOR_PHASES;
+    progress(Update::Phase(configuration))?;
+    progress(Update::task(
+        "Read project manifest",
+        &format!(
+            "Read project configuration from {}",
+            workspace.config_root.display()
+        ),
+    ))?;
     let config = load(&workspace.config_root).map_err(|mut error| {
         error.code = 17;
         error
@@ -57,6 +91,10 @@ fn check_workspace(
             17,
         ));
     };
+    progress(Update::task(
+        "Validate target",
+        &format!("Validate the registered target at {}", target.display()),
+    ))?;
     if let Err(error) = super::validate_binding(&config, workspace, Some(target)) {
         return Ok((vec![Check::fail("workspace.binding", error.message)], 17));
     }
@@ -103,7 +141,8 @@ fn check_workspace(
             ),
         ));
     }
-    progress("Check repository and workspace state")?;
+    progress(Update::Phase(repository))?;
+    progress(Update::task("Validate workspace state", "Compare the project manifest, profile selections and repository source with the workspace registration"))?;
     checks.push(Check::new(
         "workspace.source",
         repository_source(&config)? == workspace.repository_source,
@@ -130,20 +169,28 @@ fn check_workspace(
             return Ok((checks, 17));
         }
     };
-    progress("Resolve profiles and skills")?;
+    progress(Update::Phase(sources))?;
+    progress(Update::task(
+        "Resolve skills",
+        "Resolve standalone and Marketplace skills for each configured path",
+    ))?;
     let available = super::available_config(&config);
     let resolved = if available.manifest.agents.is_empty() {
         skills::empty(&roots)
     } else {
-        skills::resolve(&config, &roots, mode).map_err(|mut error| {
+        skills::resolve(&config, &roots, mode, progress).map_err(|mut error| {
             error.code = 17;
             error
         })?
     };
+    progress(Update::task(
+        "Check profiles and hooks",
+        "Resolve the active profiles and their enabled hooks",
+    ))?;
     let active_profiles = if matches!(mode, skills::ResolveMode::Installed(_)) {
         workspace.active_profiles.clone()
     } else {
-        let catalog = profiles::catalog_with_sources(&config, None)?;
+        let catalog = profiles::catalog_reporting(&config, None, progress)?;
         for (index, marketplace) in catalog.skipped_marketplaces.iter().enumerate() {
             checks.push(Check::skip(
                 format!("marketplace.agentenv.{index}"),
@@ -158,6 +205,8 @@ fn check_workspace(
             super::available_profiles(&available, profiles::activate(&config, &catalog)?)
         }
     };
+    progress(Update::Phase(files))?;
+    progress(Update::task("Compare desired state", "Compare managed copies, links, skill selections and native hook settings with their sources"))?;
     let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git).map_err(
         |mut error| {
             error.code = 17;
@@ -202,21 +251,32 @@ fn check_workspace(
             ));
         }
     }
-    progress("Compare managed files and links")?;
+    progress(Update::task(
+        "Inspect checkout files",
+        "Verify managed links and generated files in the target directory",
+    ))?;
     for link in &expected {
-        let mut ok = link_valid(link)
-            && validate_checkout_path(&link.target, &link.relative, target, git).is_ok();
+        let mut failure = validate_checkout_path(&link.target, &link.relative, target, git)
+            .err()
+            .map(|error| error.message);
+        if failure.is_none() && !link_valid(link) {
+            failure = Some(format!("Managed link {} is missing, broken or points elsewhere. Expected {}. Check the source and preserve any unrelated file at the destination before rerunning agentenv apply.", link.target.display(), link.source.display()));
+        }
         if let Some(exclude) = &exclude {
-            ok &= excluded(exclude, &exclusion(&link.relative)?)?;
+            if failure.is_none() && !excluded(exclude, &exclusion(&link.relative)?)? {
+                failure = Some(missing_exclusion(&link.target, exclude));
+            }
         }
         checks.push(Check::new(
             format!("link.{}", link.relative.display()),
-            ok,
-            format!(
-                "Managed link {} points to {}. Run agentenv apply if it fails.",
-                link.target.display(),
-                link.source.display()
-            ),
+            failure.is_none(),
+            failure.unwrap_or_else(|| {
+                format!(
+                    "Managed link {} points to {}.",
+                    link.target.display(),
+                    link.source.display()
+                )
+            }),
         ));
     }
     for file in &copies {
@@ -235,18 +295,27 @@ fn check_workspace(
         };
         #[cfg(not(unix))]
         let executable = true;
-        let mut ok = validate_checkout_path(&file.path, relative, target, git).is_ok()
-            && read_copy(&file.path)
-                .ok()
-                .flatten()
-                .is_some_and(|bytes| file.matches(&bytes))
-            && executable;
+        let mut failure = match validate_checkout_path(&file.path, relative, target, git) {
+            Err(error) => Some(error.message),
+            Ok(()) => match read_copy(&file.path) {
+                Err(error) => Some(error.message),
+                Ok(None) => Some(format!("Managed file {} is missing. Run agentenv apply to regenerate it.", file.path.display())),
+                Ok(Some(bytes)) if !file.matches(&bytes) => Some(format!("Managed file {} differs from its generated content. Review and preserve local edits before running agentenv apply.", file.path.display())),
+                _ if !executable => Some(format!("Managed file {} is not executable. Run agentenv apply to restore its executable permission.", file.path.display())),
+                _ => None,
+            },
+        };
         if let Some(exclude) = &exclude {
-            ok &= excluded(exclude, &exclusion_for_copy(relative)?)?;
+            if failure.is_none() && !excluded(exclude, &exclusion_for_copy(relative)?)? {
+                failure = Some(missing_exclusion(&file.path, exclude));
+            }
         }
         checks.push(Check::new(
-            format!("copy.{}", relative.display()), ok,
-            format!("Managed copy {} matches its source. Review the file and run agentenv apply if it fails.", file.path.display()),
+            format!("copy.{}", relative.display()),
+            failure.is_none(),
+            failure.unwrap_or_else(|| {
+                format!("Managed copy {} matches its source.", file.path.display())
+            }),
         ));
     }
     if let Some(hooks_path) = workspace.git_hooks_path.as_ref().filter(|_| git) {
@@ -265,8 +334,9 @@ fn check_workspace(
             "Git worktree uses the AgentEnv hook directory. Run agentenv apply to restore it.",
         ));
     }
-    progress("Check native agent registrations")?;
+    progress(Update::Phase(registrations))?;
     for agent in &config.manifest.agents {
+        progress(Update::task(agent, &format!("Check native Marketplace registrations, plugins, command rules and hooks for {agent}")))?;
         let native = if agent == "claude-code" {
             "claude"
         } else {
@@ -334,7 +404,7 @@ fn check_workspace(
         true,
         "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
     ));
-    progress("Summarize findings")?;
+    progress(Update::Phase(summary))?;
     let code = if checks
         .iter()
         .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))
@@ -344,4 +414,12 @@ fn check_workspace(
         17
     };
     Ok((checks, code))
+}
+
+fn missing_exclusion(file: &std::path::Path, exclude: &std::path::Path) -> String {
+    format!(
+        "{} is missing its managed Git exclusion in {}. Run agentenv apply to restore the entry.",
+        file.display(),
+        exclude.display()
+    )
 }
