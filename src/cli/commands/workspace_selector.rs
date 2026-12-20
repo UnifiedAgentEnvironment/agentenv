@@ -11,22 +11,10 @@ pub(super) fn loadable() -> Result<Vec<Workspace>> {
                 .is_ok_and(|status| status.private_exists && status.checkout_exists == Some(true))
         })
         .collect::<Vec<_>>();
-    let current_id = std::env::var("AGENTENV_WORKSPACE_ID").ok();
-    let current_dir = std::env::current_dir()
-        .ok()
-        .and_then(|path| config::canonical(&path).ok());
+    let active_id = std::env::var("AGENTENV_WORKSPACE_ID").ok();
     entries.sort_by_key(|entry| {
-        let current = current_id.as_deref() == Some(&entry.id)
-            || (current_id.is_none()
-                && current_dir.as_ref().is_some_and(|path| {
-                    path.starts_with(&entry.config_root)
-                        || entry
-                            .target_root
-                            .as_ref()
-                            .is_some_and(|root| path.starts_with(root))
-                }));
         (
-            !current,
+            active_id.as_deref() != Some(entry.id.as_str()),
             entry.project_id.to_lowercase(),
             entry.config_root.clone(),
         )
@@ -34,14 +22,26 @@ pub(super) fn loadable() -> Result<Vec<Workspace>> {
     Ok(entries)
 }
 
-pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
+pub(super) fn pick(entries: &[Workspace], initial: Option<usize>) -> Result<Option<usize>> {
     let mut tui = console::tui::Tui::new()?;
-    let mut cursor = 0usize;
+    let mut cursor = initial.unwrap_or(0);
+    let active_id = std::env::var("AGENTENV_WORKSPACE_ID").ok();
+    let mut rows = entries
+        .iter()
+        .map(|entry| entry.project_id.clone())
+        .collect::<Vec<_>>();
+    let active_first = entries
+        .first()
+        .is_some_and(|entry| active_id.as_deref() == Some(entry.id.as_str()));
+    let has_separator = active_first && rows.len() > 1;
+    if active_first {
+        rows[0].push_str(" (active)");
+    }
+    if has_separator {
+        rows.insert(1, String::new());
+    }
     loop {
-        let rows = entries
-            .iter()
-            .map(|entry| entry.project_id.clone())
-            .collect::<Vec<_>>();
+        let selected_row = cursor + usize::from(has_separator && cursor > 0);
         let selected = entries.get(cursor);
         let declared = selected.and_then(|entry| config::load(&entry.config_root).ok());
         let fields = selected.map(|selected| {
@@ -120,7 +120,7 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
                 left,
                 "WORKSPACES",
                 &rows,
-                cursor,
+                selected_row,
                 true,
                 console::tui::TEAL,
             );

@@ -81,7 +81,7 @@ pub(super) fn init(shell: Shell) -> String {
 }
 
 pub(super) fn instructions() -> &'static str {
-    "Workspace shell integration\n\nAn external command cannot change its parent shell. Run the matching initializer in your terminal, or add it to your shell profile:\n\n  bash (~/.bashrc):\n    eval \"$(agentenv workspace shell-init bash)\"\n\n  zsh (~/.zshrc):\n    eval \"$(agentenv workspace shell-init zsh)\"\n\n  PowerShell ($PROFILE):\n    Invoke-Expression (agentenv workspace shell-init powershell | Out-String)\n\nThen use 'agentenv workspace' to load the workspace associated with the current directory or choose from the selector, 'agentenv workspace load [DIRECTORY]' to select by directory, and 'agentenv workspace unload' to unload it.\n"
+    "Workspace shell integration\n\nAn external command cannot change its parent shell. Run the matching initializer in your terminal, or add it to your shell profile:\n\n  bash (~/.bashrc):\n    eval \"$(agentenv workspace shell-init bash)\"\n\n  zsh (~/.zshrc):\n    eval \"$(agentenv workspace shell-init zsh)\"\n\n  PowerShell ($PROFILE):\n    Invoke-Expression (agentenv workspace shell-init powershell | Out-String)\n\nUse 'agentenv workspace' or 'agentenv workspace load [DIRECTORY]' to open the workspace selector. A directory or project ID preselects a workspace. Press Enter to load it or F10 or Esc to cancel. In scripts, provide a directory or project ID to load directly. Use 'agentenv workspace unload' to unload the current workspace.\n"
 }
 
 fn saved_keys() -> Result<Vec<String>> {

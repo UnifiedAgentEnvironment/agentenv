@@ -1055,6 +1055,38 @@ fn shell_start_loads_selected_workspace_before_launch() {
     }
 }
 
+#[test]
+fn workspace_load_does_not_infer_a_workspace_without_confirmation() {
+    let f = Fixture::new(false);
+    f.apply();
+
+    for args in [
+        &["workspace", "--shell", "bash"][..],
+        &["workspace", "load", "--shell", "bash"][..],
+    ] {
+        for output in [f.run(&f.repo, args), f.run_loaded(&f.repo, args)] {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains("Workspace selection requires an interactive terminal"));
+        }
+    }
+
+    for workspace in ["example", f.repo.to_str().unwrap()] {
+        let output = f.run(
+            &f.home,
+            &["--quiet", "workspace", "load", workspace, "--shell", "bash"],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout)
+            .contains("export AGENTENV_WORKSPACE_NAME='example'"));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn workspace_shell_load_and_unload_restore_directory_and_environment() {

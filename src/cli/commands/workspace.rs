@@ -32,30 +32,34 @@ fn load(args: &Args) -> Result<i32> {
         return Err(err(2, "Usage: agentenv workspace load [DIRECTORY]"));
     }
     let entries = workspace_selector::loadable()?;
-    let requested_directory = names
-        .first()
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    let associated = requested_directory
-        .as_deref()
-        .and_then(|path| workspace::discover(path).ok());
-    let selected = match associated
-        .as_ref()
-        .and_then(|workspace| entries.iter().find(|entry| entry.id == workspace.id))
-    {
-        Some(entry) => entry,
-        None => match names.first().and_then(|name| {
-            entries
-                .iter()
-                .find(|entry| entry.project_id == *name || entry.id == *name)
-        }) {
-            Some(entry) => entry,
-            None => match workspace_selector::pick(&entries)? {
-                Some(index) => &entries[index],
-                None => return Ok(0),
-            },
-        },
+    let requested = names.first().copied();
+    let requested_index = requested.and_then(|name| {
+        workspace::discover(std::path::Path::new(name))
+            .ok()
+            .and_then(|workspace| entries.iter().position(|entry| entry.id == workspace.id))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| entry.project_id == name || entry.id == name)
+            })
+    });
+    let index = if console::is_interactive() {
+        match workspace_selector::pick(&entries, requested_index)? {
+            Some(index) => index,
+            None => return Ok(0),
+        }
+    } else {
+        match (requested, requested_index) {
+            (_, Some(index)) => index,
+            (Some(name), None) => {
+                return Err(err(10, format!("No loadable workspace matches '{name}'.")));
+            }
+            (None, None) => {
+                return Err(err(2, "Workspace selection requires an interactive terminal. In scripts, run 'agentenv workspace load DIRECTORY' with a directory or project ID."));
+            }
+        }
     };
+    let selected = &entries[index];
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
     let mut progress = if args.quiet {
         None

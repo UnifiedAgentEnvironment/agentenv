@@ -18,7 +18,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             if args.json {
                 return Err(err(2, "No workspace is loaded. Select one with 'agentenv workspace' before using --json start."));
             }
-            let Some(index) = workspace_selector::pick(&entries)? else {
+            let Some(index) = workspace_selector::pick(&entries, None)? else {
                 return Err(err(2, "Workspace selection cancelled."));
             };
             entries[index].clone()
