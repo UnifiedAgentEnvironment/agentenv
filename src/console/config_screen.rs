@@ -984,7 +984,7 @@ fn refresh_catalogs(
                 &config_id,
                 "Refreshing metadata",
             );
-            tui::render_source_progress(frame, body, current, &plan, &messages);
+            tui::render_source_progress(frame, tui::progress_body(body), current, &plan, &messages);
         })?;
         Ok(source.fetch(root))
     })?;
@@ -4706,7 +4706,13 @@ pub fn run(
                                     &config_id,
                                     "Checking source availability",
                                 );
-                                tui::render_source_progress(frame, body, current, &plan, &messages);
+                                tui::render_source_progress(
+                                    frame,
+                                    tui::progress_body(body),
+                                    current,
+                                    &plan,
+                                    &messages,
+                                );
                             })
                         })
                         .and_then(|sources| {

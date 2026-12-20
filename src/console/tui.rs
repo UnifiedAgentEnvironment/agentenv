@@ -1074,7 +1074,14 @@ impl Progress {
                     .unwrap_or_else(|| format!("{current} / {total} complete"));
                 let body = config_shell(frame, &section, keys, &workspace, &config_dir, &status);
                 render_progress_columns(
-                    frame, body, &rows, selected, total, current, activity, failed,
+                    frame,
+                    progress_body(body),
+                    &rows,
+                    selected,
+                    total,
+                    current,
+                    activity,
+                    failed,
                 );
                 return;
             }
@@ -1287,6 +1294,7 @@ fn render_progress_columns(
     activity: &mut ProgressActivity,
     failed: bool,
 ) {
+    let [panels, _, indicator, _] = progress_regions(area);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -1294,7 +1302,7 @@ fn render_progress_columns(
             Constraint::Length(2),
             Constraint::Min(1),
         ])
-        .split(area);
+        .split(panels);
     config_tree_list(
         frame,
         columns[0],
@@ -1304,7 +1312,8 @@ fn render_progress_columns(
         true,
         if failed { RED } else { TEAL },
     );
-    render_progress_output(frame, columns[2], total, current, activity, failed);
+    render_activity_panel(frame, columns[2], activity, failed);
+    render_progress_indicator(frame, indicator, total, current, failed);
 }
 
 pub(super) fn render_source_progress(
@@ -1362,6 +1371,39 @@ pub(super) fn render_source_progress(
         }
     }
     let mut activity = ProgressActivity::default();
+    for (heading, prefix) in [
+        ("Marketplaces", "marketplace "),
+        ("Skills", "skill "),
+        ("Other sources", ""),
+    ] {
+        let indices: Vec<_> = subjects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, labels)| {
+                labels
+                    .iter()
+                    .any(|label| {
+                        if prefix.is_empty() {
+                            !label.starts_with("marketplace ") && !label.starts_with("skill ")
+                        } else {
+                            label.starts_with(prefix)
+                        }
+                    })
+                    .then_some(index)
+            })
+            .collect();
+        if indices.is_empty() {
+            continue;
+        }
+        let level = if indices.iter().all(|index| index + 1 < current) {
+            ActivityLevel::Done
+        } else if indices.iter().any(|index| *index < current) {
+            ActivityLevel::Work
+        } else {
+            ActivityLevel::Info
+        };
+        activity.push_with_level(level, format!("Refresh {heading}"));
+    }
     for (index, message) in messages.iter().enumerate() {
         activity.push_with_level(
             if index + 1 == current {
@@ -1384,33 +1426,32 @@ pub(super) fn render_source_progress(
     );
 }
 
-fn render_progress_output(
+fn progress_regions(area: Rect) -> [Rect; 4] {
+    Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area)
+}
+
+// The progress layout includes the separator immediately above the footer.
+pub(super) fn progress_body(area: Rect) -> Rect {
+    Rect::new(area.x, area.y, area.width, area.height.saturating_add(1))
+}
+
+fn render_progress_indicator(
     frame: &mut Frame<'_>,
     area: Rect,
     steps: usize,
     current: usize,
-    activity: &mut ProgressActivity,
     failed: bool,
 ) {
-    let accent = if failed { RED } else { theme::FOCUSED_BORDER };
-    let [progress_area, _, activity_area] = Layout::vertical([
-        Constraint::Length(6),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    let panel = theme::config_panel(accent);
-    let inner = panel.inner(progress_area);
-    frame.render_widget(panel, progress_area);
-    let [heading, _, gauge, _] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(inner);
-    config_heading(frame, heading, "PROGRESS");
-    let percent = (current * 100).checked_div(steps).unwrap_or(100) as u16;
+    let percent = (current.saturating_mul(100))
+        .checked_div(steps)
+        .unwrap_or(100)
+        .min(100) as u16;
     frame.render_widget(
         Gauge::default()
             .gauge_style(
@@ -1419,15 +1460,37 @@ fn render_progress_output(
                     .bg(FOCUS),
             )
             .percent(percent),
-        gauge,
+        area,
     );
-    let panel = theme::config_panel(accent);
-    let inner = panel.inner(activity_area);
-    frame.render_widget(panel, activity_area);
-    let [activity_heading, content] =
+}
+
+fn render_activity_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    activity: &mut ProgressActivity,
+    failed: bool,
+) {
+    let panel = theme::config_panel(if failed { RED } else { theme::FOCUSED_BORDER });
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let [heading, content] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
-    config_heading(frame, activity_heading, "ACTIVITY");
-    activity.render(frame, activity_area, content);
+    config_heading(frame, heading, "ACTIVITY");
+    activity.render(frame, area, content);
+}
+
+#[cfg(test)]
+fn render_progress_output(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    steps: usize,
+    current: usize,
+    activity: &mut ProgressActivity,
+    failed: bool,
+) {
+    let [panels, _, indicator, _] = progress_regions(area);
+    render_activity_panel(frame, panels, activity, failed);
+    render_progress_indicator(frame, indicator, steps, current, failed);
 }
 
 fn rule_text(character: char, width: u16) -> String {
@@ -2861,6 +2924,15 @@ mod settings_layout_tests {
     }
 
     #[test]
+    fn progress_indicator_spans_both_panels_with_one_row_of_padding() {
+        let [panels, above, indicator, below] = progress_regions(Rect::new(2, 4, 100, 20));
+        assert_eq!(panels, Rect::new(2, 4, 100, 17));
+        assert_eq!(above, Rect::new(2, 21, 100, 1));
+        assert_eq!(indicator, Rect::new(2, 22, 100, 1));
+        assert_eq!(below, Rect::new(2, 23, 100, 1));
+    }
+
+    #[test]
     fn progress_scrolls_logs_with_or_without_shift() {
         let mut activity = ProgressActivity::default();
         for i in 0..20 {
@@ -2889,11 +2961,11 @@ mod settings_layout_tests {
             activity.push(format!("Later {i}"));
         }
         activity.jump_to_message(error);
-        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, true))
             .unwrap();
-        assert!(lines(&terminal)[10].contains("Codex failure"));
+        assert!(lines(&terminal)[3].contains("Codex failure"));
     }
 
     #[test]
@@ -2902,20 +2974,20 @@ mod settings_layout_tests {
         activity.warning("Cached source used");
         activity.push_with_level(ActivityLevel::Error, "Source unavailable");
         activity.push_with_level(ActivityLevel::Error, "Next: Verify the configured source");
-        let mut terminal = Terminal::new(TestBackend::new(50, 15)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(50, 11)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 2, 1, &mut activity, true))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(2, 10)].fg, theme::STATUS_YELLOW);
-        assert_eq!(buffer[(2, 11)].fg, RED);
-        assert!(buffer[(2, 12)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(2, 3)].fg, theme::STATUS_YELLOW);
+        assert_eq!(buffer[(2, 4)].fg, RED);
+        assert!(buffer[(2, 5)].modifier.contains(Modifier::BOLD));
     }
 
     #[test]
     fn progress_updates_status_in_place_and_aligns_wrapped_messages() {
         let mut activity = ProgressActivity::default();
-        let mut terminal = Terminal::new(TestBackend::new(50, 20)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, activity: &mut ProgressActivity| {
             terminal
                 .draw(|frame| render_progress_output(frame, frame.area(), 2, 0, activity, false))
@@ -2926,11 +2998,11 @@ mod settings_layout_tests {
         activity.start_task("Fetch marketplace");
         let working = render(&mut terminal, &mut activity);
         assert_eq!(
-            working[10].trim_matches([' ', '│']),
+            working[3].trim_matches([' ', '│']),
             "[WORK ] Refresh sources"
         );
         assert_eq!(
-            working[11].trim_matches([' ', '│']),
+            working[4].trim_matches([' ', '│']),
             "[WORK ] Fetch marketplace"
         );
 
@@ -2942,12 +3014,12 @@ mod settings_layout_tests {
         activity.start_task("Check generated settings");
         activity.finish_phase(ActivityLevel::Error);
         let finished = render(&mut terminal, &mut activity);
-        assert!(finished[10].contains("[WARN ] Refresh sources"));
-        assert!(finished[11].contains("[DONE ] Fetch marketplace"));
-        assert!(finished[12].contains("[WARN ] Fetch skill"));
-        assert!(finished[13].contains("[WARN ] Cached source used"));
-        assert_eq!(finished[13].find("Cached"), finished[14].find("Next:"));
-        assert!(!finished[14].contains("[WARN ]"));
+        assert!(finished[3].contains("[WARN ] Refresh sources"));
+        assert!(finished[4].contains("[DONE ] Fetch marketplace"));
+        assert!(finished[5].contains("[WARN ] Fetch skill"));
+        assert!(finished[6].contains("[WARN ] Cached source used"));
+        assert_eq!(finished[6].find("Cached"), finished[7].find("Next:"));
+        assert!(!finished[7].contains("[WARN ]"));
         assert!(finished
             .iter()
             .any(|row| row.contains("[ERROR] Verify workspace")));
@@ -2965,17 +3037,17 @@ mod settings_layout_tests {
         }
         activity.push_with_level(ActivityLevel::Plain, "");
         activity.push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
-        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(39, 10)].symbol(), "↑");
-        assert_eq!(buffer[(39, 13)].symbol(), "↓");
+        assert_eq!(buffer[(39, 3)].symbol(), "↑");
+        assert_eq!(buffer[(39, 6)].symbol(), "↓");
         let rows = lines(&terminal);
-        assert!(rows[11].contains("Activity 24"));
-        assert!(rows[12][..39].trim().is_empty());
-        assert!(rows[13].contains(FINISHED_PROMPT));
+        assert!(rows[4].contains("Activity 24"));
+        assert!(rows[5][..39].trim().is_empty());
+        assert!(rows[6].contains(FINISHED_PROMPT));
 
         assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
         for _ in 0..24 {
@@ -2985,8 +3057,8 @@ mod settings_layout_tests {
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
-        assert!(rows[10].contains("Activity 1"));
-        assert!(rows[13].contains("Activity 4"));
+        assert!(rows[3].contains("Activity 1"));
+        assert!(rows[6].contains("Activity 4"));
 
         for _ in 0..24 {
             assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)));
@@ -2994,7 +3066,7 @@ mod settings_layout_tests {
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
             .unwrap();
-        assert!(lines(&terminal)[13].contains(FINISHED_PROMPT));
+        assert!(lines(&terminal)[6].contains(FINISHED_PROMPT));
     }
 
     #[test]
@@ -3004,11 +3076,11 @@ mod settings_layout_tests {
         for i in 2..=6 {
             activity.push(format!("Activity {i}"));
         }
-        let mut terminal = Terminal::new(TestBackend::new(40, 15)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
         terminal
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
-        assert!(lines(&terminal)[13].contains("Activity 6"));
+        assert!(lines(&terminal)[6].contains("Activity 6"));
 
         for _ in 0..2 {
             activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
@@ -3018,9 +3090,9 @@ mod settings_layout_tests {
             .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
             .unwrap();
         let rows = lines(&terminal);
-        assert_eq!(rows[10].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
-        assert!(rows[11].contains("Activity 2"));
-        assert!(rows[13].contains("Activity 4"));
+        assert_eq!(rows[3].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
+        assert!(rows[4].contains("Activity 2"));
+        assert!(rows[6].contains("Activity 4"));
     }
 
     fn assert_compact_table(
@@ -3534,6 +3606,8 @@ mod chrome_border_tests {
             .collect();
         assert!(screen.contains("Marketplaces"));
         assert!(screen.contains("Skills"));
+        assert!(screen.contains("[DONE ] Refresh Marketplaces"));
+        assert!(screen.contains("[WORK ] Refresh Skills"));
         assert!(screen.contains("✓ tools"));
         assert!(screen.contains("● review"));
         assert!(screen.contains("○ testing"));
