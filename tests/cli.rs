@@ -2080,7 +2080,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     )
     .unwrap();
     fs::write(market.join("profiles/base/agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
-    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
+    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"env":{"AGENTENV_MARKET_PATH":"<PROJECT REPOSITORY DIR>","AGENTENV_MARKET_KEEP":"true"},"permissions":{"allow":["Read"]}}"#).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
     let codex = f.private.join(".agents/codex");
@@ -2090,7 +2090,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     fs::write(codex.join("config.toml"), "# local comment\nsandbox_mode = \"read-only\"\nlocal_setting = 42\n[features]\ndaemon_auto_start = true\nlocal_feature = true\n").unwrap();
     fs::write(
         claude.join("settings.json"),
-        r#"{"personal":7,"permissions":{"allow":["Write"],"deny":["Bash"]}}"#,
+        r#"{"env":{"AGENTENV_PERSONAL":"7"},"permissions":{"allow":["Write"],"deny":["Bash"]}}"#,
     )
     .unwrap();
     f.trust_and_select_forced_profiles();
@@ -2114,11 +2114,11 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     }
     let claude_settings: Value =
         serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(claude_settings["personal"], 7);
+    assert_eq!(claude_settings["env"]["AGENTENV_PERSONAL"], "7");
     assert_eq!(claude_settings["permissions"]["allow"][0], "Read");
     assert_eq!(claude_settings["permissions"]["deny"][0], "Bash");
     assert_eq!(
-        claude_settings["project"],
+        claude_settings["env"]["AGENTENV_MARKET_PATH"],
         agentenv::config::canonical(&f.repo)
             .unwrap()
             .to_string_lossy()
@@ -2126,7 +2126,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     );
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     let mut local_settings = claude_settings;
-    local_settings["addedAfterSetup"] = Value::Bool(true);
+    local_settings["env"]["AGENTENV_ADDED_AFTER_SETUP"] = Value::String("true".into());
     fs::write(
         claude.join("settings.json"),
         serde_json::to_vec(&local_settings).unwrap(),
@@ -2143,7 +2143,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     assert!(updated.contains("local_setting = 42"));
     let updated_claude: Value =
         serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(updated_claude["addedAfterSetup"], true);
+    assert_eq!(updated_claude["env"]["AGENTENV_ADDED_AFTER_SETUP"], "true");
 }
 
 #[test]
@@ -2269,7 +2269,7 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     .unwrap();
     fs::write(
         &claude_default,
-        r#"{"permissions":{"allow":["Market"],"defaultMode":"default"}}"#,
+        r#"{"permissions":{"allow":["Bash(cargo test)"],"defaultMode":"default"}}"#,
     )
     .unwrap();
     fs::write(
@@ -2301,7 +2301,7 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
         .unwrap();
         fs::write(
             &claude_settings,
-            r#"{"permissions":{"allow":["Local"],"deny":["Write"]},"localOnly":true}"#,
+            r#"{"permissions":{"allow":["Bash(cargo test)"],"deny":["Write"]},"autoMemoryEnabled":true}"#,
         )
         .unwrap();
         if apply {
@@ -2350,7 +2350,7 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
             claude["permissions"]["additionalDirectories"][0],
             config.to_str().unwrap()
         );
-        assert_eq!(claude["localOnly"], true);
+        assert_eq!(claude["autoMemoryEnabled"], true);
     }
 
     let before = fs::read(&claude_settings).unwrap();
@@ -4212,7 +4212,7 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
         .unwrap();
         fs::write(
             dir.join("agents/claude-code/settings.json"),
-            format!(r#"{{"model":"{id}","features":{{"{id}":true}}}}"#),
+            format!(r#"{{"model":"{id}","env":{{"PROFILE_{id}":"true"}}}}"#),
         )
         .unwrap();
     }
@@ -4259,8 +4259,8 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
         serde_json::from_slice(&fs::read(f.private.join(".agents/claude/settings.json")).unwrap())
             .unwrap();
     assert_eq!(json["model"], "first");
-    assert_eq!(json["features"]["first"], true);
-    assert!(json["features"].get("path").is_none());
+    assert_eq!(json["env"]["PROFILE_first"], "true");
+    assert!(json["env"].get("PROFILE_path").is_none());
     f.json(&f.repo, &["--json", "apply"]);
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
 }

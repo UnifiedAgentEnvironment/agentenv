@@ -10,6 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub(crate) const MARKETPLACE_CATALOG: &str = ".agentenv/marketplace.yaml";
 
@@ -509,15 +510,59 @@ pub(crate) fn validate_native_settings(agent: &str, text: &str) -> std::result::
             .parse::<toml_edit::DocumentMut>()
             .map(|_| ())
             .map_err(|e| e.to_string()),
-        "claude-code" => {
-            let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-            if value.is_object() {
-                Ok(())
-            } else {
-                Err("Claude Code settings must contain a JSON object".into())
-            }
-        }
+        "claude-code" => validate_claude_settings(text),
         _ => Err(format!("Unsupported agent {agent}")),
+    }
+}
+
+fn validate_claude_settings(text: &str) -> std::result::Result<(), String> {
+    static VALIDATOR: OnceLock<std::result::Result<jsonschema::Validator, String>> =
+        OnceLock::new();
+    let validator = VALIDATOR.get_or_init(|| {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/claude-code-settings.schema.json"))
+                .map_err(|error| error.to_string())?;
+        jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft7)
+            .build(&schema)
+            .map_err(|error| error.to_string())
+    });
+    let validator = validator.as_ref().map_err(Clone::clone)?;
+    let settings: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| error.to_string())?;
+    validator
+        .validate(&settings)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn claude_settings_validate_known_keys_and_reject_unknown_or_invalid_values() {
+        for settings in [
+            r#"{"theme":"auto"}"#,
+            r#"{"theme":"dark"}"#,
+            r#"{"theme":"custom:midnight"}"#,
+            r#"{"cleanupPeriodDays":30}"#,
+        ] {
+            assert!(
+                validate_native_settings("claude-code", settings).is_ok(),
+                "{settings}"
+            );
+        }
+
+        for settings in [
+            r#"{"unknownSetting":true}"#,
+            r#"{"theme":"sepia"}"#,
+            r#"{"cleanupPeriodDays":0}"#,
+        ] {
+            assert!(
+                validate_native_settings("claude-code", settings).is_err(),
+                "{settings}"
+            );
+        }
     }
 }
 
