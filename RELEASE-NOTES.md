@@ -20,7 +20,7 @@ AgentEnv 2.1 continues to use the `uae@v2` configuration contract and JSON and w
 ### Workspace and progress
 
 - Open the full workspace selector from `agentenv workspace` and `agentenv workspace load` even when only one workspace is available. The active workspace appears above a blank separator and the remaining workspaces. Enter confirms loading. Scripts can load directly by supplying a directory or ID.
-- Show process phases and substeps for Apply, Doctor, Workspace Load, and Workspace Cleanup. The activity log uses an aligned status column and updates running rows in place to show success, warnings or errors. Shift+Up/Down scrolls the log, and completed process views and reports for Workspace Unload and Upgrade close on Enter.
+- Show process phases and substeps for Apply, Doctor, Workspace Load, and Workspace Cleanup. The activity log uses an aligned status column and updates running rows in place to show success, warnings or errors. Up/Down scrolls the log, and completed process views and reports for Workspace Unload and Upgrade close on Enter.
 - Apply Single Repository and local Dual Repository projects without Git. Git exclusions and hooks are skipped with a warning while other files and agent settings are configured.
 
 ### Source refresh and TUI
@@ -28,6 +28,23 @@ AgentEnv 2.1 continues to use the `uae@v2` configuration contract and JSON and w
 - Browse cached Marketplace and skill metadata in the project editor. Refresh on demand with F11 or Ctrl+R and see the last successful refresh time in the footer.
 - Refresh configured sources before Apply. Use a verified local source or an existing native Marketplace registration where applicable if a fetch fails. Apply stops before modifying the checkout if a required source is missing.
 - Share navigation, browsers, and input controls across the project and Marketplace editors. Keep an extra space in content-sized table columns and let the last column fill the available width.
+
+### TUI refinements
+
+- Use the same header and footer across views. Show operation status beside the version, workspace and config IDs in the footer, and mark modified configs explicitly.
+- Show the metadata refresh time as `Updated:` and place `F11 Refresh Metadata` at the right edge. Ctrl+R remains available without appearing in the legend.
+- Save with F2 or Ctrl+S without leaving the editor. Show Add and Delete only when available, support Ctrl+A and Ctrl+D, and underline the shortcut letters in the legend. F10 and Ctrl+C remain available for exit.
+- Prepopulate refresh phases, separate Marketplace and skill updates, and log each source by name. Keep the progress indicator on its own full-width row with spacing below the panels.
+- Show workspace names with IDs below in the selector. Display layout, resolved paths, repository details, documentation settings, agents and configured paths in the scrollable details panel. Exit the selector with Esc.
+- Add the `git-commit` and `security-review` development skills and document build, verification, design and commit practices in `AGENTS.md`.
+
+### Fixes
+
+- Keep process-log scrolling independent of menu navigation. Follow log markers to highlight the corresponding phase and substep, including diagnostic failures.
+- Use the project name in Apply, falling back to the ID when the name is missing or blank.
+- Apply command rules from path-selected profiles at project root and report the activation as INFO. Optional root-selected allows still require explicit approval.
+- Preserve the Marketplace editor draft after saving so further edits can be saved without reopening it.
+- Render progress below the activity and navigation panels in both process views and metadata refresh.
 
 ## 2.0 – AgentEnv release
 
