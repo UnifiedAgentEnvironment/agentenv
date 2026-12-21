@@ -35,4 +35,6 @@
 - [x] Run formatting, Clippy, and the complete Rust test suite, including end-to-end apply and dry-run fixtures.
 - [x] Validate the dummy Marketplace and project examples against the implemented parser and inspect generated homes in an isolated copy.
 
+On 2026-12-21 the native Codex test passed with Codex 0.179.0 on macOS, and the repository formatting, Clippy and test checks passed. Native Windows verification remains open as noted above.
+
 The opt-in native Codex test can be run with `cargo test --locked --lib native_codex_checks_and_discovers_managed_rules -- --ignored`. It passed locally with Codex 0.177.4. A separate macOS sandbox probe confirmed that the read-only profile denied a temporary file write and the workspace profile permitted it. The probe required execution outside the session sandbox. The dummy rendering check disabled native plugin installation in the isolated copy. Windows CI exercises generated output with fake native CLIs. Native PowerShell behavior remains to be verified on Windows.
