@@ -82,7 +82,13 @@ fn plugin_hooks(
     let mut seen_hooks = BTreeSet::new();
     let mut files = vec!["hooks/hooks.json".to_owned()];
     for manifest in manifests.iter().chain(std::iter::once(entry)) {
-        if let Some(hooks) = manifest.get("hooks") {
+        for hooks in [
+            manifest.get("hooks"),
+            manifest.pointer("/extensions/com.openai/hooks"),
+        ]
+        .into_iter()
+        .flatten()
+        {
             let declarations = hooks
                 .as_array()
                 .cloned()
@@ -144,6 +150,7 @@ fn plugin_details(root: &Path, entry: &serde_json::Value) -> PluginDetails {
             [
                 "plugin.json",
                 ".claude-plugin/plugin.json",
+                ".codex-plugin/plugin.json",
                 ".agents/plugins/plugin.json",
             ]
             .iter()
@@ -581,6 +588,28 @@ pub fn fetch(
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn reads_openai_extension_hook_files_alongside_claude_hooks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir(root.join("hooks")).unwrap();
+        fs::write(
+            root.join("hooks/hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"claude-hook"}]}]}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("hooks/codex.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"codex-hook"}]}]}}"#,
+        )
+        .unwrap();
+        let manifest =
+            serde_json::json!({"extensions":{"com.openai":{"hooks":"./hooks/codex.json"}}});
+        let rows = plugin_hooks(Some(&root), &[manifest], &serde_json::Value::Null);
+        assert!(rows.contains(&("SessionStart".into(), "claude-hook".into())));
+        assert!(rows.contains(&("Stop".into(), "codex-hook".into())));
+    }
 
     #[test]
     fn discovers_catalog_entries_through_a_noncanonical_marketplace_root() {
