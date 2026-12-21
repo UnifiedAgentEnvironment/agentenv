@@ -1,0 +1,21 @@
+name: Verify Rust target
+description: Compile the library and type-check all targets on Linux
+inputs:
+  target:
+    description: Rust target triple
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.target }}
+    - name: Compile and check
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        CARGO_PROFILE_DEV_DEBUG: "0"
+        CARGO_INCREMENTAL: "0"
+      run: |
+        cargo build --lib --locked --target "$TARGET"
+        cargo check --all-targets --locked --target "$TARGET"

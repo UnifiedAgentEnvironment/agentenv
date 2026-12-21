@@ -1,0 +1,22 @@
+name: Build release binary
+description: Build and upload a native release binary and its checksum
+inputs:
+  target:
+    description: Rust target triple matching the native runner
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Build and prepare artifact
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        AGENTENV_BUILD_HASH: ${{ github.sha }}
+      run: bash .github/scripts/build-release.sh
+    - uses: actions/upload-artifact@v7
+      with:
+        name: agentenv-${{ inputs.target }}
+        path: dist/*
+        if-no-files-found: error
+        retention-days: 90

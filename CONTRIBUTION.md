@@ -65,11 +65,27 @@ CI remains the independent verification of the committed revision.
 
 ## GitHub Actions
 
-Development pushes and pull requests run native Linux and Windows validation.
-An Ubuntu job also checks all six Rust targets. Pushes to main run native
-validation and build the full release matrix. Successful full builds on main
-publish downloadable artifacts for 90 days. The release workflow reuses
-artifacts from the matching successful main build.
+The three entry workflows are `verify.yml`, `build.yml` and `release.yml`.
+
+- AgentEnv Development runs on pushes to `develop` and on pull requests.
+  It validates Linux and Windows natively, then compiles the library and
+  checks all six Rust targets in parallel on Ubuntu. The Unix/Mac validation
+  job runs on Ubuntu. macOS target checks also run on Ubuntu.
+- AgentEnv Build runs on pushes to `main` and pull requests targeting
+  `main`. It builds release binaries on the six native runners and uploads
+  binaries and checksums as artifacts for 90 days. Native validation runs
+  on Linux x64, Windows x64 and macOS ARM64 for main pushes. The macOS
+  validation also runs for pull requests targeting main.
+- AgentEnv Release runs on tag pushes. It locates a successful push build
+  on main for the exact tagged commit, waiting for an in-progress build
+  when needed. It verifies checksums and publishes the artifacts and
+  installers. Missing or failed builds prevent publication.
+
+The reusable `validate.yml` groups the Unix/Mac and Windows validation jobs.
+Shared steps live in `.github/actions/` and `.github/scripts/`. GitHub
+requires reusable workflows to live directly in `.github/workflows/`.
+The release workflow never builds binaries itself. A pull-request build
+cannot supply release artifacts.
 
 To reproduce the target checks on Linux, install the target libraries and run
 the following commands from the repository root.

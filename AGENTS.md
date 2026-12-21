@@ -93,7 +93,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-These are the checks used by [CI](.github/workflows/ci.yml). Where agent
+These are the checks used by [CI validation](.github/actions/validate/action.yml). Where agent
 delegation is available and permitted, prefer a smaller model such as GPT-6
 Luna for running the checks. The responsible agent must inspect the results and
 fix failures. Run the checks directly if delegation or that model is unavailable.

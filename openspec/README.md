@@ -29,8 +29,12 @@ The capability specifications in `specs/` describe the implemented contract. Arc
 
 The [Linux target verification change](changes/verify-targets-on-linux/proposal.md)
 updates CI to compile the library and check all release targets on Linux.
-Native release builds remain on the platform runners. The first GitHub
-Actions run is still pending.
+Native release builds remain on the platform runners. The
+[first GitHub Actions run](https://github.com/UnifiedAgentEnvironment/agentenv/actions/runs/50805600688)
+succeeded.
+
+The [CI workflow reorganization](changes/reorganize-ci-workflows/proposal.md)
+separates development verification, native builds and releases.
 
 The proposed [sparse checkout for Git skills](changes/add-sparse-skill-checkout/proposal.md)
 is under consideration. Its design and tasks describe a possible implementation;

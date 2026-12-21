@@ -4,4 +4,4 @@
 - [x] Limit native macOS validation and full builds to main pushes.
 - [x] Preserve release artifact names, checksums and publishing.
 - [x] Document local verification and its limitations.
-- [ ] Confirm the first GitHub Actions run on the committed workflow.
+- [x] Confirm the [first GitHub Actions run](https://github.com/UnifiedAgentEnvironment/agentenv/actions/runs/50805600688) succeeded.
