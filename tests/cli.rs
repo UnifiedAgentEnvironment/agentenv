@@ -1101,6 +1101,19 @@ fn monorepo_copies_instructions_and_detects_drift() {
     assert!(!f.repo.join("backend/CLAUDE.md").exists());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     fs::remove_file(repo_frontend.join("AGENTS.md")).unwrap();
+    let console = f.run(&f.repo, &["--console", "doctor"]);
+    assert_eq!(console.status.code(), Some(17));
+    let output = String::from_utf8_lossy(&console.stdout);
+    let (_, after_files) = output
+        .split_once("Step 4/6: Compare managed files and links")
+        .unwrap();
+    let (findings, _) = after_files
+        .split_once("Step 5/6: Check native agent registrations")
+        .unwrap();
+    assert!(
+        findings.contains("[ERROR] copy.frontend/AGENTS.md"),
+        "{output}"
+    );
     let doctor = f.run(&f.repo, &["--json", "doctor"]);
     assert_eq!(doctor.status.code(), Some(17));
     let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
@@ -1230,6 +1243,43 @@ fn workspace_cleanup_prunes_missing_checkout() {
     );
 
     fs::remove_dir_all(&f.repo).unwrap();
+    let console_preview = |no_color| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agentenv"));
+        command
+            .args(["workspace", "cleanup", "--dry-run"])
+            .current_dir(&f.home)
+            .env("AGENTENV_USER_HOME", &f.home)
+            .env("CLICOLOR_FORCE", "1")
+            .env_remove("NO_COLOR");
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let plain = console_preview(true);
+    assert!(!plain.contains('\x1b'), "{plain}");
+    let expected = [
+        "[ECHO]  Step 1/3: Read workspace registry",
+        "[INFO]  example · config:",
+        "[ECHO]  Step 2/3: Check workspace directories",
+        "[WARN]  example · Stale registration: checkout directory is missing",
+        "[ECHO]  Step 3/3: Reconcile stale registrations",
+        "[INFO]  Would remove stale workspace registration 'example'",
+        "[INFO]  Registrations to remove: 1",
+    ];
+    let mut remaining = plain.as_str();
+    for line in expected {
+        remaining = remaining
+            .split_once(line)
+            .unwrap_or_else(|| panic!("{line}: {plain}"))
+            .1;
+    }
+    let colored = console_preview(false);
+    assert!(colored.contains("\x1b[1;32m[INFO]\x1b[0m  example"));
+    assert!(colored.contains("\x1b[1;33m[WARN]\x1b[0m  example"));
+
     let preview = f.json(&f.home, &["--json", "workspace", "cleanup", "--dry-run"]);
     assert_eq!(preview["dryRun"], true);
     assert_eq!(preview["workspaces"].as_array().unwrap().len(), 1);

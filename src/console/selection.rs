@@ -74,7 +74,11 @@ pub(super) struct AvailableActions {
 impl AvailableActions {
     pub fn edit_hints(&self, keys: &mut Vec<&'static str>) {
         if self.toggle {
-            keys.push("Space Toggle");
+            let position = keys
+                .iter()
+                .position(|key| key.starts_with("Enter "))
+                .map_or(keys.len(), |index| index + 1);
+            keys.insert(position, "Space Toggle");
         }
     }
 

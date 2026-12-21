@@ -3,7 +3,7 @@ use agentenv::console::{
     format::{self, Tone},
     tui,
 };
-use agentenv::{err, progress::Update, Check, Result};
+use agentenv::{err, progress::Update, Result};
 use crossterm::{
     cursor::{MoveTo, MoveUp, RestorePosition, SavePosition},
     queue,
@@ -45,19 +45,13 @@ impl Progress {
         matches!(self, Self::Console(_))
     }
 
-    pub(super) fn suspend(&mut self) -> Result<()> {
-        if let Self::Console(view) = self {
-            view.clear_footer().map_err(output_error)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn report(&mut self, update: Update<'_>) -> Result<()> {
         let label = match update {
             Update::Phase(label) | Update::Task { label, .. } => agentenv::git_url::redact(label),
             _ => String::new(),
         };
         let message = agentenv::git_url::redact(update.message());
+        let finding;
         let update = match update {
             Update::Phase(_) => Update::Phase(&label),
             Update::Task { .. } => Update::Task {
@@ -70,6 +64,14 @@ impl Progress {
             Update::TaskFinished { warning: None } => Update::TaskFinished { warning: None },
             Update::Warning(_) => Update::Warning(&message),
             Update::Detail(_) => Update::Detail(&message),
+            Update::Done(_) => Update::Done(&message),
+            Update::Finding(check) => {
+                let mut check = check.clone();
+                check.id = agentenv::git_url::redact(&check.id);
+                check.message = message;
+                finding = check;
+                Update::Finding(&finding)
+            }
         };
         match self {
             Self::Console(view) => view.report(update),
@@ -85,17 +87,8 @@ impl Progress {
         self.report(Update::Warning(message))
     }
 
-    pub(super) fn failed_check(&mut self, check: &Check) -> Result<()> {
-        match self {
-            Self::Console(view) => view.log(
-                &format!("[ERROR] {} · {}", check.id, check.message),
-                Tone::Error,
-            ),
-            Self::Gui(view) => {
-                view.failed_check(check);
-                Ok(())
-            }
-        }
+    pub(super) fn done(&mut self, message: impl AsRef<str>) -> Result<()> {
+        self.report(Update::Done(message.as_ref()))
     }
 
     pub(super) fn advance(&mut self) -> Result<()> {
@@ -106,15 +99,22 @@ impl Progress {
     }
 
     pub(super) fn finish(&mut self, status: impl Into<String>) -> Result<()> {
+        let status = status.into();
         match self {
-            Self::Console(view) => view.clear_footer().map_err(output_error),
+            Self::Console(view) => {
+                view.log(Level::Info, &status)?;
+                view.clear_footer().map_err(output_error)
+            }
             Self::Gui(view) => view.finish_and_wait(status),
         }
     }
 
     pub(super) fn fail(&mut self, status: String) -> Result<()> {
         match self {
-            Self::Console(view) => view.clear_footer().map_err(output_error),
+            Self::Console(view) => {
+                view.log(Level::Error, &status)?;
+                view.clear_footer().map_err(output_error)
+            }
             Self::Gui(view) => view.fail_and_wait(status),
         }
     }
@@ -122,8 +122,36 @@ impl Progress {
     pub(super) fn show_error<T>(view: Option<&mut Self>, result: Result<T>) -> Result<T> {
         match view {
             Some(Self::Gui(view)) => tui::Progress::show_error(Some(view), result),
+            Some(Self::Console(view)) => {
+                if let Err(error) = &result {
+                    // Preserve the operation error if the terminal cannot display it.
+                    let _ = view.log(Level::Error, &error.message);
+                }
+                result
+            }
             _ => result,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Level {
+    Echo,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    fn prefix(self, stderr: bool) -> String {
+        let (label, tone) = match self {
+            Self::Echo => ("[ECHO]", Tone::Info),
+            Self::Info => ("[INFO]", Tone::Success),
+            Self::Warn => ("[WARN]", Tone::Warning),
+            Self::Error => ("[ERROR]", Tone::Error),
+        };
+        let padding = " ".repeat("[ERROR] ".len() - label.len());
+        format!("{}{padding}", format::paint(label, tone, stderr))
     }
 }
 
@@ -159,7 +187,7 @@ impl ConsoleProgress {
             },
             footer_visible: false,
         };
-        view.log(&view.step_text(), Tone::Info)?;
+        view.log(Level::Echo, &view.step_text())?;
         Ok(view)
     }
 
@@ -192,50 +220,57 @@ impl ConsoleProgress {
         }
         self.current = index;
         self.task = None;
-        self.log(&self.step_text(), Tone::Info)
+        if index < self.steps.len() {
+            self.log(Level::Echo, &self.step_text())
+        } else {
+            self.write_update(None).map_err(output_error)
+        }
     }
 
     fn report(&mut self, update: Update<'_>) -> Result<()> {
         match update {
             Update::Phase(label) => match self.steps.iter().position(|phase| phase == label) {
                 Some(index) => self.select_phase(index),
-                None => self.log(label, Tone::Info),
+                None => self.log(Level::Echo, label),
             },
             Update::Task { label, message } => {
                 self.task = Some(label.into());
                 let message = if label == message {
-                    format!("  {label}")
+                    label.to_owned()
                 } else {
-                    format!("  {label} · {message}")
+                    format!("{label} · {message}")
                 };
-                self.log(&message, Tone::Strong)
+                self.log(Level::Echo, &message)
             }
-            Update::TaskFinished { warning } => {
-                self.task = None;
-                match warning {
-                    Some(message) => self.log(&format!("  Warning: {message}"), Tone::Warning),
-                    None => self.log("", Tone::Muted),
-                }
+            Update::TaskFinished { warning } => match (self.task.take(), warning) {
+                (_, Some(message)) => self.log(Level::Warn, message),
+                (Some(task), None) => self.log(Level::Info, &task),
+                (None, None) => self.write_update(None).map_err(output_error),
+            },
+            Update::Warning(message) => self.log(Level::Warn, message),
+            Update::Detail(message) | Update::Done(message) => self.log(Level::Info, message),
+            Update::Finding(check) => {
+                let (level, status) = match check.status.as_str() {
+                    "FAIL" => (Level::Error, ""),
+                    "SKIP" => (Level::Info, "Skipped · "),
+                    _ => (Level::Info, ""),
+                };
+                self.log(level, &format!("{status}{} · {}", check.id, check.message))
             }
-            Update::Warning(message) => self.log(&format!("  Warning: {message}"), Tone::Warning),
-            Update::Detail(message) => self.log(&format!("  {message}"), Tone::Muted),
         }
     }
 
-    fn log(&mut self, message: &str, tone: Tone) -> Result<()> {
-        self.write_update(message, tone).map_err(output_error)
+    fn log(&mut self, level: Level, message: &str) -> Result<()> {
+        self.write_update(Some((level, message)))
+            .map_err(output_error)
     }
 
-    fn write_update(&mut self, message: &str, tone: Tone) -> io::Result<()> {
+    fn write_update(&mut self, entry: Option<(Level, &str)>) -> io::Result<()> {
         self.clear_footer()?;
-        if !message.is_empty() {
+        if let Some((level, message)) = entry {
+            let prefix = level.prefix(self.output.stderr);
             for line in message.lines() {
-                let line = printable(line);
-                writeln!(
-                    self.output,
-                    "{}",
-                    format::paint(&line, tone, self.output.stderr)
-                )?;
+                writeln!(self.output, "{prefix}{}", printable(line))?;
             }
         }
         if let Some((columns, rows)) = self.output.footer_size() {
@@ -249,7 +284,7 @@ impl ConsoleProgress {
             let stderr = self.output.stderr;
             let paint = |text: &str, tone| format::paint(text, tone, stderr);
             let bar = progress_bar(width, self.current, self.steps.len(), stderr);
-            let rule = paint(&"─".repeat(width), Tone::Brand);
+            let rule = paint(&"─".repeat(width), Tone::Muted);
             let context = paint(&fit(&printable(&self.context), width), Tone::Muted);
             let step = paint(&fit(&printable(&self.step_text()), width), Tone::Info);
             queue!(
@@ -317,7 +352,7 @@ fn progress_bar(width: usize, done: usize, total: usize, stderr: bool) -> String
     let filled = bar_width * percent / 100;
     format!(
         "{}{}{}",
-        format::paint(&"━".repeat(filled), Tone::Brand, stderr),
+        format::paint(&"━".repeat(filled), Tone::LightGray, stderr),
         format::paint(&"─".repeat(bar_width - filled), Tone::Muted, stderr),
         label,
     )

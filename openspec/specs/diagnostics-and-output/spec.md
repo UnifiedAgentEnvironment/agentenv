@@ -85,19 +85,47 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 ### Requirement: Keep process output in terminal history by default
 
-Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL stream progress and results to the normal terminal by default. `--console` SHALL explicitly select this mode. `--gui` SHALL select the full-screen progress view on an interactive terminal and SHALL wait for Enter at completion. Workspace selection and interactive metadata refresh SHALL use the TUI in either mode. JSON and quiet mode SHALL suppress progress. Noninteractive process output SHALL use plain lines without a pinned footer or completion prompt. Interactive upgrade reports SHALL continue to wait for Enter.
+Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL stream progress and results to the normal terminal by default. `--console` SHALL explicitly select this mode. `--gui` SHALL select the full-screen progress view on an interactive terminal and SHALL wait for Enter at completion. Workspace selection SHALL use the TUI. Metadata refresh initiated in a process SHALL use the active process view. Refresh initiated in the configuration editor SHALL use the TUI. JSON and quiet mode SHALL suppress progress. Noninteractive process output SHALL use plain lines without a pinned footer or completion prompt. Interactive upgrade reports SHALL continue to wait for Enter.
 
 #### Scenario: Follow a running operation
 
 - **WHEN** a process runs in console mode on a capable terminal
-- **THEN** the header and separator fit the terminal width and the activity is appended to terminal history
-- **AND** the progress bar and footer stay at the bottom with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
+- **THEN** the header and separator fit the terminal width and activity is appended to terminal history
+- **AND** a light-gray progress bar and the footer stay at the bottom with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
 - **AND** completion clears the fixed footer and leaves the output and summary visible without waiting for input
 
-#### Scenario: Read a completed diagnostic in the full-screen view
+#### Scenario: Read a completed operation in the full-screen view
 
-- **WHEN** an interactive `agentenv doctor --gui` completes
-- **THEN** the user can read the result in the progress view until pressing Enter
+- **WHEN** a process completes in the full-screen view
+- **THEN** the result stays visible until the user presses Enter, and the summary is then printed in the normal terminal
+- **AND** Workspace Load and Unload print their success summary after the calling shell executes the generated shell commands
+
+### Requirement: Use aligned level markers for console progress
+
+Each console progress log line SHALL use `[ECHO]` for step and task announcements, `[INFO]` for informational messages and successful outcomes, `[WARN]` for warnings, or `[ERROR]` for errors. Markers SHALL be left-aligned and padded with ASCII spaces so message text starts in the ninth column. When ANSI colors are enabled, only the marker is colored. `[ECHO]` SHALL use cyan, `[INFO]` green, `[WARN]` yellow, and `[ERROR]` red. Padding SHALL follow the color reset.
+
+#### Scenario: Read an activity log with mixed levels
+
+- **WHEN** messages at different levels appear in the console
+- **THEN** two spaces follow `[ECHO]`, `[INFO]`, and `[WARN]`, and one space follows `[ERROR]`
+- **AND** the message column is the same with or without ANSI colors
+- **AND** later outcomes appear on new lines while earlier announcements remain in the history
+
+#### Scenario: Follow status changes in the full-screen view
+
+- **WHEN** work starts and completes successfully in the full-screen view
+- **THEN** its activity marker changes from `WORK` to `DONE` in place
+
+### Requirement: Report findings and actions in their process phase
+
+Console process output SHALL report the work being performed and its findings or outcomes in the phase where they arise. Apply and its preview SHALL report evaluated sources, the validated target, and applicable managed and native agent changes or plans. Doctor SHALL report check results in the phase that produced them. Workspace Load SHALL report the Apply work followed by preparation of the calling shell environment. Workspace Unload SHALL report the resolved workspace and preparation of the shell restoration.
+
+#### Scenario: Inspect cleanup before changes are made
+
+- **WHEN** workspace cleanup runs
+- **THEN** the registry phase lists the workspaces selected for inspection
+- **AND** the directory phase identifies each workspace it checks and reports why a registration is stale
+- **AND** the reconciliation phase reports which stale registrations it removes or would remove in a dry run
 
 ### Requirement: Explain project configuration errors first
 

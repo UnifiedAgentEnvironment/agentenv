@@ -203,6 +203,7 @@ Config SHALL use the shared Deep Petrol & Electric Lime theme. The header and fo
 - **AND** checkboxes retain state colors and scrollbars stay neutral gray
 - **AND** the footer shows modification state, white shortcut keys, muted explanations, and a cyan status, using the config directory name if the ID is unavailable
 - **AND** new configurations set their ID automatically, context-specific shortcuts appear when available, Ctrl+C opens the exit dialog, and saving validates the draft
+- **AND** when a focused control supports toggling, the shortcut legend shows `Space Toggle` after the Enter action when present and before function-key actions
 
 #### Scenario: Resize the terminal
 

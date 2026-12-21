@@ -7,6 +7,8 @@ pub enum Update<'a> {
     TaskFinished { warning: Option<&'a str> },
     Warning(&'a str),
     Detail(&'a str),
+    Done(&'a str),
+    Finding(&'a crate::Check),
 }
 
 impl<'a> Update<'a> {
@@ -19,7 +21,9 @@ impl<'a> Update<'a> {
             Self::Phase(message)
             | Self::Task { message, .. }
             | Self::Warning(message)
-            | Self::Detail(message) => message,
+            | Self::Detail(message)
+            | Self::Done(message) => message,
+            Self::Finding(check) => &check.message,
             Self::TaskFinished { warning } => warning.unwrap_or_default(),
         }
     }

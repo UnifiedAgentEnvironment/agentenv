@@ -4385,11 +4385,11 @@ pub fn run(
             (can_new, can_delete)
         };
         let mut legend = if rule_editor.is_some() {
-            vec!["Enter Edit/Select", "Esc Back", "F2 Save"]
+            vec!["Enter Edit/Select", "Esc Back"]
         } else if agents.editing() {
-            vec!["Esc Preview", "Ctrl+U Clear", "F2 Save"]
+            vec!["Esc Preview", "Ctrl+U Clear"]
         } else {
-            vec!["Tab Pages", "Enter Select", "F2 Save"]
+            vec!["Tab Pages", "Enter Select"]
         };
         let specification_toggle = active_tab == 0
             && selected_section == 3
@@ -4410,6 +4410,7 @@ pub fn run(
             reorder: false,
         };
         actions.edit_hints(&mut legend);
+        legend.push("F2 Save");
         actions.collection_hints(&mut legend);
         legend.push("F10 Exit");
         let keys = legend.join("  ·  ");
@@ -6509,7 +6510,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                 } else if focus_right && collection {
                     "↑↓ Entry  ·  Enter Open  ·  a Add  ·  x Remove  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else if focus_right {
-                    "↑↓ Field  ·  Space Toggle  ·  Enter Edit  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
+                    "↑↓ Field  ·  Enter Edit  ·  Space Toggle  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else {
                     "↑↓ Section  ·  Enter Details  ·  ←/→ Page  ·  f Finish  ·  Esc Cancel"
                 },

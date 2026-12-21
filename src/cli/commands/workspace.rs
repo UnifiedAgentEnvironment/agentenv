@@ -89,7 +89,6 @@ fn load(args: &Args) -> Result<i32> {
     let result = prepare_shell_load(&apply_args, selected, checkout, shell, progress.as_mut());
     let (refreshed, mut shell_code) = Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
-        view.note("Shell environment prepared")?;
         view.finish("Workspace ready to load")?;
     }
     let streamed = progress.as_ref().is_some_and(Progress::streamed);
@@ -127,7 +126,10 @@ fn prepare_shell_load(
         view.advance()?;
         view.report(agentenv::progress::Update::task(
             "Generate shell commands",
-            "Prepare environment variables and the target working directory for the calling shell",
+            &format!(
+                "Prepare environment variables and switch the calling shell to {}",
+                checkout.display()
+            ),
         ))?;
     }
     let config = config::load(&selected.config_root)?;
@@ -154,7 +156,7 @@ fn unload(args: &Args) -> Result<i32> {
         &["Resolve loaded workspace", "Prepare shell restoration"],
         true,
     )?;
-    let result = prepare_shell_unload(shell, progress.as_mut());
+    let result = prepare_shell_unload(shell, &project, progress.as_mut());
     let mut code = Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
         view.finish("Shell restoration ready")?;
@@ -180,14 +182,16 @@ fn unload(args: &Args) -> Result<i32> {
 
 fn prepare_shell_unload(
     shell: workspace_shell::Shell,
+    project: &str,
     progress: Option<&mut Progress>,
 ) -> Result<String> {
     workspace_shell::unload_reporting(shell, || {
         if let Some(view) = progress {
+            view.done(format!("Loaded workspace: {project}"))?;
             view.advance()?;
             view.report(agentenv::progress::Update::task(
                 "Generate shell commands",
-                "Restore the previous working directory and environment variables",
+                "Prepare commands to restore the previous working directory and environment variables",
             ))?;
         }
         Ok(())
@@ -264,17 +268,17 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 })
                 .collect::<Vec<_>>();
             if let Some(view) = &mut progress {
-                for change in &changes {
-                    view.note(change)?;
-                }
                 let status = if removed.is_empty() {
-                    "No stale registrations".to_owned()
+                    if dry_run {
+                        "No registrations to remove".to_owned()
+                    } else {
+                        "No registrations removed".to_owned()
+                    }
                 } else if dry_run {
-                    format!("{} stale registrations found", removed.len())
+                    format!("Registrations to remove: {}", removed.len())
                 } else {
-                    format!("{} registrations removed", removed.len())
+                    format!("Registrations removed: {}", removed.len())
                 };
-                view.note(status.clone())?;
                 view.finish(status)?;
             }
             let streamed = progress.as_ref().is_some_and(Progress::streamed);

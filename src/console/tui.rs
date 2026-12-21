@@ -271,7 +271,7 @@ impl Tui {
                     "SELECT OPTION",
                     &labels[selected],
                     if multi {
-                        "↑↓ Move  ·  Space Toggle  ·  Enter Save  ·  ← / Esc Back"
+                        "↑↓ Move  ·  Enter Save  ·  Space Toggle  ·  ← / Esc Back"
                     } else {
                         "↑↓ Move  ·  Enter Select  ·  ← / Esc Back"
                     },
@@ -652,7 +652,7 @@ impl Tui {
                     "",
                     title,
                     if multi {
-                        "↑↓ Move  ·  Space Toggle  ·  Enter Confirm  ·  Esc Back"
+                        "↑↓ Move  ·  Enter Confirm  ·  Space Toggle  ·  Esc Back"
                     } else {
                         "↑↓ Move  ·  Enter Select  ·  Esc Back"
                     },
@@ -1199,6 +1199,17 @@ impl Progress {
             }
             Update::Warning(message) => self.activity.warning(message),
             Update::Detail(message) => self.activity.push(message),
+            Update::Done(message) => {
+                self.activity.push_with_level(ActivityLevel::Done, message);
+            }
+            Update::Finding(check) => {
+                if check.status == "FAIL" {
+                    self.failed_check(check);
+                } else if check.status == "INFO" || check.id.starts_with("marketplace.agentenv.") {
+                    self.activity
+                        .push(format!("{} {} · {}", check.status, check.id, check.message));
+                }
+            }
         }
         self.draw()
     }

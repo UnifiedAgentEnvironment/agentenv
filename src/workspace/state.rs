@@ -160,7 +160,7 @@ pub fn cleanup_with_progress(
 pub const CLEANUP_PHASES: [&str; 3] = [
     "Read workspace registry",
     "Check workspace directories",
-    "Summarize cleanup",
+    "Reconcile stale registrations",
 ];
 
 pub fn cleanup_reporting(
@@ -168,40 +168,96 @@ pub fn cleanup_reporting(
     progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
 ) -> Result<Vec<Workspace>> {
     use crate::progress::Update;
-    let [registry, directories, summary] = CLEANUP_PHASES;
+    let [registry, directories, reconcile] = CLEANUP_PHASES;
     progress(Update::Phase(registry))?;
     let candidates = list()?;
-    progress(Update::Phase(directories))?;
     progress(Update::Detail(&format!(
-        "Inspect {} registered workspaces",
+        "Registered workspaces to check: {}",
         candidates.len()
     )))?;
+    for candidate in &candidates {
+        progress(Update::Detail(&format!(
+            "{} · config: {} · checkout: {}",
+            candidate.project_id,
+            candidate.config_root.display(),
+            candidate.target_root.as_ref().map_or_else(
+                || "not set up".to_owned(),
+                |path| path.display().to_string(),
+            ),
+        )))?;
+    }
+
+    progress(Update::Phase(directories))?;
     let mut stale = Vec::new();
     for candidate in candidates {
         progress(Update::task(
             &candidate.project_id,
-            &format!(
-                "Check the registered config and checkout directories for {}",
-                candidate.project_id
-            ),
+            "Check the registered config and checkout directories",
         ))?;
         let status = path_status(&candidate)?;
-        if status.private_exists && status.checkout_exists != Some(false) {
-            continue;
+        match (status.private_exists, status.checkout_exists) {
+            (true, Some(true)) => {
+                progress(Update::Done(&format!(
+                    "{} · Config and checkout directories exist",
+                    candidate.project_id
+                )))?;
+                continue;
+            }
+            (true, None) => {
+                progress(Update::Detail(&format!(
+                    "{} · Config directory exists; checkout is not registered",
+                    candidate.project_id
+                )))?;
+                continue;
+            }
+            (false, Some(false)) => progress(Update::Warning(&format!(
+                "{} · Stale registration: config and checkout directories are missing",
+                candidate.project_id
+            )))?,
+            (false, _) => progress(Update::Warning(&format!(
+                "{} · Stale registration: config directory is missing",
+                candidate.project_id
+            )))?,
+            (true, Some(false)) => progress(Update::Warning(&format!(
+                "{} · Stale registration: checkout directory is missing",
+                candidate.project_id
+            )))?,
         }
-        if dry_run {
+        stale.push(candidate);
+    }
+    progress(Update::Detail(&format!(
+        "Stale registrations found: {}",
+        stale.len()
+    )))?;
+
+    progress(Update::Phase(reconcile))?;
+    if dry_run {
+        for candidate in &stale {
             progress(Update::Detail(&format!(
-                "Would remove stale workspace registration {}",
+                "Would remove stale workspace registration '{}'",
                 candidate.project_id
             )))?;
-            stale.push(candidate);
-            continue;
         }
+        return Ok(stale);
+    }
+
+    let mut removed = Vec::new();
+    for candidate in stale {
+        progress(Update::task(
+            &candidate.project_id,
+            "Recheck the registration before removal",
+        ))?;
         let _guard = lock(&candidate)?;
         let path = state_path(&candidate)?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                progress(Update::Detail(&format!(
+                    "{} · Registration was already removed",
+                    candidate.project_id
+                )))?;
+                continue;
+            }
             Err(error) => {
                 return Err(err(
                     10,
@@ -222,12 +278,12 @@ pub fn cleanup_reporting(
         }
         let status = path_status(&current)?;
         if status.private_exists && status.checkout_exists != Some(false) {
+            progress(Update::Detail(&format!(
+                "{} · Directories are available again; kept the registration",
+                current.project_id
+            )))?;
             continue;
         }
-        progress(Update::Detail(&format!(
-            "Remove stale workspace registration {}",
-            current.project_id
-        )))?;
         fs::remove_file(&path).map_err(|error| {
             err(
                 10,
@@ -237,10 +293,13 @@ pub fn cleanup_reporting(
                 ),
             )
         })?;
-        stale.push(current);
+        progress(Update::Done(&format!(
+            "Removed stale workspace registration '{}'",
+            current.project_id
+        )))?;
+        removed.push(current);
     }
-    progress(Update::Phase(summary))?;
-    Ok(stale)
+    Ok(removed)
 }
 
 pub fn id(root: &Path) -> Result<String> {

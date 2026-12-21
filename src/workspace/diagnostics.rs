@@ -63,6 +63,20 @@ pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
     Ok(code)
 }
 
+fn comparison(id: impl Into<String>, current: bool, success: &str, failure: &str) -> Check {
+    Check::new(id, current, if current { success } else { failure })
+}
+
+fn failed_diagnostic(
+    check: Check,
+    phase: &'static str,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
+    let check = check.in_phase(phase);
+    progress(Update::Finding(&check))?;
+    Ok((vec![check], 17))
+}
+
 fn check_workspace(
     workspace: &Workspace,
     mode: skills::ResolveMode<'_>,
@@ -77,6 +91,7 @@ fn check_workspace(
         ($next:expr) => {{
             for check in &mut checks[phase_start..] {
                 check.phase = Some(phase);
+                progress(Update::Finding(check))?;
             }
             phase_start = checks.len();
             phase = $next;
@@ -96,31 +111,31 @@ fn check_workspace(
         error
     })?;
     let Some(target) = &workspace.target_root else {
-        return Ok((
-            vec![
-                Check::fail("workspace.target", "Run agentenv apply --target <repo>")
-                    .in_phase(phase),
-            ],
-            17,
-        ));
+        return failed_diagnostic(
+            Check::fail("workspace.target", "Run agentenv apply --target <repo>"),
+            phase,
+            progress,
+        );
     };
     progress(Update::task(
         "Validate target",
         &format!("Validate the registered target at {}", target.display()),
     ))?;
     if let Err(error) = super::validate_binding(&config, workspace, Some(target)) {
-        return Ok((
-            vec![Check::fail("workspace.binding", error.message).in_phase(phase)],
-            17,
-        ));
+        return failed_diagnostic(
+            Check::fail("workspace.binding", error.message),
+            phase,
+            progress,
+        );
     }
     let git = match validate_target(&config, target) {
         Ok(git) => git,
         Err(error) => {
-            return Ok((
-                vec![Check::fail("repository.origin", error.message).in_phase(phase)],
-                17,
-            ))
+            return failed_diagnostic(
+                Check::fail("repository.origin", error.message),
+                phase,
+                progress,
+            );
         }
     };
     let specification_root = config.specification_root(target);
@@ -164,15 +179,17 @@ fn check_workspace(
     }
     enter_phase!(repository);
     progress(Update::task("Validate workspace state", "Compare the project manifest, profile selections and repository source with the workspace registration"))?;
-    checks.push(Check::new(
+    checks.push(comparison(
         "workspace.source",
         repository_source(&config)? == workspace.repository_source,
-        "Repository source matches workspace state. Run agentenv apply after correcting the checkout origin or project.repository.",
+        "Repository source matches workspace state.",
+            "Repository source differs from workspace state. Check the checkout origin and project.repository, then run agentenv apply.",
     ));
-    checks.push(Check::new(
+    checks.push(comparison(
         "workspace.manifest",
         config.digest == workspace.manifest_digest && profiles::selection_digest(&config)? == workspace.profile_selection_digest,
-        "Project manifest and private profile selection match installed state. Run agentenv apply after editing private configuration.",
+        "Project manifest and private profile selection match installed state.",
+            "Project manifest or private profile selection differs from installed state. Run agentenv apply.",
     ));
     checks.push(Check::new(
         "repository.origin",
@@ -186,7 +203,11 @@ fn check_workspace(
     let roots = match project_roots(&config, target) {
         Ok(roots) => roots,
         Err(error) => {
-            checks.push(Check::fail("workspace.layout", error.message).in_phase(phase));
+            checks.push(Check::fail("workspace.layout", error.message));
+            for check in &mut checks[phase_start..] {
+                check.phase = Some(phase);
+                progress(Update::Finding(check))?;
+            }
             return Ok((checks, 17));
         }
     };
@@ -250,7 +271,12 @@ fn check_workspace(
                     current &= excluded(exclude, &exclusion_for_copy(relative)?)?;
                 }
             }
-            checks.push(Check::new("hooks.settings", current, "Native project hook settings match the selection. Run agentenv apply to reconcile drift."));
+            checks.push(comparison(
+                "hooks.settings",
+                current,
+                "Native project hook settings match the selection.",
+                "Native project hook settings differ from the selection. Run agentenv apply.",
+            ));
         }
         Err(error) => checks.push(Check::fail("hooks.settings", error.message)),
     }
@@ -259,11 +285,12 @@ fn check_workspace(
         .iter()
         .map(|(path, bytes)| CopyRecord::new(path.clone(), bytes))
         .collect();
-    checks.push(Check::new(
+    checks.push(comparison(
         "workspace.layout",
         roots == workspace.project_roots && expected == workspace.links && copies == workspace.copies
             && resolved.selections == workspace.selections && active_profiles == workspace.active_profiles && workspace.generated.is_empty(),
-        "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentenv apply after changes.",
+        "Project paths, standalone skills, copied files, and specification links match workspace state.",
+            "Project paths, skills, copies, links, or profiles differ from workspace state. Run agentenv apply.",
     ));
     for selection in &resolved.selections {
         let recorded = workspace
@@ -274,7 +301,12 @@ fn check_workspace(
             checks.push(Check::new(
                 format!("skills.{}.{}", selection.path, skill.name),
                 recorded.and_then(|prior| prior.skills.get(&skill.name)) == Some(skill),
-                format!("Skill {} in {} matches {}. Review source changes and run agentenv apply if this fails.", skill.name, selection.path, skill.source.display()),
+                format!(
+                    "Skill {} in {} compared with {}",
+                    skill.name,
+                    selection.path,
+                    skill.source.display()
+                ),
             ));
         }
     }
@@ -355,16 +387,21 @@ fn check_workspace(
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
-        checks.push(Check::new(
+        checks.push(comparison(
             "git.hooksPath",
             current.as_deref() == hooks_path.to_str(),
-            "Git worktree uses the AgentEnv hook directory. Run agentenv apply to restore it.",
+            "Git worktree uses the AgentEnv hook directory.",
+            "Git worktree does not use the AgentEnv hook directory. Run agentenv apply to restore it.",
         ));
     }
     enter_phase!(registrations);
     match super::mapping::agent_home_excluded(&config.root) {
-        Ok(current) => checks.push(Check::new("agentHomes.gitExclusions", current,
-            "Managed agent homes are excluded locally. Run agentenv apply to restore missing exclusions.")),
+        Ok(current) => checks.push(comparison(
+            "agentHomes.gitExclusions",
+            current,
+            "Managed agent homes are excluded locally.",
+            "Managed agent homes are missing Git exclusions. Run agentenv apply to restore them.",
+        )),
         Err(error) => checks.push(Check::new("agentHomes.gitExclusions", false, error.message)),
     }
     for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
@@ -411,7 +448,10 @@ fn check_workspace(
         checks.push(Check::new(
             format!("marketplace.{native}"),
             crate::runtime::marketplaces_current(native, target, &config),
-            format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentenv apply if this fails.", target.display()),
+            format!(
+                "Configured {native} Marketplace registrations for {}",
+                target.display()
+            ),
         ));
         match crate::runtime::plugin_preview(native, target, &config) {
             Ok(pending) => checks.push(Check::new(
@@ -449,10 +489,19 @@ fn check_workspace(
                 reason,
             ));
         }
-        let (current, detail) = match crate::runtime::command_rules_current(agent, &config, &resolution.rules) {
-            Ok(current) => (current, format!("Managed {native} command rules match the project. Run agentenv apply to reconcile drift.")),
-            Err(error) => (false, format!("Cannot check {native} command rules: {}", error.message)),
-        };
+        let (current, detail) =
+            match crate::runtime::command_rules_current(agent, &config, &resolution.rules) {
+                Ok(current) => (
+                    current,
+                    format!(
+                        "Managed {native} command rules compared with the project configuration."
+                    ),
+                ),
+                Err(error) => (
+                    false,
+                    format!("Cannot check {native} command rules: {}", error.message),
+                ),
+            };
         checks.push(Check::new(
             format!("commandRules.{native}"),
             current,
@@ -513,14 +562,17 @@ fn check_workspace(
                 }
             }
             let (current, detail) = match crate::runtime::claude_hooks_current(workspace, &config) {
-                Ok(current) => (current, "Managed Claude hooks match project selections. Run agentenv apply to reconcile drift.".to_owned()),
+                Ok(current) => (
+                    current,
+                    "Managed Claude hooks compared with project selections.".to_owned(),
+                ),
                 Err(error) => (false, error.message),
             };
             checks.push(Check::new("hooks.claude", current, detail));
             checks.push(Check::new(
                 "claude.settings",
                 crate::runtime::claude_home_clean(&config),
-                format!("Managed Claude settings are clean for {}. Remove unexpected settings if this fails.", target.display()),
+                format!("Managed Claude settings inspected for {}", target.display()),
             ));
         }
         for check in &mut checks[first_check..] {

@@ -134,24 +134,24 @@ pub(super) fn run_reporting(
         result?
     };
     let streamed = progress.as_deref().is_some_and(Progress::streamed);
-    if let Some(view) = progress.filter(|_| owns_view || streamed) {
-        let visible_changes = if streamed { changes.len() } else { 10 };
-        for change in changes.iter().take(visible_changes) {
-            view.note(change)?;
+    if let Some(view) = progress.filter(|_| owns_view) {
+        if !streamed {
+            let visible_changes = 10;
+            for change in changes.iter().take(visible_changes) {
+                view.note(change)?;
+            }
+            if changes.len() > visible_changes {
+                view.note(format!(
+                    "… and {} more changes",
+                    changes.len() - visible_changes
+                ))?;
+            }
         }
-        if changes.len() > visible_changes {
-            view.note(format!(
-                "… and {} more changes",
-                changes.len() - visible_changes
-            ))?;
-        }
-        if owns_view {
-            view.finish(if dry_run {
-                "Preview complete"
-            } else {
-                "Changes applied"
-            })?;
-        }
+        view.finish(if dry_run {
+            "Preview complete"
+        } else {
+            "Changes applied"
+        })?;
     }
     drop(owned_view);
     let target_root = updated.target_root.as_deref().expect("applied target root");
@@ -165,45 +165,6 @@ pub(super) fn run_reporting(
         streamed,
     );
     Ok(0)
-}
-
-fn refresh_sources(
-    config: &config::Config,
-    progress: &mut Option<&mut Progress>,
-) -> Result<PreparedSources> {
-    let Some(view) = progress else {
-        return console::refresh_metadata_for_apply(config, |_, _, _| Ok(()));
-    };
-    if !view.streamed()
-        || !console::tui::available()
-        || std::env::var("TERM").is_ok_and(|term| term == "dumb")
-    {
-        return console::refresh_metadata_for_apply(config, |_, _, update| view.report(update));
-    }
-
-    // Open the metadata screen only when there is a source to refresh.
-    let mut metadata_view = None;
-    let sources = console::refresh_metadata_for_apply(config, |_, _, update| {
-        if metadata_view.is_none() {
-            view.suspend()?;
-            metadata_view = console::tui::Progress::start_with_config(
-                "REFRESH METADATA",
-                workspace_label(&config.manifest.name, &config.manifest.id),
-                &console::tui::config_id(&config.root, Some(&config.manifest.id)),
-                &APPLY_PHASES[..1],
-            )?;
-        }
-        if let Some(metadata) = &mut metadata_view {
-            metadata.report(update)?;
-        }
-        Ok(())
-    });
-    drop(metadata_view);
-    let sources = sources?;
-    for warning in &sources.warnings {
-        view.warning(warning)?;
-    }
-    Ok(sources)
 }
 
 fn reconcile(
@@ -221,9 +182,16 @@ fn reconcile(
     } else {
         let reused = prepared.filter(|prepared| prepared.matches(config));
         let sources = if let Some(prepared) = reused {
+            if let Some(view) = progress {
+                view.note("Use source metadata prepared by the project configuration editor")?;
+            }
             prepared
         } else {
-            owned_sources = refresh_sources(config, progress)?;
+            owned_sources =
+                console::refresh_metadata_for_apply(config, |_, _, update| match progress {
+                    Some(view) => view.report(update),
+                    None => Ok(()),
+                })?;
             &owned_sources
         };
         warnings.clone_from(&sources.warnings);
@@ -239,6 +207,7 @@ fn reconcile(
         }
         runtime::preflight_marketplace_sources(config, sources)?;
         if let Some(view) = progress {
+            view.done("Source availability checked")?;
             view.advance()?;
         }
         Some(sources)
@@ -273,11 +242,16 @@ fn reconcile(
             },
         )?
     };
+    workspace::validate_checkout(config, &target)?;
     if let Some(view) = progress {
-        view.note(format!("Target: {}", target.display()))?;
+        for change in &changes {
+            if view.streamed() {
+                view.done(change)?;
+            }
+        }
+        view.done(format!("Validated target: {}", target.display()))?;
         view.advance()?;
     }
-    workspace::validate_checkout(config, &target)?;
     let current = workspace::preview(&config.root)?;
     if let Some(view) = progress {
         view.note("Reconciling managed files and links")?;
@@ -289,12 +263,18 @@ fn reconcile(
                 None => Ok(()),
             }
         })?;
+    let previous_changes = changes.len();
     record_changes(args, progress, copy_changes, &mut changes, &mut warnings)?;
     if let Some(view) = progress {
-        view.note(format!("{} managed changes", changes.len()))?;
+        view.note(format!(
+            "{} managed changes {}",
+            changes.len() - previous_changes,
+            if dry_run { "planned" } else { "applied" }
+        ))?;
         view.advance()?;
     }
     if dry_run {
+        let start = changes.len();
         if let Some(view) = progress {
             view.report(Update::task("Preview native settings", "Plan Marketplace registrations, plugin installs, native settings, command rules and hooks"))?;
         }
@@ -334,8 +314,17 @@ fn reconcile(
             }
         }
         if let Some(view) = progress {
-            view.note(format!("{} planned changes", changes.len()))?;
+            if view.streamed() {
+                for change in &changes[start..] {
+                    if change.starts_with("Conflict: ") {
+                        view.warning(change)?;
+                    } else {
+                        view.note(change)?;
+                    }
+                }
+            }
             view.advance()?;
+            view.note(format!("Planned changes: {}", changes.len()))?;
         }
     } else {
         let runtime_changes = runtime::prepare_workspace_reporting(
@@ -352,7 +341,7 @@ fn reconcile(
         )?;
         record_changes(args, progress, runtime_changes, &mut changes, &mut warnings)?;
         if let Some(view) = progress {
-            view.note("Agent homes and marketplaces refreshed")?;
+            view.done("Native agent configuration checked")?;
             view.advance()?;
         }
         let (checks, code) = workspace::doctor_installed_reporting(&updated, &mut |update| {
@@ -370,16 +359,15 @@ fn reconcile(
                 .filter(|check| check.status == "FAIL")
                 .map(|check| check.id.as_str())
                 .collect::<Vec<_>>();
-            if let Some(view) = progress {
-                for check in checks.iter().filter(|check| check.status == "FAIL") {
-                    view.failed_check(check)?;
-                }
-            }
             return Err(err(code, format!("Apply completed with diagnostic failures: {}. Run 'agentenv doctor' for details.",
                 failed.join(", "))));
         }
         if let Some(view) = progress {
-            view.note(format!("{} diagnostic checks passed", checks.len()))?;
+            let passed = checks.iter().filter(|check| check.status == "PASS").count();
+            let skipped = checks.iter().filter(|check| check.status == "SKIP").count();
+            view.done(format!(
+                "Workspace verified: {passed} checks passed, {skipped} skipped"
+            ))?;
         }
     }
     Ok((updated, changes, warnings))
@@ -407,6 +395,11 @@ fn record_changes(
                     view.note(info)?;
                 } else if !args.json && !args.quiet {
                     eprintln!("Info: {info}");
+                }
+            }
+            if let Some(view) = progress {
+                if view.streamed() && !entry.starts_with("Info: ") {
+                    view.note(&entry)?;
                 }
             }
             changes.push(entry);
