@@ -2,9 +2,17 @@ use agentenv::{config, console, err, project, runtime, workspace, Result};
 use serde_json::json;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Default)]
+enum ProgressMode {
+    #[default]
+    Console,
+    Gui,
+}
+
 struct Args {
     json: bool,
     quiet: bool,
+    progress_mode: ProgressMode,
     command: Vec<String>,
 }
 
@@ -55,6 +63,8 @@ fn print_help() {
     );
     format::heading("Options");
     for (option, description) in [
+        ("--gui", "Show the full-screen progress view"),
+        ("--console", "Use scrollable terminal progress (default)"),
         ("--json", "Print machine-readable JSON"),
         ("--quiet", "Suppress AgentEnv progress and results"),
         ("--help", "Show this help"),
@@ -73,8 +83,18 @@ fn parse() -> Result<Args> {
     let mut json = false;
     let mut quiet = false;
     let mut build_run = None;
+    let mut gui = false;
+    let mut console = false;
     while let Some(value) = raw.peek() {
         match value.as_str() {
+            "--gui" => {
+                gui = true;
+                raw.next();
+            }
+            "--console" => {
+                console = true;
+                raw.next();
+            }
             "--json" => {
                 json = true;
                 raw.next();
@@ -135,9 +155,34 @@ fn parse() -> Result<Args> {
             }
         });
     }
+    if matches!(
+        command[0].as_str(),
+        "apply" | "doctor" | "workspace" | "config"
+    ) {
+        command.retain(|value| match value.as_str() {
+            "--gui" => {
+                gui = true;
+                false
+            }
+            "--console" => {
+                console = true;
+                false
+            }
+            _ => true,
+        });
+    } else if gui || console {
+        return Err(err(2, "--gui and --console select the progress display for apply, doctor, workspace, or apply from config"));
+    }
+    let progress_mode = match (gui, console) {
+        (true, true) => return Err(err(2, "Use either --gui or --console")),
+        (true, false) => ProgressMode::Gui,
+        (false, true) => ProgressMode::Console,
+        (false, false) => ProgressMode::default(),
+    };
     Ok(Args {
         json,
         quiet,
+        progress_mode,
         command,
     })
 }
@@ -154,6 +199,7 @@ fn selected() -> Result<workspace::Workspace> {
 
 mod commands;
 mod presentation;
+mod progress;
 
 fn run(args: &Args) -> Result<i32> {
     match args.command[0].as_str() {

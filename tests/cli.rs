@@ -789,6 +789,9 @@ fn console_reports_apply_preview_and_diagnostics() {
         ">_",
         "agentenv",
         "PREVIEW",
+        "Step 1/4: Validate target directory",
+        "Resolve target",
+        "Step 4/4: Summarize preview",
         "Apply preview",
         "Project",
         "Target",
@@ -797,16 +800,38 @@ fn console_reports_apply_preview_and_diagnostics() {
         assert!(text.contains(label), "{text}");
     }
     f.apply();
-    let doctor = f.run(&f.repo, &["doctor"]);
-    assert!(
-        doctor.status.success(),
-        "{}",
-        String::from_utf8_lossy(&doctor.stderr)
-    );
-    let text = String::from_utf8_lossy(&doctor.stdout);
-    for label in ["DOCTOR", "Workspace healthy", "passed", "failed", "skipped"] {
-        assert!(text.contains(label), "{text}");
+    for args in [
+        &["doctor"][..],
+        &["--console", "doctor"],
+        &["doctor", "--gui"],
+    ] {
+        let doctor = f.run(&f.repo, args);
+        assert!(
+            doctor.status.success(),
+            "{}",
+            String::from_utf8_lossy(&doctor.stderr)
+        );
+        let text = String::from_utf8_lossy(&doctor.stdout);
+        for label in [
+            "DOCTOR",
+            "Step 1/6:",
+            "Workspace healthy",
+            "passed",
+            "failed",
+            "skipped",
+        ] {
+            assert!(text.contains(label), "{text}");
+        }
+        assert!(!text.contains("Press Enter"));
     }
+    let json = f.json(&f.repo, &["doctor", "--gui", "--json"]);
+    assert_eq!(json["status"], "valid");
+    let quiet = f.run(&f.repo, &["doctor", "--console", "--quiet"]);
+    assert!(quiet.status.success());
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    let conflicting = f.run(&f.repo, &["--gui", "doctor", "--console"]);
+    assert_eq!(conflicting.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&conflicting.stderr).contains("Use either --gui or --console"));
 }
 
 #[test]
@@ -1105,7 +1130,7 @@ fn workspace_shell_load_and_unload_restore_directory_and_environment() {
         if !Path::new(&executable).is_file() {
             continue;
         }
-        let script = format!("eval \"$(agentenv workspace shell-init {shell})\"\nexport PROJECT_FLAG=before\nagentenv workspace load example\ncd -- \"$AGENTENV_USER_HOME\"\nagentenv workspace load example\nprintf 'LOADED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"$AGENTENV_WORKSPACE_NAME\"\nagentenv workspace unload\nprintf 'RESTORED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"${{AGENTENV_WORKSPACE_NAME-unset}}\"\n");
+        let script = format!("eval \"$(agentenv workspace shell-init {shell})\"\nexport PROJECT_FLAG=before\nagentenv --console workspace load example\ncd -- \"$AGENTENV_USER_HOME\"\nagentenv workspace load example\nprintf 'LOADED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"$AGENTENV_WORKSPACE_NAME\"\nagentenv workspace unload --console\nprintf 'RESTORED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"${{AGENTENV_WORKSPACE_NAME-unset}}\"\n");
         let output = Command::new(&executable)
             .arg("-c")
             .arg(script)
@@ -1119,6 +1144,16 @@ fn workspace_shell_load_and_unload_restore_directory_and_environment() {
             "{shell}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let progress = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            progress.contains("Step 6/6: Prepare shell environment"),
+            "{progress}"
+        );
+        assert!(
+            progress.contains("Step 2/2: Prepare shell restoration"),
+            "{progress}"
+        );
+        assert!(!progress.contains("Press Enter"), "{progress}");
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(
             managed_rules.exists(),

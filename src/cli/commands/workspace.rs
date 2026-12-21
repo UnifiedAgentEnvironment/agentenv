@@ -1,3 +1,4 @@
+use super::super::progress::Progress;
 use super::super::*;
 use super::{apply, workspace_selector, workspace_shell};
 
@@ -61,21 +62,23 @@ fn load(args: &Args) -> Result<i32> {
     };
     let selected = &entries[index];
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
-    let mut progress = if args.quiet {
-        None
-    } else {
-        let mut steps = apply::APPLY_PHASES.to_vec();
-        steps.push("Prepare shell environment");
-        console::tui::Progress::start_with_config(
-            "LOAD",
-            &selected.project_id,
-            &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
-            &steps,
-        )?
-    };
+    let mut steps = apply::APPLY_PHASES.to_vec();
+    steps.push("Prepare shell environment");
+    let mut progress = Progress::start(
+        args,
+        "LOAD",
+        &selected.project_id,
+        Some(&console::tui::config_id(
+            &selected.config_root,
+            Some(&selected.project_id),
+        )),
+        &steps,
+        true,
+    )?;
     let apply_args = Args {
         json: false,
         quiet: true,
+        progress_mode: args.progress_mode,
         command: vec![
             "apply".into(),
             selected.config_root.display().to_string(),
@@ -84,28 +87,27 @@ fn load(args: &Args) -> Result<i32> {
         ],
     };
     let result = prepare_shell_load(&apply_args, selected, checkout, shell, progress.as_mut());
-    let (refreshed, mut shell_code) =
-        console::tui::Progress::show_error(progress.as_mut(), result)?;
+    let (refreshed, mut shell_code) = Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
         view.note("Shell environment prepared")?;
-        view.finish_and_wait("Workspace ready to load")?;
+        view.finish("Workspace ready to load")?;
     }
+    let streamed = progress.as_ref().is_some_and(Progress::streamed);
     drop(progress);
     if !args.quiet {
-        let report = super::super::presentation::render_report(
+        let report = shell_report(
+            streamed,
             "LOAD",
             &[
                 ("Resolved workspace", true),
                 ("Refreshed project configuration", true),
                 ("Applied shell environment", true),
             ],
-            &[],
             "Workspace loaded",
             &[
                 ("Project".into(), refreshed.project_id),
                 ("Target".into(), checkout.display().to_string()),
             ],
-            true,
         );
         workspace_shell::append_report(shell, &mut shell_code, &report);
     }
@@ -118,7 +120,7 @@ fn prepare_shell_load(
     selected: &workspace::Workspace,
     checkout: &std::path::Path,
     shell: workspace_shell::Shell,
-    mut progress: Option<&mut console::tui::Progress>,
+    mut progress: Option<&mut Progress>,
 ) -> Result<(workspace::Workspace, String)> {
     apply::run_reporting(args, None, progress.as_deref_mut())?;
     if let Some(view) = progress {
@@ -143,25 +145,67 @@ fn unload(args: &Args) -> Result<i32> {
     if !names.is_empty() {
         return Err(err(2, "Usage: agentenv workspace unload"));
     }
-    let mut code = workspace_shell::unload(shell)?;
+    let project = std::env::var("AGENTENV_WORKSPACE_NAME").unwrap_or_else(|_| "unknown".into());
+    let mut progress = Progress::start(
+        args,
+        "UNLOAD",
+        &project,
+        None,
+        &["Resolve loaded workspace", "Prepare shell restoration"],
+        true,
+    )?;
+    let result = prepare_shell_unload(shell, progress.as_mut());
+    let mut code = Progress::show_error(progress.as_mut(), result)?;
+    if let Some(view) = &mut progress {
+        view.finish("Shell restoration ready")?;
+    }
+    let streamed = progress.as_ref().is_some_and(Progress::streamed);
+    drop(progress);
     if !args.quiet {
-        let project = std::env::var("AGENTENV_WORKSPACE_NAME").unwrap_or_else(|_| "unknown".into());
-        let report = super::super::presentation::render_report(
+        let report = shell_report(
+            streamed,
             "UNLOAD",
             &[
                 ("Resolved loaded workspace", true),
                 ("Restored shell environment", true),
             ],
-            &[],
             "Workspace unloaded",
             &[("Project".into(), project)],
-            true,
         );
         workspace_shell::append_report(shell, &mut code, &report);
-        workspace_shell::append_completion(shell, &mut code);
     }
     print!("{code}");
     Ok(0)
+}
+
+fn prepare_shell_unload(
+    shell: workspace_shell::Shell,
+    progress: Option<&mut Progress>,
+) -> Result<String> {
+    workspace_shell::unload_reporting(shell, || {
+        if let Some(view) = progress {
+            view.advance()?;
+            view.report(agentenv::progress::Update::task(
+                "Generate shell commands",
+                "Restore the previous working directory and environment variables",
+            ))?;
+        }
+        Ok(())
+    })
+}
+
+fn shell_report(
+    streamed: bool,
+    operation: &str,
+    steps: &[(&str, bool)],
+    title: &str,
+    fields: &[(String, String)],
+) -> String {
+    if streamed {
+        presentation::render_summary(title, fields, true, console::format::Tone::Strong)
+    } else {
+        presentation::render_report(operation, steps, &[], title, fields, true)
+    }
 }
 
 pub(crate) fn run(args: &Args) -> Result<i32> {
@@ -188,22 +232,21 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 || (args.command.len() == 3 && args.command[2] == "--dry-run") =>
         {
             let dry_run = args.command.len() == 3;
-            let mut progress = if !args.json && !args.quiet {
-                console::tui::Progress::start(
-                    "WORKSPACE CLEANUP",
-                    "Local registry",
-                    &workspace::CLEANUP_PHASES,
-                )?
-            } else {
-                None
-            };
+            let mut progress = Progress::start(
+                args,
+                "WORKSPACE CLEANUP",
+                "Local registry",
+                None,
+                &workspace::CLEANUP_PHASES,
+                false,
+            )?;
             let result = workspace::cleanup_reporting(dry_run, &mut |update| {
                 if let Some(view) = &mut progress {
                     view.report(update)?;
                 }
                 Ok(())
             });
-            let removed = console::tui::Progress::show_error(progress.as_mut(), result)?;
+            let removed = Progress::show_error(progress.as_mut(), result)?;
             let changes = removed
                 .iter()
                 .map(|entry| {
@@ -222,7 +265,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 .collect::<Vec<_>>();
             if let Some(view) = &mut progress {
                 for change in &changes {
-                    view.note(change.clone())?;
+                    view.note(change)?;
                 }
                 let status = if removed.is_empty() {
                     "No stale registrations".to_owned()
@@ -232,14 +275,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                     format!("{} registrations removed", removed.len())
                 };
                 view.note(status.clone())?;
-                view.finish_and_wait(status)?;
+                view.finish(status)?;
             }
+            let streamed = progress.as_ref().is_some_and(Progress::streamed);
             drop(progress);
-            emit(
+            presentation::emit_process(
                 args,
                 "workspace cleanup",
                 json!({"dryRun": dry_run, "changes": changes, "workspaces": removed}),
                 0,
+                streamed,
             );
             Ok(0)
         }

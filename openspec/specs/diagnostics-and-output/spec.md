@@ -30,8 +30,8 @@ Human-readable operation results SHALL use the AgentEnv header, a list of steps,
 
 #### Scenario: Apply completes in the terminal
 
-- **WHEN** an interactive apply finishes and the user leaves the progress view
-- **THEN** the console shows the APPLY header, completed steps and project summary
+- **WHEN** apply runs in a terminal
+- **THEN** the APPLY header precedes its progress output and the project summary remains visible after completion
 
 #### Scenario: A workspace operation fails
 
@@ -61,13 +61,20 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 - **WHEN** `NO_COLOR` is set
 - **THEN** the same headings and labels remain readable without ANSI color codes
 
-### Requirement: Keep interactive process results visible
+### Requirement: Keep process output in terminal history by default
 
-Interactive Apply, Doctor, Workspace Load, and Workspace Cleanup SHALL show full-screen process steps and activity. When they finish, and after interactive Workspace Unload and Upgrade reports, AgentEnv SHALL display a blank line and `Finished. Press Enter to close.` and wait for Enter. JSON, quiet, and noninteractive execution SHALL skip that prompt.
+Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL stream progress and results to the normal terminal by default. `--console` SHALL explicitly select this mode. `--gui` SHALL select the full-screen progress view on an interactive terminal and SHALL wait for Enter at completion. Workspace selection and interactive metadata refresh SHALL use the TUI in either mode. JSON and quiet mode SHALL suppress progress. Noninteractive process output SHALL use plain lines without a pinned footer or completion prompt. Interactive upgrade reports SHALL continue to wait for Enter.
 
-#### Scenario: Read a completed diagnostic
+#### Scenario: Follow a running operation
 
-- **WHEN** an interactive `agentenv doctor` completes
+- **WHEN** a process runs in console mode on a capable terminal
+- **THEN** the header and separator fit the terminal width and the activity is appended to terminal history
+- **AND** the progress bar and footer stay at the bottom with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
+- **AND** completion clears the fixed footer and leaves the output and summary visible without waiting for input
+
+#### Scenario: Read a completed diagnostic in the full-screen view
+
+- **WHEN** an interactive `agentenv doctor --gui` completes
 - **THEN** the user can read the result in the progress view until pressing Enter
 
 ### Requirement: Explain project configuration errors first

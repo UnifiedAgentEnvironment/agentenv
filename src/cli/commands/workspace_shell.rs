@@ -50,20 +50,6 @@ pub(super) fn append_report(shell: Shell, code: &mut String, report: &str) {
     }
 }
 
-pub(super) fn append_completion(shell: Shell, code: &mut String) {
-    let prompt = format!("\n{}\n", console::tui::FINISHED_PROMPT);
-    match shell {
-        Shell::Bash | Shell::Zsh => code.push_str(&format!(
-            "if [ -t 0 ] && [ -t 2 ]; then\n  printf '%s' {} >&2\n  (IFS= read -r __agentenv_close) || true\nfi\n",
-            sh_quote(&prompt),
-        )),
-        Shell::Power => code.push_str(&format!(
-            "if (-not [Console]::IsInputRedirected -and -not [Console]::IsErrorRedirected) {{\n  [Console]::Error.Write({})\n  $null = [Console]::ReadLine()\n}}\n",
-            ps_quote(&prompt),
-        )),
-    }
-}
-
 fn valid_key(key: &str) -> bool {
     let mut chars = key.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -73,10 +59,50 @@ fn valid_key(key: &str) -> bool {
 pub(super) fn init(shell: Shell) -> String {
     match shell {
         Shell::Bash | Shell::Zsh => format!(
-            "agentenv() {{\n  if [ \"${{1-}}\" = workspace ] && {{ [ -z \"${{2-}}\" ] || [ \"${{2-}}\" = load ] || [ \"${{2-}}\" = unload ]; }}; then\n    local __agentenv_code\n    __agentenv_code=\"$(command agentenv \"$@\" --shell {})\" || return $?\n    eval \"$__agentenv_code\"\n  else\n    if [ \"${{1-}}\" = start ] && [ -n \"${{2-}}\" ] && [ -z \"${{AGENTENV_WORKSPACE_ID-}}\" ]; then\n      agentenv workspace || return $?\n    fi\n    command agentenv \"$@\"\n  fi\n}}\n",
+            r#"agentenv() {{
+  local __agentenv_command= __agentenv_action= __agentenv_arg
+  for __agentenv_arg in "$@"; do
+    case "$__agentenv_arg" in
+      --gui|--console|--quiet|--json) continue ;;
+    esac
+    if [ -z "$__agentenv_command" ]; then
+      __agentenv_command=$__agentenv_arg
+    else
+      __agentenv_action=$__agentenv_arg
+      break
+    fi
+  done
+  if [ "$__agentenv_command" = workspace ] && {{ [ -z "$__agentenv_action" ] || [ "$__agentenv_action" = load ] || [ "$__agentenv_action" = unload ]; }}; then
+    local __agentenv_code
+    __agentenv_code="$(command agentenv "$@" --shell {})" || return $?
+    eval "$__agentenv_code"
+  else
+    if [ "${{1-}}" = start ] && [ -n "${{2-}}" ] && [ -z "${{AGENTENV_WORKSPACE_ID-}}" ]; then
+      agentenv workspace || return $?
+    fi
+    command agentenv "$@"
+  fi
+}}
+"#,
             shell.name()
         ),
-        Shell::Power => "$global:AgentEnvBinary = (Get-Command agentenv -CommandType Application).Source\nfunction global:agentenv {\n  $items = @($args)\n  if ($items.Count -ge 1 -and $items[0] -eq 'workspace' -and ($items.Count -eq 1 -or $items[1] -in @('load', 'unload'))) {\n    $code = & $global:AgentEnvBinary @items --shell powershell\n    if ($LASTEXITCODE -ne 0) { return }\n    Invoke-Expression ($code -join [Environment]::NewLine)\n  } else {\n    if ($items.Count -ge 2 -and $items[0] -eq 'start' -and -not $env:AGENTENV_WORKSPACE_ID) {\n      agentenv workspace\n      if ($LASTEXITCODE -ne 0) { return }\n    }\n    & $global:AgentEnvBinary @items\n  }\n}\n".to_owned(),
+        Shell::Power => r#"$global:AgentEnvBinary = (Get-Command agentenv -CommandType Application).Source
+function global:agentenv {
+  $items = @($args)
+  $routing = @($items | Where-Object { $_ -notin @('--gui', '--console', '--quiet', '--json') })
+  if ($routing.Count -ge 1 -and $routing[0] -eq 'workspace' -and ($routing.Count -eq 1 -or $routing[1] -in @('load', 'unload'))) {
+    $code = & $global:AgentEnvBinary @items --shell powershell
+    if ($LASTEXITCODE -ne 0) { return }
+    Invoke-Expression ($code -join [Environment]::NewLine)
+  } else {
+    if ($items.Count -ge 2 -and $items[0] -eq 'start' -and -not $env:AGENTENV_WORKSPACE_ID) {
+      agentenv workspace
+      if ($LASTEXITCODE -ne 0) { return }
+    }
+    & $global:AgentEnvBinary @items
+  }
+}
+"#.to_owned(),
     }
 }
 
@@ -98,10 +124,14 @@ fn saved_keys() -> Result<Vec<String>> {
         .collect()
 }
 
-pub(super) fn unload(shell: Shell) -> Result<String> {
+pub(super) fn unload_reporting(
+    shell: Shell,
+    on_resolved: impl FnOnce() -> Result<()>,
+) -> Result<String> {
     if std::env::var_os(ID).is_none() {
         return Err(err(10, "No workspace is loaded in this shell."));
     }
+    on_resolved()?;
     let mut code = String::new();
     match shell {
         Shell::Bash | Shell::Zsh => {
@@ -148,7 +178,7 @@ pub(super) fn load(
     values.insert(KEYS.to_owned(), key_list.join(" "));
 
     let mut code = if std::env::var_os(ID).is_some() {
-        unload(shell)?
+        unload_reporting(shell, || Ok(()))?
     } else {
         String::new()
     };

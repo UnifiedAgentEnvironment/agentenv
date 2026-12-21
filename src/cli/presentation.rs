@@ -1,6 +1,7 @@
 use super::Args;
 use agentenv::console::format::{self, Tone};
 use agentenv::AppError;
+use ratatui::text::Span;
 use serde_json::{json, Value};
 use std::io::{self, IsTerminal};
 
@@ -25,17 +26,44 @@ fn report_rule(stderr: bool) -> String {
     format::paint(&"─".repeat(report_width(stderr)), Tone::Brand, stderr)
 }
 
-fn banner_text(operation: &str, stderr: bool) -> String {
+pub(super) fn banner_text(operation: &str, stderr: bool) -> String {
     let paint = |text: &str, tone| format::paint(text, tone, stderr);
     let version = concat!("  ·  version: ", env!("CARGO_PKG_VERSION"));
-    let left_width = ">_ │  agentenv".chars().count() + version.chars().count();
-    let gap = report_width(stderr).saturating_sub(left_width + operation.chars().count());
+    let width = report_width(stderr);
+    let operation_width = Span::raw(operation).width();
+    let left_width = Span::raw(">_ │  agentenv").width();
+    let (left, gap) = if left_width + Span::raw(version).width() + operation_width < width {
+        (
+            format!(
+                "{} {}  {}{}",
+                paint(">_", Tone::Brand),
+                paint("│", Tone::Muted),
+                paint("agentenv", Tone::Strong),
+                paint(version, Tone::Muted),
+            ),
+            width - left_width - Span::raw(version).width() - operation_width,
+        )
+    } else if left_width + operation_width < width {
+        (
+            format!(
+                "{} {}  {}",
+                paint(">_", Tone::Brand),
+                paint("│", Tone::Muted),
+                paint("agentenv", Tone::Strong),
+            ),
+            width - left_width - operation_width,
+        )
+    } else {
+        return format!(
+            "{} {}\n{}\n{}\n\n",
+            paint(">_", Tone::Brand),
+            paint("agentenv", Tone::Strong),
+            paint(operation, Tone::Info),
+            report_rule(stderr),
+        );
+    };
     format!(
-        "{} {}  {}{}{}{}\n{}\n\n",
-        paint(">_", Tone::Brand),
-        paint("│", Tone::Muted),
-        paint("agentenv", Tone::Strong),
-        paint(version, Tone::Muted),
+        "{left}{}{}\n{}\n\n",
         " ".repeat(gap),
         paint(operation, Tone::Info),
         report_rule(stderr),
@@ -88,13 +116,23 @@ pub(super) fn render_report(
             output.push_str(&format!("     {detail}\n"));
         }
     }
-    output.push_str(&format!("\n{}\n\n", report_rule(stderr)));
     let title_tone = if steps.iter().any(|(_, ok)| !ok) {
         Tone::Error
     } else {
         Tone::Strong
     };
-    output.push_str(&format!("  {}\n\n", paint(title, title_tone)));
+    output.push_str(&render_summary(title, fields, stderr, title_tone));
+    output
+}
+
+pub(super) fn render_summary(
+    title: &str,
+    fields: &[(String, String)],
+    stderr: bool,
+    tone: Tone,
+) -> String {
+    let paint = |text: &str, tone| format::paint(text, tone, stderr);
+    let mut output = format!("\n{}\n\n  {}\n\n", report_rule(stderr), paint(title, tone));
     for (label, value) in fields {
         output.push_str(&format!(
             "  {} {}\n",
@@ -115,6 +153,10 @@ fn string(value: &Value) -> Option<String> {
 }
 
 pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
+    emit_process(args, command, data, code, false);
+}
+
+pub(super) fn emit_process(args: &Args, command: &str, data: Value, code: i32, streamed: bool) {
     if args.json {
         let mut result =
             json!({"schemaVersion": OUTPUT_SCHEMA_VERSION, "command": command, "exitCode": code});
@@ -137,6 +179,22 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
         .flatten()
         .filter_map(string)
         .collect::<Vec<_>>();
+    let process_report =
+        |operation: &str, steps: &[(&str, bool)], details: &[String], title: &str, fields: &[_]| {
+            if streamed {
+                print!(
+                    "{}",
+                    render_summary(
+                        title,
+                        fields,
+                        false,
+                        if code == 0 { Tone::Strong } else { Tone::Error }
+                    )
+                );
+            } else {
+                report(operation, steps, details, title, fields, false);
+            }
+        };
     match command {
         "config" => {
             let mut fields = vec![];
@@ -186,7 +244,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
                     ("Verified workspace", true),
                 ]
             };
-            report(
+            process_report(
                 if preview { "PREVIEW" } else { "APPLY" },
                 steps,
                 &changes,
@@ -196,7 +254,6 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
                     "Apply complete"
                 },
                 &fields,
-                false,
             );
         }
         "workspace cleanup" => {
@@ -205,7 +262,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
                 if preview { "Candidates" } else { "Removed" },
                 changes.len(),
             )];
-            report(
+            process_report(
                 "CLEANUP",
                 &[
                     ("Scanned workspace registrations", true),
@@ -226,10 +283,9 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
                     "Cleanup complete"
                 },
                 &fields,
-                false,
             );
         }
-        "doctor" => doctor(&data),
+        "doctor" => doctor(&data, process_report),
         _ => println!(
             "{}",
             serde_json::to_string_pretty(&data).expect("serialize output")
@@ -237,7 +293,10 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
     }
 }
 
-fn doctor(data: &Value) {
+fn doctor(
+    data: &Value,
+    report: impl FnOnce(&str, &[(&str, bool)], &[String], &str, &[(String, String)]),
+) {
     let checks = data["checks"].as_array().expect("checks");
     let count = |status| {
         checks
@@ -283,7 +342,6 @@ fn doctor(data: &Value) {
                 ),
             ),
         ],
-        false,
     );
 }
 

@@ -5,7 +5,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<String>)> {
-    ensure_checkout_reporting(target, repository, &mut |_| Ok(()))
+    ensure_checkout_reporting(target, repository, &mut |update| {
+        if let Update::Task {
+            label: "Clone project repository",
+            message,
+        } = update
+        {
+            crate::console::format::info(message);
+        }
+        Ok(())
+    })
 }
 
 pub fn ensure_checkout_reporting(
@@ -73,12 +82,8 @@ pub fn ensure_checkout_reporting(
     };
     progress(Update::task(
         "Clone project repository",
-        &format!(
-            "Clone the remote project repository into {}...",
-            target.display()
-        ),
+        &format!("Clone {url} into {}...", target.display()),
     ))?;
-    crate::console::format::info(format!("Cloning {url} into {}", target.display()));
     let output = Command::new("git")
         .arg("clone")
         .arg(&url)

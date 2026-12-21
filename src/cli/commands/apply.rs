@@ -1,3 +1,4 @@
+use super::super::progress::Progress;
 use super::super::*;
 
 use agentenv::{progress::Update, sources::PreparedSources};
@@ -32,7 +33,7 @@ pub(super) fn run_with_prepared_sources(
 pub(super) fn run_reporting(
     args: &Args,
     prepared: Option<&PreparedSources>,
-    inherited_view: Option<&mut console::tui::Progress>,
+    inherited_view: Option<&mut Progress>,
 ) -> Result<i32> {
     let mut dry_run = false;
     let mut private = None;
@@ -100,11 +101,15 @@ pub(super) fn run_reporting(
             ),
         ));
     }
-    let mut owned_view = if inherited_view.is_none() && !args.json && !args.quiet {
-        console::tui::Progress::start_with_config(
-            "APPLY",
+    let mut owned_view = if inherited_view.is_none() {
+        Progress::start(
+            args,
+            if dry_run { "PREVIEW" } else { "APPLY" },
             workspace_label(&config.manifest.name, &config.manifest.id),
-            &console::tui::config_id(&config.root, Some(&config.manifest.id)),
+            Some(&console::tui::config_id(
+                &config.root,
+                Some(&config.manifest.id),
+            )),
             if dry_run {
                 &[
                     "Validate target directory",
@@ -115,6 +120,7 @@ pub(super) fn run_reporting(
             } else {
                 APPLY_PHASES
             },
+            false,
         )?
     } else {
         None
@@ -123,14 +129,15 @@ pub(super) fn run_reporting(
     let mut progress = inherited_view.or(owned_view.as_mut());
     let result = reconcile(args, &config, target, dry_run, prepared, &mut progress);
     let (updated, changes, warnings) = if owns_view {
-        console::tui::Progress::show_error(progress.as_deref_mut(), result)?
+        Progress::show_error(progress.as_deref_mut(), result)?
     } else {
         result?
     };
-    if let Some(view) = progress.filter(|_| owns_view) {
-        let visible_changes = 10;
+    let streamed = progress.as_deref().is_some_and(Progress::streamed);
+    if let Some(view) = progress.filter(|_| owns_view || streamed) {
+        let visible_changes = if streamed { changes.len() } else { 10 };
         for change in changes.iter().take(visible_changes) {
-            view.note(change.clone())?;
+            view.note(change)?;
         }
         if changes.len() > visible_changes {
             view.note(format!(
@@ -138,23 +145,65 @@ pub(super) fn run_reporting(
                 changes.len() - visible_changes
             ))?;
         }
-        view.finish_and_wait(if dry_run {
-            "Preview complete"
-        } else {
-            "Changes applied"
-        })?;
+        if owns_view {
+            view.finish(if dry_run {
+                "Preview complete"
+            } else {
+                "Changes applied"
+            })?;
+        }
     }
     drop(owned_view);
     let target_root = updated.target_root.as_deref().expect("applied target root");
-    emit(
+    presentation::emit_process(
         args,
         "apply",
         json!({"workspace": updated.project_id, "target": updated.target_root,
         "projectLayout": updated.project_layout, "specificationLocation": updated.specification_location,
         "specificationRoot": config.specification_root(target_root), "dryRun": dry_run, "changes": changes, "warnings": warnings}),
         0,
+        streamed,
     );
     Ok(0)
+}
+
+fn refresh_sources(
+    config: &config::Config,
+    progress: &mut Option<&mut Progress>,
+) -> Result<PreparedSources> {
+    let Some(view) = progress else {
+        return console::refresh_metadata_for_apply(config, |_, _, _| Ok(()));
+    };
+    if !view.streamed()
+        || !console::tui::available()
+        || std::env::var("TERM").is_ok_and(|term| term == "dumb")
+    {
+        return console::refresh_metadata_for_apply(config, |_, _, update| view.report(update));
+    }
+
+    // Open the metadata screen only when there is a source to refresh.
+    let mut metadata_view = None;
+    let sources = console::refresh_metadata_for_apply(config, |_, _, update| {
+        if metadata_view.is_none() {
+            view.suspend()?;
+            metadata_view = console::tui::Progress::start_with_config(
+                "REFRESH METADATA",
+                workspace_label(&config.manifest.name, &config.manifest.id),
+                &console::tui::config_id(&config.root, Some(&config.manifest.id)),
+                &APPLY_PHASES[..1],
+            )?;
+        }
+        if let Some(metadata) = &mut metadata_view {
+            metadata.report(update)?;
+        }
+        Ok(())
+    });
+    drop(metadata_view);
+    let sources = sources?;
+    for warning in &sources.warnings {
+        view.warning(warning)?;
+    }
+    Ok(sources)
 }
 
 fn reconcile(
@@ -163,7 +212,7 @@ fn reconcile(
     target: PathBuf,
     dry_run: bool,
     prepared: Option<&PreparedSources>,
-    progress: &mut Option<&mut console::tui::Progress>,
+    progress: &mut Option<&mut Progress>,
 ) -> Result<(workspace::Workspace, Vec<String>, Vec<String>)> {
     let mut warnings = Vec::new();
     let owned_sources;
@@ -174,12 +223,7 @@ fn reconcile(
         let sources = if let Some(prepared) = reused {
             prepared
         } else {
-            owned_sources = console::refresh_metadata_for_apply(config, |_, _, update| {
-                if let Some(view) = progress {
-                    view.report(update)?;
-                }
-                Ok(())
-            })?;
+            owned_sources = refresh_sources(config, progress)?;
             &owned_sources
         };
         warnings.clone_from(&sources.warnings);
@@ -188,8 +232,6 @@ fn reconcile(
                 if reused.is_some() {
                     view.warning(warning)?;
                 }
-            } else if !args.json && !args.quiet {
-                eprintln!("Warning: {warning}");
             }
         }
         if let Some(view) = progress {
@@ -327,7 +369,7 @@ fn reconcile(
                 .collect::<Vec<_>>();
             if let Some(view) = progress {
                 for check in checks.iter().filter(|check| check.status == "FAIL") {
-                    view.failed_check(check);
+                    view.failed_check(check)?;
                 }
             }
             return Err(err(code, format!("Apply completed with diagnostic failures: {}. Run 'agentenv doctor' for details.",
@@ -342,7 +384,7 @@ fn reconcile(
 
 fn record_changes(
     args: &Args,
-    progress: &mut Option<&mut console::tui::Progress>,
+    progress: &mut Option<&mut Progress>,
     entries: Vec<String>,
     changes: &mut Vec<String>,
     warnings: &mut Vec<String>,
@@ -358,7 +400,7 @@ fn record_changes(
         } else {
             if let Some(info) = entry.strip_prefix("Info: ") {
                 if let Some(view) = progress {
-                    view.note(info.to_owned())?;
+                    view.note(info)?;
                 } else if !args.json && !args.quiet {
                     eprintln!("Info: {info}");
                 }

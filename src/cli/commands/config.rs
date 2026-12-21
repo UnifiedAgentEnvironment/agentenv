@@ -205,6 +205,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             let apply_args = Args {
                 json: false,
                 quiet: args.quiet,
+                progress_mode: args.progress_mode,
                 command: vec![
                     "apply".into(),
                     root.display().to_string(),
