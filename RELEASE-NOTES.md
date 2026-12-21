@@ -1,10 +1,62 @@
 # AgentEnv – Release Notes
 
-## 2.2 – Preview Release
+## 2.2 – AgentEnv release
 
-AgentEnv 2.2.0 is in development. This preview uses the existing `uae@v2`
-configuration contract and JSON and workspace schema version `2.0.0`.
-Features and fixes will be listed here as they are completed.
+AgentEnv 2.2.0 introduces explicit Marketplace trust and per-item profile
+selections, improves Git credential handling, and makes CLI progress visible
+in the terminal by default. The configuration contract remains `uae@v2` and
+the JSON and workspace schemas remain at `2.0.0`.
+
+### Marketplace trust and profile selections
+
+- Marketplace `agentenv` and `trusted` flags both default to `false`. Enable
+  AgentEnv explicitly and mark only reviewed sources as trusted. Native plugin
+  registration remains independently configured.
+- Trusted, AgentEnv-enabled Marketplaces can activate forced profiles at
+  the repository root. Untrusted forced profiles require explicit selection.
+- In Config, select individual AI hooks, Git hooks, and command rules under
+  **Hooks / Command Rules**. Eligible items from trusted sources are initially
+  selected. Untrusted items start unselected. Save the choices before Apply.
+- Apply uses saved selections and current trust. New items and changed
+  command rules require a saved selection. Removing trust invalidates
+  automatic choices. Explicit choices remain eligible for explicitly active
+  profiles. Changing a Marketplace source, ref, or sparse selection in Config
+  clears its trust and source-bound choices.
+- Path-selected command rules are registered at project root and apply
+  project-wide. Config shows a warning for path selections. AI hooks follow
+  the selected invocation scope. Git hooks are selectable at root only.
+- Native settings and plugins can independently configure hooks and permissions.
+  Review them separately and retain the native agents' trust controls.
+
+### Git authentication and output
+
+- Remove embedded user information from HTTP and HTTPS Git URLs before
+  invoking Git. Use a Git credential helper for private repositories.
+  Internal HTTP sources remain supported.
+- Redact URL credentials and potentially sensitive URL paths, queries, and
+  fragments from progress and error output. SSH transport retains the user
+  name needed for authentication.
+
+### CLI and workspaces
+
+- Stream Apply, Doctor, and workspace operation progress to the terminal by
+  default. Use `--gui` for the full-screen progress view or `--console` to
+  select terminal output explicitly. JSON and quiet modes remain available.
+- Workspace loading exports `AGENTENV_WORKSPACE_NAME` as the project name,
+  with an ID fallback, and adds `AGENTENV_WORKSPACE_CONFIG`,
+  `AGENTENV_WORKSPACE_CONFIG_PATH`, and `AGENTENV_WORKSPACE_CODE_PATH`.
+  The paths are absolute. These variables are reserved for workspace loading.
+- Include OpenAI plugin hooks in the configuration catalog. Fix Windows
+  test compilation when warnings are treated as errors.
+
+### Migration
+
+Review existing Marketplace entries before applying with 2.2. Explicitly set
+`agentenv: true` for sources that provide AgentEnv profiles. Set
+`trusted: true` only where automatic defaults are intended. Review and save
+profile and item selections in Config. Preview with `agentenv apply --dry-run`,
+apply the configuration, then run `agentenv doctor`. Existing V1 configurations still require
+the migration described in the 2.0 notes.
 
 ## 2.1 – AgentEnv release
 
