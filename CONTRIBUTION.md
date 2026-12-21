@@ -22,19 +22,88 @@ with `cargo test --locked -- --ignored` when those prerequisites are available.
 For interactive testing, use a temporary project and home directory to avoid
 changing your real workspace registrations or agent settings.
 
-## Local verification
+## Local verification before pushing
 
-Run the same checks as CI before pushing. Fix failures locally first.
+Follow these steps in order as much as possible. Use the same revision and file
+contents on each machine. The Development workflow runs native validation first
+and starts the six target checks only after validation succeeds.
+
+### 1. Validate Unix/Mac and Windows
+
+Run the Unix checks on Linux or WSL from the repository root. They need a
+native C toolchain, Python 3, Git, Bash, jq, Node.js and sha256sum.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --release --locked
+(
+  set -e
+  cargo +stable fmt --all -- --check
+  cargo +stable clippy --all-targets --locked -- -D warnings
+  cargo +stable test --locked
+  python3 -m unittest discover -s .github/tests -v
+)
 ```
 
+On macOS, run the three Cargo commands above to validate the native macOS
+build. CI runs the Unix/Mac job on Ubuntu, so use Linux or WSL to reproduce
+that job in full.
+
+Run the Windows checks in PowerShell from the same revision. Install the
+MSVC Rust prerequisites, including the Visual Studio C++ build tools and
+Windows SDK. A Windows machine or VM is needed for native Windows tests.
+
+```powershell
+cargo +stable clippy --all-targets --locked -- -D warnings
+if ($LASTEXITCODE -ne 0) { throw "Clippy failed" }
+cargo +stable test --locked
+if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+```
+
+CI runs formatting and script tests on Linux. Fix any failures before
+continuing to target verification.
+
+### 2. Verify all targets on Linux
+
+After both native validations pass, use Linux or WSL with stable Rust to
+reproduce the target checks. Run this Bash block from the repository root.
+
+```bash
+(
+  set -e
+  export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+  targets=(
+    x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+    x86_64-apple-darwin aarch64-apple-darwin
+    x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+  )
+  rustup target add --toolchain stable "${targets[@]}"
+  for target in "${targets[@]}"; do
+    echo "Verifying $target"
+    cargo +stable build --lib --locked --target "$target"
+    cargo +stable check --all-targets --locked --target "$target"
+  done
+)
+```
+
+The library build generates target-specific machine code. The check also
+type-checks the CLI and test targets. These commands do not link executables
+or run foreign tests. CI runs the six checks in parallel.
+
+### 3. Push after both stages pass
+
+Review the changes, commit the intended files and push your branch.
+
+```bash
+git status
+git diff --check
+git diff --cached --check
+git push -u origin HEAD
+```
+
+Check the AgentEnv Development run for the pushed revision. Native release
+builds run on pushes to `main` and pull requests targeting `main`.
+
 The development binary is `target/debug/agentenv` on macOS and Linux, or
-`target/debug/agentenv.exe` on Windows. The release binary is under
+`target/debug/agentenv.exe` on Windows. The standard release binary is under
 `target/release/`. Use `--dry-run` with `apply` to preview workspace changes.
 
 ## Build for Windows on macOS
@@ -87,27 +156,6 @@ requires reusable workflows to live directly in `.github/workflows/`.
 The release workflow never builds binaries itself. A pull-request build
 cannot supply release artifacts.
 
-To reproduce the target checks on Linux, install the target libraries and run
-the following commands from the repository root.
-
-```bash
-targets=(
-  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
-  x86_64-apple-darwin aarch64-apple-darwin
-  x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-)
-rustup target add "${targets[@]}"
-for target in "${targets[@]}"; do
-  cargo build --lib --locked --target "$target" || exit 1
-  cargo check --all-targets --locked --target "$target" || exit 1
-done
-```
-
-The library build generates target-specific machine code. The check also
-type-checks the CLI and test targets. These commands do not link executables
-or run tests. Native builds and tests still verify platform integration. Run the local
-checks before pushing or opening a pull request.
-
 ## Install a specific GitHub Actions build
 
 Install the [GitHub CLI](https://cli.github.com/) and sign in with access to
@@ -131,8 +179,8 @@ agentenv --version
 
 The upgrader uses `gh auth token` when `GH_TOKEN` and `GITHUB_TOKEN` are unset.
 The account needs Actions read access. The run must contain an unexpired
-artifact for your OS and architecture. The current `develop` quick workflow
-does not upload these artifacts. The installer verifies the SHA-256 checksum
+artifact for your OS and architecture. The Development workflow does not
+upload these artifacts. The installer verifies the SHA-256 checksum
 before replacing the installed binary. Choose a trusted build, since this
 installs executable code from that run.
 
@@ -144,7 +192,7 @@ Use `agentenv upgrade` for the latest published release or
 1. Create a branch for the change.
 2. Update the relevant OpenSpec capability or active change when behavior
    changes, and add focused tests.
-3. Run the local checks and, for Windows-sensitive changes, the cross-build.
+3. Run the [local verification](#local-verification-before-pushing) stages.
 4. Review `git diff` and commit with a concise Conventional Commit message.
 5. Push the branch and open a pull request. Review the CI results for the
    committed revision and investigate any platform-specific failures.
