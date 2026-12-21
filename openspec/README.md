@@ -26,3 +26,7 @@ The local example uses an isolated temporary home and no network marketplaces: `
 ## Change state
 
 The capability specifications in `specs/` describe the implemented contract. The active command-rules change and archived changes record the designs and verification tasks for [portable command rules](changes/add-command-rules/proposal.md), the [Marketplace configuration editor](changes/archive/2026-12-20-add-marketplace-config-tui/proposal.md), [Codex hook approval](changes/archive/2026-12-20-approve-project-codex-hooks/proposal.md), [Claude Code hook configuration](changes/archive/2026-12-20-approve-project-claude-hooks/proposal.md), and [shared TUI components](changes/archive/2026-12-20-standardize-tui-components/proposal.md). Use the main specifications for current behavior when an earlier design differs. Remaining native platform checks are recorded in the [command-rule tasks](changes/add-command-rules/tasks.md).
+
+The proposed [sparse checkout for Git skills](changes/add-sparse-skill-checkout/proposal.md)
+is under consideration. Its design and tasks describe a possible implementation;
+the current skill contract remains unchanged.
