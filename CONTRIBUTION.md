@@ -1,0 +1,117 @@
+# Contributing to AgentEnv
+
+This guide covers local development, verification and testing a published
+GitHub Actions build. Run commands from the `agentenv` repository root unless
+noted otherwise.
+
+## Setup
+
+Install Git and [rustup](https://rustup.rs/). Then install stable Rust with
+the formatting and linting components and build the CLI.
+
+```bash
+rustup toolchain install stable --component rustfmt --component clippy
+rustup default stable
+cargo build --locked
+cargo run --locked -- --help
+```
+
+Git is used by the build and integration tests. Native agent tests are ignored
+by default and require the corresponding installed CLIs. Run them explicitly
+with `cargo test --locked -- --ignored` when those prerequisites are available.
+For interactive testing, use a temporary project and home directory to avoid
+changing your real workspace registrations or agent settings.
+
+## Local verification
+
+Run the same checks as CI before pushing. Fix failures locally first.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+The development binary is `target/debug/agentenv` on macOS and Linux, or
+`target/debug/agentenv.exe` on Windows. The release binary is under
+`target/release/`. Use `--dry-run` with `apply` to preview workspace changes.
+
+## Build for Windows on macOS
+
+Cross-compile locally to catch Windows compilation and linking errors before
+using GitHub runner minutes. Install LLVM and
+[`cargo-xwin`](https://github.com/rust-cross/cargo-xwin), then add the Rust
+target you need.
+
+```bash
+brew install llvm
+export PATH="$(brew --prefix llvm)/bin:$PATH"
+cargo install --locked cargo-xwin
+rustup target add x86_64-pc-windows-msvc
+cargo xwin build --release --locked --target x86_64-pc-windows-msvc
+```
+
+The first build downloads the Microsoft SDK and CRT components used by
+`cargo-xwin`. Review the linked Microsoft license in its documentation.
+The output is `target/x86_64-pc-windows-msvc/release/agentenv.exe`.
+For Windows Arm64, use `aarch64-pc-windows-msvc` in both the target
+installation and build commands.
+
+Cross-compilation does not execute the Windows binary or its tests. Use a
+Windows machine, VM or GitHub Windows runner to verify Windows-specific
+behavior, installers and shell integration. Local builds catch problems early.
+CI remains the independent verification of the committed revision.
+
+## GitHub Actions
+
+The current workflows run Linux and Windows validation plus a Linux x64 build
+on `develop`. Pull requests targeting `main` and pushes to `main` run the
+full platform matrix. Successful full builds on `main` publish downloadable
+artifacts for 90 days. The release workflow reuses artifacts from the matching
+successful `main` build.
+
+Verify locally before pushing or opening a pull request. CI checks the clean
+committed state and runs native platform verification. Local builds alone do
+not reduce runner usage while the same CI jobs remain enabled.
+
+## Install a specific GitHub Actions build
+
+Install the [GitHub CLI](https://cli.github.com/) and sign in with access to
+the repository and its Actions artifacts.
+
+```bash
+gh auth login --hostname github.com
+gh auth status --hostname github.com
+gh run list --repo UnifiedAgentEnvironment/agentenv --workflow build.yml --branch main --status success
+```
+
+Copy the numeric run ID of a successful full build from the list or from its
+GitHub Actions URL. Inspect the run and install its artifact for your platform.
+
+```bash
+BUILD_ID=1234567890  # Replace with the actual run ID
+gh run view "$BUILD_ID" --repo UnifiedAgentEnvironment/agentenv
+agentenv upgrade --build "$BUILD_ID"
+agentenv --version
+```
+
+The upgrader uses `gh auth token` when `GH_TOKEN` and `GITHUB_TOKEN` are unset.
+The account needs Actions read access. The run must contain an unexpired
+artifact for your OS and architecture. The current `develop` quick workflow
+does not upload these artifacts. The installer verifies the SHA-256 checksum
+before replacing the installed binary. Choose a trusted build, since this
+installs executable code from that run.
+
+Use `agentenv upgrade` for the latest published release or
+`agentenv upgrade --tag 2.2` for a specific release tag.
+
+## Submit a change
+
+1. Create a branch for the change.
+2. Update the relevant OpenSpec capability or active change when behavior
+   changes, and add focused tests.
+3. Run the local checks and, for Windows-sensitive changes, the cross-build.
+4. Review `git diff` and commit with a concise Conventional Commit message.
+5. Push the branch and open a pull request. Review the CI results for the
+   committed revision and investigate any platform-specific failures.
