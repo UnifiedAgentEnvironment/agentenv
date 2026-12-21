@@ -51,7 +51,7 @@ SHALL reflect the same project selection wherever the native harnesses support i
 ### Requirement: Preview managed plugin reconciliation
 
 Apply dry-run SHALL report planned plugin installations, removals, updates,
-repairs, home migrations and blocking conflicts per agent without changing
+repairs and blocking conflicts per agent without changing
 native state, ownership records, paths or Git exclusions.
 
 #### Scenario: Preview a changed selection

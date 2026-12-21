@@ -16,6 +16,8 @@ pub use launch::{
     launch, launch_with_report, prepare_workspace, prepare_workspace_reporting,
     prepare_workspace_with_sources,
 };
+pub(crate) use marketplaces::atomic_json as write_runtime_state;
 pub(crate) use marketplaces::cached_native_source;
+pub use marketplaces::{marketplace_preview, retirement_preview};
 pub use marketplaces::{marketplaces_current, preflight_marketplace_sources, sync_marketplaces};
-pub use plugins::{plugins_current, sync_plugins};
+pub use plugins::{pending_plugin_cleanup, plugin_preview, plugins_current, sync_plugins};

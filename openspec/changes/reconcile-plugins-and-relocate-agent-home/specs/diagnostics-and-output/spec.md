@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
-### Requirement: Diagnose managed plugin and home drift
+### Requirement: Diagnose managed plugin drift
 
 Doctor SHALL compare desired plugins, recorded ownership and native
 installations in the managed home. It SHALL identify missing, obsolete,
-incompatible or ambiguously owned installations and pending home migrations.
+incompatible or ambiguously owned installations.
 It SHALL report the affected agent and selector or path, with an actionable
 remedy. Unrelated native plugins SHALL remain untouched.
 

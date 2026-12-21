@@ -285,6 +285,13 @@ fn install_fake_agent_clis(bin: &Path) {
     }
 }
 
+#[cfg(unix)]
+fn install_stateful_plugin_cli(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, include_str!("fixtures/native-plugin-cli.sh")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[cfg(windows)]
 fn install_fake_agent_clis(bin: &Path) {
     use std::sync::OnceLock;
@@ -433,11 +440,7 @@ fn remote_marketplace_without_agentenv_catalog_can_be_fetched_and_registered() {
         &format!("marketplaces:\n  - {{type: remote, source: {source}, agentenv: true, agents: [codex]}}"),
     ));
     let codex = f.bin.join("codex");
-    fs::write(
-        &codex,
-        "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n",
-    )
-    .unwrap();
+    fs::write(&codex, include_str!("fixtures/native-market-cli.sh")).unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
 
     let info = agentenv::console::catalog::fetch(&f.private, "remote", &source, None, None);
@@ -1599,7 +1602,7 @@ fn start_uses_loaded_workspace_target_and_project_wide_home() {
     f.apply();
     assert_eq!(
         fs::read_to_string(&exclude).unwrap(),
-        "/unrelated\n/.agents/\n"
+        "/unrelated\n/.agenthome/\n"
     );
     // Start must restore a missing exclusion even after the initial apply.
     fs::write(&exclude, "/unrelated\n").unwrap();
@@ -1629,7 +1632,7 @@ fn start_uses_loaded_workspace_target_and_project_wide_home() {
     assert!(text.contains("ARGS:--no-daemon --disable daemon_auto_start resume --last"));
     assert!(text.contains(&format!(
         "CODEX_HOME:{}",
-        config_root.join(".agents/codex").display()
+        config_root.join(".agenthome/codex").display()
     )));
     assert!(text.contains("PROJECT_FLAG:1"));
     assert!(text.contains("MODULE_FLAG:frontend"));
@@ -1650,24 +1653,24 @@ fn start_uses_loaded_workspace_target_and_project_wide_home() {
     assert!(text.contains("ARGS:--strict-mcp-config --setting-sources user --resume session"));
     assert!(text.contains(&format!(
         "CLAUDE_CONFIG_DIR:{}",
-        config_root.join(".agents/claude").display()
+        config_root.join(".agenthome/claude").display()
     )));
     assert!(text.contains("ENABLE_CLAUDEAI_MCP_SERVERS:false"));
     assert!(text.contains("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:1"));
     assert!(!f
         .private
-        .join(".agents/claude")
+        .join(".agenthome/claude")
         .join("settings.json")
         .exists());
     assert!(Command::new("git")
-        .args(["check-ignore", "-q", ".agents/codex/config.toml"])
+        .args(["check-ignore", "-q", ".agenthome/codex/config.toml"])
         .current_dir(&f.private)
         .status()
         .unwrap()
         .success());
     assert_eq!(
         fs::read_to_string(exclude).unwrap(),
-        "/unrelated\n/.agents/\n"
+        "/unrelated\n/.agenthome/\n"
     );
     assert!(!f.private.join(".gitignore").exists());
     assert!(!f.repo.join(".agents").exists());
@@ -1746,8 +1749,8 @@ fn update_with_no_agent_cli_leaves_agent_configuration_pending() {
     );
     assert!(!f.repo.join("AGENTS.md").exists());
     assert!(!f.repo.join("CLAUDE.md").exists());
-    assert!(!f.private.join(".agents/codex").exists());
-    assert!(!f.private.join(".agents/claude").exists());
+    assert!(!f.private.join(".agenthome/codex").exists());
+    assert!(!f.private.join(".agenthome/claude").exists());
 }
 
 #[cfg(unix)]
@@ -1767,7 +1770,7 @@ fn missing_agent_cli_is_skipped_until_update_after_installation() {
     let git = agentenv::find_executable("git").unwrap();
     std::os::unix::fs::symlink(git, f.bin.join("git")).unwrap();
     let codex = f.bin.join("codex");
-    fs::write(&codex, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n").unwrap();
+    fs::write(&codex, include_str!("fixtures/native-market-cli.sh")).unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
 
     let run = |command: &str| {
@@ -1797,7 +1800,7 @@ fn missing_agent_cli_is_skipped_until_update_after_installation() {
             .contains("Registered codex marketplace")
     }));
     assert!(!f.repo.join("CLAUDE.md").exists());
-    assert!(!f.private.join(".agents/claude").exists());
+    assert!(!f.private.join(".agenthome/claude").exists());
     let doctor = Command::new(env!("CARGO_BIN_EXE_agentenv"))
         .args(["--json", "doctor"])
         .current_dir(&f.private)
@@ -1818,7 +1821,7 @@ fn missing_agent_cli_is_skipped_until_update_after_installation() {
         .any(|check| { check["id"] == "agent.claude" && check["status"] == "SKIP" }));
 
     let claude = f.bin.join("claude");
-    fs::write(&claude, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '[{\"name\":\"native-market\"}]' ;;\nesac\n").unwrap();
+    fs::write(&claude, include_str!("fixtures/native-market-cli.sh")).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
     let update = run("apply");
     assert!(
@@ -1840,29 +1843,22 @@ fn missing_agent_cli_is_skipped_until_update_after_installation() {
 #[cfg(unix)]
 #[test]
 fn marketplace_and_project_plugin_use_native_name_and_check_version() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
     fs::create_dir(f.private.join("market")).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     let updated = original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]")
         .replace("  paths:", "  plugins:\n    - id: root-tool@native-market\n      version: ^1.4.0\n      agents: [codex]\n  paths:");
     f.write_manifest(&updated);
-    let log = f.home.join("native.log");
     let script = f.bin.join("codex");
-    fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace add'*) echo '{{\"name\":\"native-market\"}}' ;;\n  *'marketplace list'*) echo '{{\"marketplaces\":[{{\"name\":\"native-market\"}}]}}' ;;\n  *'plugin add'*) echo '{{\"version\":\"1.4.2\"}}' ;;\n  *'plugin list'*) echo '{{\"installed\":[{{\"pluginId\":\"root-tool@native-market\",\"version\":\"1.4.2\"}},{{\"pluginId\":\"frontend-react@native-market\",\"version\":\"1.4.2\"}}]}}' ;;\nesac\n", log.display())).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    install_stateful_plugin_cli(&script);
     f.apply();
-    let runtime_state = f.private.join(".agents/codex/.agentenv");
+    let runtime_state = f.private.join(".agenthome/codex/.agentenv");
     assert!(runtime_state.join("marketplaces.json").is_file());
     assert!(runtime_state.join("plugins.json").is_file());
     let root_guidance = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
     assert!(root_guidance.contains("| root-tool@native-market | codex |"));
     assert!(root_guidance
         .contains("A plugin-bundled skill is allowed only if its root plugin is listed below"));
-    let recorded = fs::read_to_string(&log).unwrap();
-    assert!(recorded.contains("plugin marketplace add"));
-    assert!(recorded.contains("plugin add root-tool@native-market --json"));
-    assert_eq!(recorded.matches("plugin marketplace add").count(), 1);
     f.json(&f.private, &["--json", "apply"]);
     let started = f.run_loaded(&f.repo.join("frontend"), &["start", "codex", "resume"]);
     assert!(
@@ -1870,13 +1866,10 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
         "{}",
         String::from_utf8_lossy(&started.stderr)
     );
-    assert_eq!(
-        fs::read_to_string(&log)
-            .unwrap()
-            .matches("plugin add root-tool@native-market --json")
-            .count(),
-        1
-    );
+    assert!(f
+        .private
+        .join(".agenthome/codex/.fake-native/plugins/root-tool@native-market")
+        .is_file());
 }
 
 #[cfg(unix)]
@@ -1899,20 +1892,16 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         "marketplaces: []",
         &format!("marketplaces:\n  - type: remote\n    source: {live_url}\n  - type: remote\n    source: {pinned_url}\n    ref: v1.0.0"),
     ));
-    for (agent, listing) in [
-        (
-            "codex",
-            r#"{"marketplaces":[{"name":"live"},{"name":"pinned"}]}"#,
-        ),
-        ("claude", r#"[{"name":"live"},{"name":"pinned"}]"#),
-    ] {
+    for agent in ["codex", "claude"] {
         let log = f.home.join(format!("{agent}.log"));
         let script = f.bin.join(agent);
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) if [ -f '{}' ]; then echo 'native source unavailable' >&2; exit 1; fi ;;\nesac\n",
-                log.display(), listing, f.home.join("native-refresh-fails").display()
+                "#!/bin/sh\nlog='{}'\nfail='{}'\n{}",
+                log.display(),
+                f.home.join("native-refresh-fails").display(),
+                include_str!("fixtures/native-market-refresh.sh")
             ),
         )
         .unwrap();
@@ -1983,7 +1972,6 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
 #[cfg(unix)]
 #[test]
 fn plugin_without_version_does_not_require_native_version_output() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
     fs::create_dir(f.private.join("market")).unwrap();
     let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
@@ -1998,8 +1986,7 @@ fn plugin_without_version_does_not_require_native_version_output() {
         );
     f.write_manifest(&manifest);
     let script = f.bin.join("codex");
-    fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"marketplaceName\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\n  *'plugin add'*) echo '{\"pluginId\":\"frontend-react@native-market\"}' ;;\n  *'plugin list'*) echo '{\"installed\":[{\"pluginId\":\"frontend-react@native-market\"}]}' ;;\nesac\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    install_stateful_plugin_cli(&script);
     f.apply();
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
 }
@@ -2007,7 +1994,6 @@ fn plugin_without_version_does_not_require_native_version_output() {
 #[cfg(unix)]
 #[test]
 fn requested_plugin_version_reports_native_mismatch() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
     fs::create_dir(f.private.join("market")).unwrap();
     let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
@@ -2022,13 +2008,26 @@ fn requested_plugin_version_reports_native_mismatch() {
         );
     f.write_manifest(&manifest);
     let script = f.bin.join("codex");
-    fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"marketplaceName\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\n  *'plugin add'*) echo '{\"version\":\"2.0.0\"}' ;;\nesac\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    install_stateful_plugin_cli(&script);
+    let native = f.private.join(".agenthome/codex/.fake-native");
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("version"), "2.0.0").unwrap();
     let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(12));
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("installed version 2.0.0"), "{error}");
-    assert!(error.contains("requested ^1.4.0"), "{error}");
+    assert!(error.contains("2.0.0"), "{error}");
+    assert!(error.contains("^1.4.0"), "{error}");
+    let state: Value = serde_json::from_slice(
+        &fs::read(f.private.join(".agenthome/codex/.agentenv/plugins.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        state["plugins"]["frontend-react@native-market"]["version"],
+        "2.0.0"
+    );
+    f.write_manifest(&manifest.replace("  plugins:\n    - id: frontend-react@native-market\n      version: ^1.4.0\n      agents: [codex]\n", ""));
+    f.apply();
+    assert!(!native.join("plugins/frontend-react@native-market").exists());
 }
 
 #[cfg(unix)]
@@ -2036,7 +2035,7 @@ fn requested_plugin_version_reports_native_mismatch() {
 fn doctor_rejects_unexpected_claude_settings() {
     let f = Fixture::new(false);
     f.apply();
-    let home = f.private.join(".agents/claude");
+    let home = f.private.join(".agenthome/claude");
     fs::write(home.join("settings.json"), r#"{"mcpServers": {}}"#).unwrap();
     let result = f.run(&f.repo, &["--json", "doctor"]);
     assert_eq!(result.status.code(), Some(17));
@@ -2068,8 +2067,8 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"env":{"AGENTENV_MARKET_PATH":"<PROJECT REPOSITORY DIR>","AGENTENV_MARKET_KEEP":"true"},"permissions":{"allow":["Read"]}}"#).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
-    let codex = f.private.join(".agents/codex");
-    let claude = f.private.join(".agents/claude");
+    let codex = f.private.join(".agenthome/codex");
+    let claude = f.private.join(".agenthome/claude");
     fs::create_dir_all(&codex).unwrap();
     fs::create_dir_all(&claude).unwrap();
     fs::write(codex.join("config.toml"), "# local comment\nsandbox_mode = \"read-only\"\nlocal_setting = 42\n[features]\ndaemon_auto_start = true\nlocal_feature = true\n").unwrap();
@@ -2227,8 +2226,8 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
         "marketplaces: []",
         "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false",
     ));
-    let codex_settings = f.private.join(".agents/codex/config.toml");
-    let claude_settings = f.private.join(".agents/claude/settings.json");
+    let codex_settings = f.private.join(".agenthome/codex/config.toml");
+    let claude_settings = f.private.join(".agenthome/claude/settings.json");
     for path in [&codex_settings, &claude_settings] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2325,7 +2324,7 @@ fn invalid_marketplace_defaults_leave_local_config_intact() {
     .unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
-    let codex = f.private.join(".agents/codex");
+    let codex = f.private.join(".agenthome/codex");
     fs::create_dir_all(&codex).unwrap();
     fs::write(codex.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
     f.trust_marketplaces();
@@ -2933,7 +2932,7 @@ fn profile_fixture() -> Fixture {
         .replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]\n    agentenv: true");
     f.write_manifest(&manifest);
     let script = f.bin.join("codex");
-    fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n").unwrap();
+    fs::write(&script, include_str!("fixtures/native-market-cli.sh")).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentenv"), f.bin.join("agentenv")).unwrap();
     f.trust_and_select_forced_profiles();
@@ -3458,14 +3457,15 @@ fn single_checkout_derives_all_roots_without_origin() {
     assert_eq!(apply["target"], root.to_str().unwrap());
     assert!(root.join("openspec/specs").is_dir());
     assert!(!root.join("openspec").is_symlink());
-    let toml: toml_edit::DocumentMut = fs::read_to_string(root.join(".agents/codex/config.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let toml: toml_edit::DocumentMut =
+        fs::read_to_string(root.join(".agenthome/codex/config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
     assert_eq!(toml["config_dir"].as_str(), root.to_str());
     assert_eq!(toml["code_dir"].as_str(), root.to_str());
     let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
-    assert!(exclude.lines().any(|line| line == "/.agents/"));
+    assert!(exclude.lines().any(|line| line == "/.agenthome/"));
     assert!(!exclude.lines().any(|line| line.starts_with("/openspec")));
     f.json(&root, &["--json", "apply"]);
     assert_eq!(f.json(&root, &["--json", "doctor"])["status"], "valid");
@@ -3901,8 +3901,8 @@ fn command_rules_preview_apply_drift_and_cleanup() {
     assert!(!f.private.join(".agents").exists());
 
     f.apply();
-    let claude = f.private.join(".agents/claude");
-    let codex = f.private.join(".agents/codex");
+    let claude = f.private.join(".agenthome/claude");
+    let codex = f.private.join(".agenthome/codex");
     let settings = claude.join("settings.json");
     let managed = codex.join("rules/agentenv-managed.rules");
     let user_rules = codex.join("rules/default.rules");
@@ -4029,7 +4029,7 @@ fn profile_command_rules_promote_selected_path_rules_and_require_saved_choices()
     assert!(changes.contains("Unselected or changed"), "{changes}");
     assert!(changes.contains("activated at project root"), "{changes}");
     f.apply();
-    let settings = f.private.join(".agents/claude/settings.json");
+    let settings = f.private.join(".agenthome/claude/settings.json");
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
     assert!(!native.to_string().contains("git commit"));
     assert!(native.to_string().contains("git merge"));
@@ -4204,7 +4204,7 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
         "{changes}"
     );
     let toml: toml_edit::DocumentMut =
-        fs::read_to_string(f.private.join(".agents/codex/config.toml"))
+        fs::read_to_string(f.private.join(".agenthome/codex/config.toml"))
             .unwrap()
             .parse()
             .unwrap();
@@ -4212,9 +4212,10 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
     assert!(toml["features"].get("first").is_some());
     assert!(toml["features"].get("second").is_some());
     assert!(toml["features"].get("path").is_none());
-    let json: Value =
-        serde_json::from_slice(&fs::read(f.private.join(".agents/claude/settings.json")).unwrap())
-            .unwrap();
+    let json: Value = serde_json::from_slice(
+        &fs::read(f.private.join(".agenthome/claude/settings.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(json["model"], "first");
     assert_eq!(json["env"]["PROFILE_first"], "true");
     assert!(json["env"].get("PROFILE_path").is_none());
@@ -4381,14 +4382,14 @@ fn hook_selections_reach_both_native_targets_and_managed_starts() {
         .status()
         .unwrap()
         .success());
-    let home = f.private.join(".agents/claude");
+    let home = f.private.join(".agenthome/claude");
     fs::create_dir_all(&home).unwrap();
     fs::write(
         home.join("settings.json"),
         serde_json::to_vec(&personal).unwrap(),
     )
     .unwrap();
-    let codex_home = f.private.join(".agents/codex");
+    let codex_home = f.private.join(".agenthome/codex");
     fs::create_dir_all(&codex_home).unwrap();
     fs::write(
         codex_home.join("config.toml"),
@@ -4548,7 +4549,7 @@ fn hook_changes_remove_only_owned_entries_and_reject_external_edits() {
     f.apply();
     let claude = f.repo.join(".claude/settings.json");
     let codex = f.repo.join(".codex/config.toml");
-    let home = f.private.join(".agents/claude/settings.json");
+    let home = f.private.join(".agenthome/claude/settings.json");
     let original_project = read_json_file(&claude);
     let original_home = read_json_file(&home);
     let original_codex = fs::read_to_string(&codex).unwrap();
@@ -4720,7 +4721,7 @@ fn native_claude_runs_managed_session_start_hook() {
         .env("HOME", &f.home)
         .env("AGENTENV_USER_HOME", &f.home)
         .env("PATH", paths)
-        .env("CLAUDE_CONFIG_DIR", f.private.join(".agents/claude"))
+        .env("CLAUDE_CONFIG_DIR", f.private.join(".agenthome/claude"))
         .env("ANTHROPIC_API_KEY", "isolated-test-key")
         .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -4829,7 +4830,7 @@ fn native_codex_trusts_only_managed_generated_hooks() {
     let native = agentenv::find_executable("codex").expect("native Codex");
     let f = hook_parity_fixture();
     f.apply();
-    let home = f.private.join(".agents/codex");
+    let home = f.private.join(".agenthome/codex");
     let repo = agentenv::config::canonical(&f.repo).unwrap();
     let config = home.join("config.toml");
     let mut text = fs::read_to_string(&config).unwrap_or_default();
@@ -4923,7 +4924,7 @@ fn native_codex_trusts_only_managed_generated_hooks() {
 fn managed_claude_rejects_unreviewed_hook_drift_until_apply() {
     let f = hook_parity_fixture();
     f.apply();
-    let path = f.private.join(".agents/claude/settings.json");
+    let path = f.private.join(".agenthome/claude/settings.json");
     let mut settings = read_json_file(&path);
     settings["hooks"]["SessionStart"]
         .as_array_mut()
@@ -5079,4 +5080,450 @@ fn legacy_claude_outputs_are_retired_only_when_owned_and_unchanged() {
             _ => unreachable!(),
         }
     }
+}
+
+#[cfg(unix)]
+fn plugin_fixture() -> (Fixture, String) {
+    let f = Fixture::new(true);
+    for agent in ["codex", "claude"] {
+        install_stateful_plugin_cli(&f.bin.join(agent));
+    }
+    fs::create_dir(f.private.join("market")).unwrap();
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market")
+        .replace("  paths:", "  plugins:\n    - {id: first@native-market, version: ^1.4.0}\n    - {id: second@native-market}\n  paths:");
+    f.write_manifest(&manifest);
+    (f, manifest)
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_plugins_by_selector_for_both_agents() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let state = |agent: &str| {
+        f.private
+            .join(".agenthome")
+            .join(agent)
+            .join(".fake-native")
+    };
+    let actions = |agent: &str| fs::read_to_string(state(agent).join("actions")).unwrap();
+    let reordered = manifest.replace(
+        "    - {id: first@native-market, version: ^1.4.0}\n    - {id: second@native-market}",
+        "    - {id: second@native-market}\n    - {id: first@native-market, version: 1.4.2}",
+    );
+    f.write_manifest(&reordered);
+    let before = [actions("codex"), actions("claude")];
+    f.apply();
+    assert_eq!(before, [actions("codex"), actions("claude")]);
+    let changed = reordered.replace("version: 1.4.2", "version: ^2.0.0");
+    f.write_manifest(&changed);
+    for agent in ["codex", "claude"] {
+        fs::write(state(agent).join("version"), "2.1.0").unwrap();
+    }
+    f.apply();
+    for agent in ["codex", "claude"] {
+        assert_eq!(
+            fs::read_to_string(state(agent).join("plugins/first@native-market")).unwrap(),
+            "2.1.0"
+        );
+        assert!(actions(agent).contains(if agent == "codex" {
+            "plugin remove first"
+        } else {
+            "plugin uninstall first"
+        }));
+    }
+    let removed = changed.replace("    - {id: second@native-market}\\n", "");
+    // Remove the declaration and disable Claude. Both homes and unrelated data survive.
+    let removed = removed
+        .replace("    - {id: second@native-market}\n", "")
+        .replace("agents: [codex, claude-code]", "agents: [codex]");
+    f.write_manifest(&removed);
+    fs::write(state("codex").join("plugins/unmanaged@other"), "1.0.0").unwrap();
+    f.apply();
+    assert!(state("codex").join("plugins/unmanaged@other").is_file());
+    assert!(!state("codex").join("plugins/second@native-market").exists());
+    assert!(!state("claude").join("plugins/first@native-market").exists());
+    assert!(!state("claude")
+        .join("plugins/second@native-market")
+        .exists());
+    let after = [actions("codex"), actions("claude")];
+    f.apply();
+    assert_eq!(after, [actions("codex"), actions("claude")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_and_doctor_do_not_change_plugin_state() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let changed = manifest.replace("    - {id: second@native-market}\n", "");
+    f.write_manifest(&changed);
+    let home = f.private.join(".agenthome/codex");
+    let marker = home.join(".agentenv/plugins.json");
+    let log = home.join(".fake-native/actions");
+    let before = (fs::read(&marker).unwrap(), fs::read(&log).unwrap());
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert!(preview
+        .to_string()
+        .contains("Remove managed codex plugin 'second@native-market'"));
+    let doctor = f.run(&f.private, &["--json", "doctor"]);
+    assert!(!doctor.status.success());
+    assert_eq!(
+        before,
+        (fs::read(&marker).unwrap(), fs::read(&log).unwrap())
+    );
+    let start = f.run_loaded(&f.repo, &["start", "codex"]);
+    assert!(!start.status.success());
+    assert_eq!(
+        before,
+        (fs::read(&marker).unwrap(), fs::read(&log).unwrap())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_marketplace_after_plugins_and_protect_unowned_installations() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let native = f.private.join(".agenthome/codex/.fake-native");
+    fs::write(native.join("plugins/other@native-market"), "1.0.0").unwrap();
+    let removed = manifest.replace("marketplaces:\n  - type: local\n    source: market", "marketplaces: []")
+        .replace("  plugins:\n    - {id: first@native-market, version: ^1.4.0}\n    - {id: second@native-market}\n", "");
+    f.write_manifest(&removed);
+    let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(native.join("plugins/other@native-market").exists());
+    assert!(native.join("plugins/first@native-market").exists());
+    fs::remove_file(native.join("plugins/other@native-market")).unwrap();
+    f.apply();
+    let actions = fs::read_to_string(native.join("actions")).unwrap();
+    assert!(
+        actions.rfind("plugin remove ").unwrap()
+            < actions.rfind("plugin marketplace remove").unwrap()
+    );
+    assert!(!native.join("markets/native-market").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn source_change_replaces_owned_plugins_before_marketplace() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    fs::create_dir(f.private.join("market-next")).unwrap();
+    f.write_manifest(&manifest.replace("source: market", "source: market-next"));
+    f.apply();
+    for agent in ["codex", "claude"] {
+        let home = f
+            .private
+            .join(".agenthome")
+            .join(agent)
+            .join(".fake-native");
+        let actions = fs::read_to_string(home.join("actions")).unwrap();
+        let remove = actions.rfind("plugin marketplace remove").unwrap();
+        let add = actions.rfind("plugin marketplace add").unwrap();
+        let install = actions
+            .rfind(if agent == "codex" {
+                "plugin add "
+            } else {
+                "plugin install "
+            })
+            .unwrap();
+        assert!(remove < add && add < install, "{actions}");
+        assert!(home.join("plugins/first@native-market").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_plugin_operations_recover_without_reinstalling() {
+    let (f, _) = plugin_fixture();
+    f.apply();
+    let home = f.private.join(".agenthome/codex");
+    let marker = home.join(".agentenv/plugins.json");
+    let actions = home.join(".fake-native/actions");
+    let before = fs::read(&actions).unwrap();
+    let mut state: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    let record = state["plugins"]
+        .as_object_mut()
+        .unwrap()
+        .remove("first@native-market")
+        .unwrap();
+    state["pending"] = serde_json::json!({
+        "operation": "install", "selector": "first@native-market",
+        "constraint": record["constraint"], "marketplace": record["marketplace"]
+    });
+    fs::write(&marker, serde_json::to_vec(&state).unwrap()).unwrap();
+    f.apply();
+    assert_eq!(fs::read(&actions).unwrap(), before);
+    let mut state: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    state["pending"] = serde_json::json!({"operation":"remove","selector":"second@native-market"});
+    fs::write(&marker, serde_json::to_vec(&state).unwrap()).unwrap();
+    fs::remove_file(home.join(".fake-native/plugins/second@native-market")).unwrap();
+    f.apply();
+    assert!(home
+        .join(".fake-native/plugins/second@native-market")
+        .exists());
+    let state: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    assert!(state["pending"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn externally_changed_plugin_is_preserved_and_reported() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let plugin = f
+        .private
+        .join(".agenthome/codex/.fake-native/plugins/first@native-market");
+    fs::write(&plugin, "9.0.0").unwrap();
+    f.write_manifest(&manifest.replace("    - {id: first@native-market, version: ^1.4.0}\n", ""));
+    let output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("uncertain"));
+    assert_eq!(fs::read_to_string(plugin).unwrap(), "9.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_broad_git_exclusion_is_preserved() {
+    let f = Fixture::new(false);
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&f.private)
+        .status()
+        .unwrap()
+        .success());
+    let exclude = f.private.join(".git/info/exclude");
+    fs::write(&exclude, "/.agents/\n/user-rule\n").unwrap();
+    f.apply();
+    let text = fs::read_to_string(exclude).unwrap();
+    assert!(
+        text.contains("/.agents/") && text.contains("/user-rule") && text.contains("/.agenthome/")
+    );
+    f.json(&f.private, &["--json", "doctor"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn disabling_agent_with_missing_cli_reports_pending_cleanup() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    fs::remove_file(f.bin.join("claude")).unwrap();
+    let git = agentenv::find_executable("git").unwrap();
+    std::os::unix::fs::symlink(git, f.bin.join("git")).unwrap();
+    f.write_manifest(&manifest.replace("agents: [codex, claude-code]", "agents: [codex]"));
+    let output = Command::new(env!("CARGO_BIN_EXE_agentenv"))
+        .args(["--json", "apply", "--target", f.repo.to_str().unwrap()])
+        .current_dir(&f.private)
+        .env("AGENTENV_USER_HOME", &f.home)
+        .env("PATH", &f.bin)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unavailable"));
+    assert!(f
+        .private
+        .join(".agenthome/claude/.fake-native/plugins/first@native-market")
+        .exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_native_marketplace_source_blocks_plugin_removal() {
+    let (f, manifest) = plugin_fixture();
+    let native = f.private.join(".agenthome/codex/.fake-native");
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("market-source"), "/original/source").unwrap();
+    f.apply();
+    fs::write(native.join("market-source"), "/different/source").unwrap();
+    f.write_manifest(&manifest.replace("    - {id: first@native-market, version: ^1.4.0}\n", ""));
+    let output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("changed source"));
+    assert!(native.join("plugins/first@native-market").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_plugin_state_write_is_recovered_without_reinstall() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let home = f.private.join(".agenthome/codex");
+    let native = home.join(".fake-native");
+    fs::write(native.join("fail-state-write"), "").unwrap();
+    let added = manifest.replace(
+        "    - {id: second@native-market}",
+        "    - {id: second@native-market}\n    - {id: third@native-market}",
+    );
+    f.write_manifest(&added);
+    let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(native.join("plugins/third@native-market").exists());
+    fs::remove_dir(home.join(".agentenv/plugins.json")).unwrap();
+    fs::rename(
+        native.join("saved-state"),
+        home.join(".agentenv/plugins.json"),
+    )
+    .unwrap();
+    fs::remove_file(native.join("fail-state-write")).unwrap();
+    let before = fs::read(native.join("actions")).unwrap();
+    f.apply();
+    let after = fs::read_to_string(native.join("actions")).unwrap();
+    assert_eq!(
+        String::from_utf8(before)
+            .unwrap()
+            .matches("third@native-market")
+            .count(),
+        after.matches("third@native-market").count()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_native_plugin_list_blocks_changes() {
+    let (f, manifest) = plugin_fixture();
+    f.apply();
+    let native = f.private.join(".agenthome/codex/.fake-native");
+    fs::write(native.join("invalid-list"), "").unwrap();
+    f.write_manifest(&manifest.replace("    - {id: second@native-market}\n", ""));
+    let before = fs::read(native.join("actions")).unwrap();
+    let output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Invalid codex plugin list JSON"));
+    assert_eq!(before, fs::read(native.join("actions")).unwrap());
+    assert!(!f.run(&f.private, &["--json", "doctor"]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn single_repository_reconciles_plugins_and_starts_both_agents() {
+    let (f, manifest) = plugin_fixture();
+    let manifest = manifest.replace("apiVersion: uae@v2", "apiVersion: uae@v2\nprojectLayout: single")
+        .replace("  repository:\n    type: github\n    source: acme/demo\n    ref: main\n", "")
+        .replace("  paths:\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n    - path: backend", "  paths: []");
+    f.write_manifest(&manifest);
+    f.json(&f.private, &["--json", "apply"]);
+    for agent in ["codex", "claude"] {
+        let output = f.run_loaded(&f.private, &["start", agent]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(f
+            .private
+            .join(".agenthome")
+            .join(agent)
+            .join(".fake-native/plugins/first@native-market")
+            .is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_only_reconciles_plugins_without_a_codex_home() {
+    let (f, manifest) = plugin_fixture();
+    f.write_manifest(&manifest.replace("agents: [codex, claude-code]", "agents: [claude-code]"));
+    f.apply();
+    assert!(!f.private.join(".agenthome/codex").exists());
+    assert!(f
+        .private
+        .join(".agenthome/claude/.fake-native/plugins/first@native-market")
+        .exists());
+    assert!(f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn old_agent_directory_is_left_untouched() {
+    let (f, _) = plugin_fixture();
+    f.apply();
+    let old = f.private.join(".agents/codex");
+    let new = f.private.join(".agenthome/codex");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::rename(&new, &old).unwrap();
+    fs::write(old.join("credentials"), "old credentials").unwrap();
+    let old_state = fs::read(old.join(".agentenv/plugins.json")).unwrap();
+    f.apply();
+    assert_eq!(
+        fs::read_to_string(old.join("credentials")).unwrap(),
+        "old credentials"
+    );
+    assert_eq!(
+        fs::read(old.join(".agentenv/plugins.json")).unwrap(),
+        old_state
+    );
+    assert!(new
+        .join(".fake-native/plugins/first@native-market")
+        .exists());
+    assert!(!f.private.join(".agenthome/.migration.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_home_lock_blocks_concurrent_apply() {
+    use fs2::FileExt;
+    let (f, _) = plugin_fixture();
+    f.apply();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.private.join(".agenthome/.runtime.lock"))
+        .unwrap();
+    lock.lock_exclusive().unwrap();
+    let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    drop(lock);
+    f.apply();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_home_rejects_tracked_files_and_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (f, _) = plugin_fixture();
+    f.apply();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&f.private)
+        .status()
+        .unwrap()
+        .success());
+    let file = f.private.join(".agenthome/codex/.agentenv/plugins.json");
+    assert!(Command::new("git")
+        .args(["add", "-f", ".agenthome/codex/.agentenv/plugins.json"])
+        .current_dir(&f.private)
+        .status()
+        .unwrap()
+        .success());
+    let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(file.exists());
+
+    let other = tempfile::tempdir().unwrap();
+    let root = other.path();
+    symlink(f.private.join(".agenthome"), root.join(".agenthome")).unwrap();
+    let config = agentenv::config::validate_text(root,
+        "apiVersion: uae@v2\nid: demo\nprojectLayout: single\nagents: [codex]\nproject:\n  specification: {type: openspec, path: openspec}\n").unwrap();
+    assert!(agentenv::runtime::ensure_home("codex", &config.root).is_err());
 }

@@ -302,18 +302,6 @@ fn reconcile(
             .manifest
             .marketplaces
             .iter()
-            .filter(|entry| entry.plugin_enabled())
-        {
-            changes.push(format!(
-                "Would reconcile native Marketplace source '{}' for {} (refresh unpinned Git registrations)",
-                marketplace.source,
-                target.display()
-            ));
-        }
-        for marketplace in config
-            .manifest
-            .marketplaces
-            .iter()
             .filter(|entry| entry.agentenv)
         {
             changes.push(format!(
@@ -324,11 +312,26 @@ fn reconcile(
         changes.extend(runtime::preview_project_settings(config)?);
         changes.extend(runtime::preview_command_rules(&updated, config)?);
         changes.extend(runtime::preview_hooks(&updated, config)?);
-        for plugin in &config.manifest.project.plugins {
-            changes.push(format!(
-                "Would install or verify project-wide plugin '{}'",
-                plugin.id
-            ));
+        for native in ["codex", "claude"] {
+            match runtime::plugin_preview(native, &target, config) {
+                Ok(items) => changes.extend(items.into_iter().map(|item| format!("Would {item}"))),
+                Err(error) => changes.push(format!("Conflict: {native}: {}", error.message)),
+            }
+            if config.manifest.agents.iter().any(|agent| {
+                agent
+                    == if native == "claude" {
+                        "claude-code"
+                    } else {
+                        "codex"
+                    }
+            }) {
+                match runtime::marketplace_preview(native, &target, config) {
+                    Ok(items) => {
+                        changes.extend(items.into_iter().map(|item| format!("Would {item}")))
+                    }
+                    Err(error) => changes.push(format!("Conflict: {native}: {}", error.message)),
+                }
+            }
         }
         if let Some(view) = progress {
             view.note(format!("{} planned changes", changes.len()))?;

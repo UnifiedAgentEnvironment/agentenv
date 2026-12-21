@@ -15,6 +15,7 @@ pub fn project_manifest(root: &std::path::Path) -> std::path::PathBuf {
 pub(crate) use diagnostics::ConfigSource;
 pub(crate) use directories::specification_trees;
 pub use directories::{prepare_specification_directories, specification_directory_plan};
+pub(crate) use parser::valid_native_name;
 pub use parser::{
     load, normalize_manifest, public_manifest, serialize_manifest, valid_identifier, validate_text,
 };

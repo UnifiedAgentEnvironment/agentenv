@@ -569,30 +569,64 @@ pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
             ),
         )
     })?;
-    let entry = format!("{}/", exclusion(&relative.join(".agents"))?);
+    let desired = BTreeSet::from([format!("{}/", exclusion(&relative.join(".agenthome"))?)]);
+    let marker = config_root.join(".agenthome/.git-exclusions.json");
+    let previous: BTreeSet<String> = match fs::symlink_metadata(&marker) {
+        Ok(metadata) if metadata.is_file() => serde_json::from_slice(
+            &fs::read(&marker)
+                .map_err(|error| err(11, format!("Cannot read {}: {error}", marker.display())))?,
+        )
+        .map_err(|error| {
+            err(
+                11,
+                format!(
+                    "Invalid exclusion ownership state {}: {error}",
+                    marker.display()
+                ),
+            )
+        })?,
+        Ok(_) => {
+            return Err(err(
+                11,
+                format!("Unsafe exclusion ownership state {}.", marker.display()),
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(error) => {
+            return Err(err(
+                11,
+                format!("Cannot inspect {}: {error}", marker.display()),
+            ))
+        }
+    };
     let exclude = exclude_path(&root)?;
-    let (edit, _) = updated_exclusions(
-        &exclude,
-        &BTreeSet::from([entry.clone()]),
-        &BTreeSet::new(),
-        false,
-        &mut Vec::new(),
-    )?;
+    let (edit, owned) = updated_exclusions(&exclude, &desired, &previous, false, &mut Vec::new())?;
     if let Some(next) = edit
         .next
         .filter(|next| Some(next) != edit.previous.as_ref())
     {
-        if let Err(error) = write_copy(
+        write_copy(
             &exclude,
             next.as_bytes(),
             edit.previous.as_deref().map(str::as_bytes),
-        ) {
-            if !excluded(&exclude, &entry)? {
-                return Err(error);
-            }
-        }
+        )?;
+    }
+    if owned != previous {
+        crate::runtime::write_runtime_state(&marker, &owned)?;
     }
     Ok(())
+}
+
+pub fn agent_home_excluded(config_root: &Path) -> Result<bool> {
+    let Some(root) = git_worktree(config_root)? else {
+        return Ok(true);
+    };
+    let relative = config_root
+        .strip_prefix(&root)
+        .map_err(|_| err(11, "Configuration directory is outside its Git worktree"))?;
+    let exclude = exclude_path(&root)?;
+    let required = format!("{}/", exclusion(&relative.join(".agenthome"))?);
+    excluded(&exclude, &required)
 }
 
 pub(super) fn shared_exclusions(target: &Path) -> bool {
@@ -1062,9 +1096,6 @@ pub fn apply_reporting(
     let mut exclusions = BTreeSet::new();
     for relative in &native_plan.exclusions {
         exclusions.insert(exclusion_for_copy(relative)?);
-    }
-    if git && config.manifest.layout == ProjectLayout::Single {
-        exclusions.insert("/.agents/".into());
     }
     progress(Update::task(
         "Compare links",

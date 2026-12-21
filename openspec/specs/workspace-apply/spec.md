@@ -327,7 +327,11 @@ After merging native settings, AgentEnv SHALL render applicable rules for each c
 
 ### Requirement: Reconcile owned command-rule output
 
-AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime state under `.agents/`. Apply SHALL remove previously owned entries before adding current rules, preserving unrelated and pre-existing entries. It SHALL rewrite only its owned Codex rules file and report an unowned file at that path. `default.rules` SHALL stay untouched.
+AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime
+state under `.agenthome/`. Apply SHALL remove previously owned entries
+before adding current rules, preserving unrelated and pre-existing entries.
+It SHALL rewrite only its owned Codex rules file and report an unowned file
+at that path. `default.rules` SHALL stay untouched.
 
 #### Scenario: Remove a rule and preserve native settings
 
@@ -356,7 +360,12 @@ Dry-run SHALL report planned command-rule additions, removals, skipped approvals
 
 ### Requirement: Reconcile native configuration for enabled AI hooks
 
-Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json` and their matching trust state into `.codex/config.toml`. It SHALL merge enabled Claude Code hooks into the target's `.claude/settings.json` and the configuration checkout's managed `.agents/claude/settings.json`. Claude Code uses native hook entries without a per-hook trust field. Both outputs SHALL reflect the same project selection wherever the native harnesses support it.
+Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json`
+and their matching trust state into `.codex/config.toml`. It SHALL merge
+enabled Claude Code hooks into the target's `.claude/settings.json` and the
+configuration checkout's managed `.agenthome/claude/settings.json`. Claude
+Code uses native hook entries without a per-hook trust field. Both outputs
+SHALL reflect the same project selection wherever the native harnesses support it.
 
 #### Scenario: Enable, change, or disable a hook
 
@@ -393,3 +402,15 @@ Apply SHALL use the manifest's current AgentEnv opt-in and trust settings and th
 - **WHEN** a trusted Marketplace adds a hook or rule after the last Config save
 - **THEN** Apply does not implicitly select the new item
 - **AND** Config can offer the trusted default on the next review
+
+### Requirement: Preview managed plugin reconciliation
+
+Apply dry-run SHALL report planned plugin installations, removals, updates,
+repairs and blocking conflicts per agent without changing
+native state, ownership records, paths or Git exclusions.
+
+#### Scenario: Preview a changed selection
+
+- **WHEN** a managed plugin is removed and another is added
+- **THEN** dry-run reports both operations for each affected agent
+- **AND** no native command that changes state is executed

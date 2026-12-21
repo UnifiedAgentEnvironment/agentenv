@@ -1,5 +1,19 @@
 # AgentEnv – Release Notes
 
+## Unreleased – Managed agent homes and plugins
+
+- **Breaking:** Project-scoped native homes now live in `.agenthome/codex/`
+  and `.agenthome/claude/`. Existing homes under `.agents/` are left untouched
+  and are not migrated. Apply creates fresh homes and registrations. Existing
+  credentials and native data remain in the old locations.
+- Apply reconciles managed plugins by selector and version, including
+  removals and disabled agents. Native installations without ownership
+  evidence are preserved. Review reported conflicts and pending operations
+  before retrying.
+- Git excludes `.agenthome/` locally. Native skills and Marketplace metadata
+  remain in `.agents/`. Existing Git exclusions are preserved.
+  Include hidden runtime files in private backups when needed.
+
 ## Unreleased – Shared project instructions
 
 - Project instructions now come from `.agentenv/agents/AGENTS.md` and optional

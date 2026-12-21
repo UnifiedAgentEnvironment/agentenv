@@ -412,6 +412,16 @@ fn validate_agent_scope(
     Ok(())
 }
 
+pub(crate) fn valid_native_name(value: &str) -> bool {
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 fn validate_plugins(
     plugins: &[Plugin],
     prefix: &str,
@@ -428,7 +438,8 @@ fn validate_plugins(
         if name.is_empty()
             || marketplace.is_empty()
             || parts.next().is_some()
-            || plugin.id.chars().any(char::is_whitespace)
+            || !valid_native_name(name)
+            || !valid_native_name(marketplace)
         {
             return Err(source.issue(
                 &format!("{plugin_prefix}.id"),

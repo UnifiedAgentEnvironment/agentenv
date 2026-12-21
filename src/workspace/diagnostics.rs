@@ -362,6 +362,29 @@ fn check_workspace(
         ));
     }
     enter_phase!(registrations);
+    match super::mapping::agent_home_excluded(&config.root) {
+        Ok(current) => checks.push(Check::new("agentHomes.gitExclusions", current,
+            "Managed agent homes are excluded locally. Run agentenv apply to restore missing exclusions.")),
+        Err(error) => checks.push(Check::new("agentHomes.gitExclusions", false, error.message)),
+    }
+    for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
+        if !config.manifest.agents.iter().any(|agent| agent == id) {
+            match crate::runtime::plugin_preview(native, target, &config) {
+                Ok(pending) if pending.is_empty() => (),
+                Ok(pending) => checks.push(Check::new(
+                    format!("plugins.{native}.cleanup"),
+                    false,
+                    format!("{}. Run agentenv apply.", pending.join(". ")),
+                )),
+                Err(error) => checks.push(Check::new(
+                    format!("plugins.{native}.cleanup"),
+                    false,
+                    error.message,
+                )),
+            }
+        }
+    }
+
     for agent in &config.manifest.agents {
         let first_check = checks.len();
         progress(Update::task(agent, &format!("Check native Marketplace registrations, plugins, command rules and hooks for {agent}")))?;
@@ -371,10 +394,15 @@ fn check_workspace(
             "codex"
         };
         if crate::find_executable(native).is_none() {
-            checks.push(Check::skip(
-                format!("agent.{native}"),
-                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
-            ));
+            match crate::runtime::pending_plugin_cleanup(native, &config) {
+                Ok(false) => checks.push(Check::skip(
+                    format!("agent.{native}"),
+                    format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
+                )),
+                Ok(true) => checks.push(Check::new(format!("agent.{native}"), false,
+                    format!("Native {native} CLI is unavailable with pending plugin cleanup. Install it and run agentenv apply."))),
+                Err(error) => checks.push(Check::new(format!("agent.{native}"), false, error.message)),
+            }
             checks[first_check..]
                 .iter_mut()
                 .for_each(|check| check.task = Some(agent.clone()));
@@ -385,11 +413,29 @@ fn check_workspace(
             crate::runtime::marketplaces_current(native, target, &config),
             format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentenv apply if this fails.", target.display()),
         ));
-        checks.push(Check::new(
-            format!("plugins.{native}"),
-            crate::runtime::plugins_current(native, target, &config),
-            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
-        ));
+        match crate::runtime::plugin_preview(native, target, &config) {
+            Ok(pending) => checks.push(Check::new(
+                format!("plugins.{native}"),
+                pending.is_empty(),
+                if pending.is_empty() {
+                    format!("Managed {native} plugins match the project.")
+                } else {
+                    format!("{}. Run agentenv apply.", pending.join(". "))
+                },
+            )),
+            Err(error) => checks.push(Check::new(
+                format!("plugins.{native}"),
+                false,
+                error.message,
+            )),
+        }
+        if let Err(error) = crate::runtime::marketplace_preview(native, target, &config) {
+            checks.push(Check::new(
+                format!("marketplace.{native}.reconciliation"),
+                false,
+                error.message,
+            ));
+        }
         let resolution = command_rules::resolve(&config, &active_profiles, agent);
         for (index, message) in resolution.activated_at_root.iter().enumerate() {
             checks.push(Check::info(

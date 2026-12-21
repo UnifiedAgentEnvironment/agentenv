@@ -48,33 +48,6 @@ Unexpected managed Claude settings SHALL fail diagnostics.
 
 ## ADDED Requirements
 
-### Requirement: Migrate legacy managed homes safely
-
-Apply SHALL migrate an identifiable AgentEnv-managed
-`.agents/<native-agent>/` home to `.agenthome/<native-agent>/` before
-reconciling native registrations. It SHALL preserve native data, permissions
-and ownership state, coordinate concurrent operations, and verify the new
-home. Start SHALL refuse an unresolved migration. Dry-run and Doctor SHALL
-report migration needs without moving data.
-
-#### Scenario: Migrate an existing home
-
-- **WHEN** the legacy home is managed and the new destination is free
-- **THEN** Apply moves the home recoverably and verifies its native registrations
-- **AND** subsequent operations use only the new location
-
-#### Scenario: Preserve unrelated repository files
-
-- **WHEN** `.agents/` contains skills, Marketplace metadata or other repository files
-- **THEN** Apply leaves those files and their applicable exclusions intact
-- **AND** it does not remove the `.agents/` tree
-
-#### Scenario: Conflicting or interrupted migration
-
-- **WHEN** ownership is unclear, a destination is occupied, a path is unsafe, or migration fails
-- **THEN** AgentEnv preserves the existing data and reports the affected paths and recovery action
-- **AND** it does not merge homes or start an agent from an unresolved location
-
 ### Requirement: Require a reconciled managed home at start
 
 Start SHALL verify the selected agent's managed plugin state using local

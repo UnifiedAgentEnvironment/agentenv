@@ -10,37 +10,22 @@ project files at their existing locations. Do not write plugin selections
 into repository-level native configuration.
 
 Git-local exclusions cover the managed `.agenthome/` directory in the
-configuration checkout. Reconcile only old exclusion entries with recorded
-AgentEnv ownership. Older releases may have added a broad `.agents/`
-exclusion without recording ownership. Preserve such entries and report them
-for review. Preserve user exclusions and separate exclusions for generated
-skills. If a legacy home remains, protect it with a narrow exclusion while it
-needs to be retained. Detect tracked content or unsafe paths before migration.
+configuration checkout. Reconcile only exclusion entries recorded as owned
+by AgentEnv. Preserve user exclusions and separate exclusions for generated
+skills. Detect tracked content and unsafe paths in the new home.
 
-## Existing homes
-
-Apply performs migration before native registration. Recognize a legacy home
-only through AgentEnv ownership state, and validate paths without following
-unexpected links. Acquire the new project lock and the legacy lock when
-present before moving state. Preserve the complete managed home, including
-settings, credentials, native registrations and plugin state, with their
-permissions. Never move an unowned directory or merge two occupied homes.
-
-Use a recoverable move with a recorded phase. Native state may contain
-absolute paths. Verify registrations at the new location and repair paths
-through supported native operations where possible. If verification or a
-move fails, preserve the original data and leave an actionable recovery
-state. Do not start an agent from an unresolved migration. Start and Doctor
-report a pending migration. Dry-run previews it without moving files.
+This change intentionally breaks compatibility with the previous runtime
+location. Existing `.agents/<agent>/` directories are never read, moved or
+deleted. Apply creates the new homes and registers the configured plugins
+there. Credentials and other native data remain in the old locations.
 
 ## Plugin reconciliation
 
 Build a desired set per native agent from applicable project declarations,
 keyed by the full `plugin@marketplace` selector. Read the recorded managed
 state and the native installed list in the isolated home. Compare sets
-independently of declaration order. The existing `plugins.json` format
-remains readable. Record selector, requested constraint, observed version
-and ownership as needed for reliable reconciliation.
+independently of declaration order. Record selector, requested constraint,
+observed version and ownership as needed for reliable reconciliation.
 
 Remove obsolete owned installations using the native CLI in the same home.
 Codex documents `codex plugin remove` and Claude documents

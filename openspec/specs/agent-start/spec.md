@@ -10,7 +10,12 @@ Wrap native Codex and Claude CLI calls while selecting the code root, project-wi
 
 ### Requirement: Resolve project home and invocation path separately
 
-Managed agents SHALL run from the selected checkout root. The canonical invocation directory SHALL select the nearest configured path for environment and skills. Every path SHALL share its project’s managed agent home under the config directory’s `.agents/` tree. Apply and start SHALL add that directory to local Git `info/exclude` when the config directory is a Git worktree.
+Managed agents SHALL run from the selected checkout root. The canonical
+invocation directory SHALL select the nearest configured path for environment
+and skills. Every path SHALL share its project’s managed agent home under the
+configuration directory’s `.agenthome/` tree. Apply and start SHALL add that
+directory to local Git `info/exclude` when the config directory is a Git
+worktree.
 
 #### Scenario: Start with previously resolved local sources
 
@@ -26,7 +31,8 @@ Managed agents SHALL run from the selected checkout root. The canonical invocati
 
 ### Requirement: Wrap Codex with fixed isolation arguments
 
-AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agents/codex` and prepend `--no-daemon --disable daemon_auto_start` before all native arguments.
+AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agenthome/codex` and prepend
+`--no-daemon --disable daemon_auto_start` before all native arguments.
 
 #### Scenario: Forward Codex arguments
 
@@ -35,7 +41,13 @@ AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agents/codex` and prepend `--no-dae
 
 ### Requirement: Wrap Claude with isolated settings
 
-AgentEnv SHALL set `CLAUDE_CONFIG_DIR=<config-dir>/.agents/claude`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend `--strict-mcp-config --setting-sources user` before all native arguments. A fresh managed Claude home SHALL contain settings and plugins only as required by the configured Marketplace defaults and native registrations. Unexpected managed Claude settings SHALL fail diagnostics.
+AgentEnv SHALL set `CLAUDE_CONFIG_DIR=<config-dir>/.agenthome/claude`,
+`ENABLE_CLAUDEAI_MCP_SERVERS=false`, and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend
+`--strict-mcp-config --setting-sources user` before all native arguments.
+A fresh managed Claude home SHALL contain settings and plugins only as
+required by the configured Marketplace defaults and native registrations.
+Unexpected managed Claude settings SHALL fail diagnostics.
 
 #### Scenario: Start Claude without configured integrations
 
@@ -93,3 +105,14 @@ Managed start SHALL verify enabled project hooks against the managed files befor
 
 - **WHEN** generated hooks or owned approval entries no longer match their recorded state
 - **THEN** start reports the drift and does not launch with the changed hook configuration
+
+### Requirement: Require a reconciled managed home at start
+
+Start SHALL verify the selected agent's managed plugin state using local
+information. It SHALL report pending reconciliation and direct the user to
+Apply when the state is stale. Start SHALL not install or uninstall plugins.
+
+#### Scenario: Start after changing plugin declarations
+
+- **WHEN** a selected agent has a missing or obsolete managed plugin
+- **THEN** Start reports the drift and does not launch the native agent

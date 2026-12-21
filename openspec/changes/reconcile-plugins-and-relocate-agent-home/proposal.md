@@ -12,8 +12,6 @@ unrelated settings and registrations. The managed homes also live under
 - Move project-scoped managed homes to `<config-dir>/.agenthome/codex/` and
   `<config-dir>/.agenthome/claude/`. Keep native repository configuration and
   standalone skill locations unchanged.
-- Migrate existing AgentEnv-managed homes safely. Preserve native state and
-  report conflicts before changing either location.
 - Reconcile declared plugins on Apply by installing missing plugins,
   uninstalling removed managed plugins and handling changed constraints.
   Preserve installations not owned by AgentEnv.
@@ -25,7 +23,7 @@ unrelated settings and registrations. The managed homes also live under
 
 ## Compatibility
 
-The public project manifest remains unchanged. Existing plugin state is
-read during migration. The old `.agents/` tree can also contain native
-repository files and is never removed as a whole. See [design](design.md)
-for migration and ownership rules.
+The public project manifest remains unchanged. This is a breaking change
+for managed runtime homes. Existing `.agents/<agent>/` homes are left
+untouched and are not read or migrated. Apply creates fresh registrations
+under `.agenthome/`. Native repository files in `.agents/` remain in place.
