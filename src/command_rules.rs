@@ -116,13 +116,7 @@ fn selected(config: &Config, profile: &crate::profiles::Profile, scope: &str) ->
             id == profile.id
                 && config.manifest.marketplaces.iter().any(|entry| {
                     entry.source == profile.marketplace
-                        && entry
-                            .source
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&entry.source)
-                            .trim_end_matches(".git")
-                            == market
+                        && crate::git_url::source_selector(&entry.source) == market
                 })
         })
     })

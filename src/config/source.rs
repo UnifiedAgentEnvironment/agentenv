@@ -86,7 +86,7 @@ pub fn git_source(value: &str) -> Result<GitSource> {
         return Err(err(11, "Git source is empty or contains whitespace/control characters. Use owner/repo, https://host/owner/repo.git, or git@host:owner/repo.git."));
     }
     if value.starts_with("git@http://") || value.starts_with("git@https://") {
-        return Err(err(11, format!("Invalid Git source '{value}': git@https:// is not Git syntax. Use https://host/path/repo.git or git@host:path/repo.git.")));
+        return Err(err(11, "Invalid Git source: an HTTPS URL must not have an SSH user prefix. Use an HTTPS URL or an SSH Git URL."));
     }
     let (base, reference) = match value.rsplit_once('#') {
         Some((base, reference))
@@ -130,19 +130,23 @@ pub fn git_source(value: &str) -> Result<GitSource> {
     {
         return Err(err(11, "Unsupported Git URL scheme"));
     }
+    let source = crate::git_url::for_transport(base);
     let repository = if shorthand {
         format!("github.com/{base}")
-    } else if let Some(rest) = base
+    } else if let Some(rest) = source
         .strip_prefix("https://")
-        .or_else(|| base.strip_prefix("http://"))
+        .or_else(|| source.strip_prefix("http://"))
     {
         rest.to_string()
-    } else if base.starts_with("file://") {
-        base.to_string()
+    } else if source.starts_with("file://") {
+        source.clone()
     } else {
-        base.trim_start_matches("git@").replacen(':', "/", 1)
+        source.trim_start_matches("git@").replacen(':', "/", 1)
     };
     let repository = repository
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
         .trim_end_matches('/')
         .trim_end_matches(".git")
         .to_ascii_lowercase();
@@ -150,7 +154,7 @@ pub fn git_source(value: &str) -> Result<GitSource> {
         return Err(err(11, "Git source must name a repository"));
     }
     Ok(GitSource {
-        source: base.to_string(),
+        source,
         repository,
         reference,
     })

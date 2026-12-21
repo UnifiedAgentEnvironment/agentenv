@@ -75,13 +75,13 @@ pub(super) fn render_fields(
             render_input(frame, value_area, input);
         } else {
             frame.render_widget(
-                Paragraph::new(value.as_str()).style(Style::default().fg(tui::TEXT).add_modifier(
-                    if active {
+                Paragraph::new(crate::git_url::redact(value)).style(
+                    Style::default().fg(tui::TEXT).add_modifier(if active {
                         Modifier::BOLD
                     } else {
                         Modifier::empty()
-                    },
-                )),
+                    }),
+                ),
                 value_area,
             );
         }
@@ -100,6 +100,15 @@ pub(super) fn render_fields(
 
 pub(super) fn render_input(frame: &mut Frame<'_>, area: Rect, input: &TextBuffer) {
     if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let value = input.value();
+    if value.contains("://") || value.contains("git@") {
+        frame.render_widget(
+            Paragraph::new("[URL hidden while editing]")
+                .style(Style::default().fg(tui::TEXT).bg(tui::PANEL)),
+            area,
+        );
         return;
     }
     let scroll = input
@@ -161,7 +170,8 @@ impl DetailFields {
                 lines.push(Line::default());
                 continue;
             }
-            let value = if value.is_empty() { "—" } else { value };
+            let value = crate::git_url::redact(value);
+            let value = if value.is_empty() { "—" } else { &value };
             let parts = if editable {
                 wrap_detail(value, value_width)
             } else {

@@ -353,6 +353,19 @@ These names are reserved for workspace loading and cannot be set in project `env
 
 Run `agentenv workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. If no workspace is loaded, `agentenv start codex` or `agentenv start claude` opens the same selector. With shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
+## Git authentication
+
+Use a Git credential helper for private repositories and marketplaces. Configure
+one for your platform, for example `git config --global credential.helper osxkeychain`
+on macOS, or `git config --global credential.helper manager` when Git Credential
+Manager is installed. Authenticate with Git before running AgentEnv if your
+helper requires an interactive sign-in.
+
+HTTP and HTTPS sources remain supported. AgentEnv removes embedded URL user
+information before invoking Git. Keep credentials in the helper and omit them
+from manifest URLs. AgentEnv masks URL paths, queries, fragments and user
+information in its output.
+
 ## Plugins and standalone skills
 
 Declare native plugins under `plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Path declarations accept profiles and skills; environment variables apply project-wide.

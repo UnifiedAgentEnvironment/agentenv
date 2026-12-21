@@ -80,12 +80,15 @@ pub fn ensure_checkout_reporting(
     } else {
         format!("https://github.com/{}.git", parsed.source)
     };
+    let display_url = crate::git_url::redact(&url);
     progress(Update::task(
         "Clone project repository",
-        &format!("Clone {url} into {}...", target.display()),
+        &format!("Clone {display_url} into {}...", target.display()),
     ))?;
     let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .arg("clone")
+        .arg("--")
         .arg(&url)
         .arg(target)
         .output()
@@ -96,16 +99,13 @@ pub fn ensure_checkout_reporting(
             )
         })?;
     if !output.status.success() {
-        return Err(err(11, format!("Git clone failed for {url} into {}: {}. Check the URL, access rights, and network, then retry.", target.display(), String::from_utf8_lossy(&output.stderr).trim())));
+        return Err(err(11, format!("Git clone failed for {display_url} into {} ({}). Check the URL, network and Git credential helper, then retry.", target.display(), output.status)));
     }
-    let mut changes = vec![format!("Cloned {url} into {}", target.display())];
+    let mut changes = vec![format!("Cloned {display_url} into {}", target.display())];
     if let Some(reference) = parsed.reference {
         progress(Update::task(
             "Check out project revision",
-            &format!(
-                "Check out project revision {reference} in {}...",
-                target.display()
-            ),
+            &format!("Check out the project revision in {}...", target.display()),
         ))?;
         let checkout = Command::new("git")
             .arg("-C")
@@ -113,11 +113,11 @@ pub fn ensure_checkout_reporting(
             .arg("checkout")
             .arg(&reference)
             .output()
-            .map_err(|e| err(11, format!("Cannot run Git checkout {reference}: {e}")))?;
+            .map_err(|e| err(11, format!("Cannot run Git checkout: {e}")))?;
         if !checkout.status.success() {
-            return Err(err(11, format!("Repository cloned, but ref '{reference}' could not be checked out: {}. The checkout remains at {}; inspect it and rerun agentenv apply.", String::from_utf8_lossy(&checkout.stderr).trim(), target.display())));
+            return Err(err(11, format!("Repository cloned, but the requested ref could not be checked out ({}). The checkout remains at {}; inspect it and rerun agentenv apply.", checkout.status, target.display())));
         }
-        changes.push(format!("Checked out Git ref {reference}"));
+        changes.push("Checked out the requested Git ref".into());
     }
     Ok((canonical(target)?, changes))
 }

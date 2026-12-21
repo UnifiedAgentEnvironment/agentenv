@@ -276,6 +276,7 @@ pub(crate) fn git_root(
         vec!["checkout", "--quiet", "--detach", "FETCH_HEAD"],
     ] {
         let output = Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .arg("-C")
             .arg(staging.path())
             .args(&args)
@@ -292,12 +293,17 @@ pub(crate) fn git_root(
                 "checkout" => "Check that the configured ref points to a commit and that Git can write to its temporary directory.",
                 _ => "Check that Git can initialize a repository in the temporary directory.",
             };
+            if args[0] == "fetch" {
+                return Err(err(
+                    11,
+                    format!("Git fetch failed for {subject} ({}). {help}", output.status),
+                ));
+            }
             return Err(err(
                 11,
                 format!(
-                    "Git {} failed for {subject} at {reference}: {}\nNext: {help}",
-                    args[0],
-                    String::from_utf8_lossy(&output.stderr).trim()
+                    "Git {} failed for {subject} ({})\nNext: {help}",
+                    args[0], output.status
                 ),
             ));
         }
@@ -685,15 +691,7 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
                 .manifest
                 .marketplaces
                 .iter()
-                .find(|market| {
-                    market
-                        .source
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&market.source)
-                        .trim_end_matches(".git")
-                        == name
-                })
+                .find(|market| crate::git_url::source_selector(&market.source) == name)
                 .ok_or_else(|| {
                     err(
                         11,
@@ -771,15 +769,7 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
                 .manifest
                 .marketplaces
                 .iter()
-                .find(|market| {
-                    market
-                        .source
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&market.source)
-                        .trim_end_matches(".git")
-                        == name
-                })
+                .find(|market| crate::git_url::source_selector(&market.source) == name)
                 .ok_or_else(|| {
                     err(
                         11,

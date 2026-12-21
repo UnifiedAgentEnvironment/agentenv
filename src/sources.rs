@@ -42,6 +42,9 @@ impl SourceKey {
 }
 
 pub(crate) fn marketplace_name(source: &str, kind: &MarketplaceType) -> String {
+    if source.contains("://") || source.starts_with("git@") {
+        return crate::git_url::redact(source);
+    }
     let remote = if *kind == MarketplaceType::Local {
         None
     } else {
@@ -215,7 +218,7 @@ impl PreparedSources {
                             match cached {
                                 Ok(snapshot) => {
                                     prepared.warnings.push(format!(
-                                        "Could not refresh {subject} at {reference}. Using local revision {}. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}",
+                                        "Could not refresh {subject}. Using local revision {}. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}",
                                         snapshot.commit.as_deref().unwrap_or_default()
                                     ));
                                     Some(snapshot)
@@ -224,12 +227,12 @@ impl PreparedSources {
                                     && crate::runtime::cached_native_source(config, key) =>
                                 {
                                     prepared.warnings.push(format!(
-                                        "Could not refresh {subject} at {reference}. Using local native Marketplace registrations. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}"
+                                        "Could not refresh {subject}. Using local native Marketplace registrations. {refresh_error}\nNext: {REMOTE_SOURCE_HELP}"
                                     ));
                                     None
                                 }
                                 Err(cache_error) => return Err(source_error(config, err(11, format!(
-                                    "Apply blocked. No verified local source for {subject} at {reference}.\nFetch: {refresh_error}\nLocal cache: {cache_error}"
+                                    "Apply blocked. No verified local source for {subject}.\nFetch: {refresh_error}\nLocal cache: {cache_error}"
                                 )), REMOTE_SOURCE_HELP)),
                             }
                         }
@@ -336,19 +339,25 @@ fn source_directory(root: &Path, key: &SourceKey) -> Result<PathBuf> {
 
 fn git(directory: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
         .arg(directory)
         .args(args)
         .output()
         .map_err(|error| err(11, format!("Cannot run Git: {error}")))?;
     if !output.status.success() {
+        if args.first() == Some(&"fetch") {
+            return Err(err(
+                11,
+                format!(
+                    "Git fetch failed ({}). Check the remote, network and Git credential helper.",
+                    output.status
+                ),
+            ));
+        }
         return Err(err(
             11,
-            format!(
-                "Git {} failed: {}",
-                args[0],
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            format!("Git {} failed ({})", args[0], output.status),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())

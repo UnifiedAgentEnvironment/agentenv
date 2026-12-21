@@ -53,6 +53,24 @@ impl Progress {
     }
 
     pub(super) fn report(&mut self, update: Update<'_>) -> Result<()> {
+        let label = match update {
+            Update::Phase(label) | Update::Task { label, .. } => agentenv::git_url::redact(label),
+            _ => String::new(),
+        };
+        let message = agentenv::git_url::redact(update.message());
+        let update = match update {
+            Update::Phase(_) => Update::Phase(&label),
+            Update::Task { .. } => Update::Task {
+                label: &label,
+                message: &message,
+            },
+            Update::TaskFinished { warning: Some(_) } => Update::TaskFinished {
+                warning: Some(&message),
+            },
+            Update::TaskFinished { warning: None } => Update::TaskFinished { warning: None },
+            Update::Warning(_) => Update::Warning(&message),
+            Update::Detail(_) => Update::Detail(&message),
+        };
         match self {
             Self::Console(view) => view.report(update),
             Self::Gui(view) => view.report(update),
@@ -265,7 +283,8 @@ fn output_error(error: io::Error) -> agentenv::AppError {
 }
 
 fn printable(text: &str) -> String {
-    text.chars()
+    agentenv::git_url::redact(text)
+        .chars()
         .filter(|ch| !ch.is_control() || *ch == '\t')
         .collect()
 }

@@ -390,6 +390,7 @@ fn record_changes(
     warnings: &mut Vec<String>,
 ) -> Result<()> {
     for entry in entries {
+        let entry = agentenv::git_url::redact(&entry);
         if let Some(warning) = entry.strip_prefix("Warning: ") {
             if let Some(view) = progress {
                 view.warning(warning)?;

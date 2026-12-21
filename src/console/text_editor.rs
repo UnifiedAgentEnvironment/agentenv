@@ -178,7 +178,8 @@ fn keep_visible(offset: usize, position: usize, size: usize) -> usize {
 }
 
 fn display_line(line: &str) -> String {
-    line.replace('\t', "    ")
+    crate::git_url::redact(line)
+        .replace('\t', "    ")
         .chars()
         .filter(|ch| !ch.is_control())
         .collect()

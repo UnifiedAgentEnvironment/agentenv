@@ -1381,22 +1381,11 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
         .iter()
         .flat_map(|info| {
             let source = info.signature.split('|').nth(1).unwrap_or("").to_owned();
-            let selector = source
-                .rsplit('/')
-                .next()
-                .unwrap_or(&source)
-                .trim_end_matches(".git")
-                .to_owned();
-            let market = info.name.clone().unwrap_or_else(|| {
-                info.signature
-                    .split('|')
-                    .nth(1)
-                    .unwrap_or("")
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .to_owned()
-            });
+            let selector = crate::git_url::source_selector(&source).to_owned();
+            let market = info
+                .name
+                .clone()
+                .unwrap_or_else(|| marketplace_source_label(&source));
             info.profiles
                 .iter()
                 .map(move |(id, name, category, forced)| ProfileOption {
@@ -1804,8 +1793,9 @@ fn move_scope_selection(selected: &mut usize, down: bool, global: bool) -> bool 
 }
 
 fn shorten_source(source: &str) -> String {
+    let source = crate::git_url::redact(source);
     if source.chars().count() <= 25 {
-        return source.into();
+        return source;
     }
     source
         .chars()
@@ -2488,6 +2478,14 @@ fn render_project_paths(
     }
 }
 
+fn marketplace_source_label(source: &str) -> String {
+    if source.contains("://") || source.starts_with("git@") {
+        crate::git_url::redact(source)
+    } else {
+        source.rsplit('/').next().unwrap_or(source).to_owned()
+    }
+}
+
 fn marketplace_rows(yaml: &Value, infos: &[MarketplaceInfo]) -> Vec<String> {
     get(yaml, "marketplaces")
         .and_then(Value::as_sequence)
@@ -2501,7 +2499,8 @@ fn marketplace_rows(yaml: &Value, infos: &[MarketplaceInfo]) -> Vec<String> {
                         .get(index)
                         .and_then(|item| item.name.as_deref())
                         .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| marketplace_source_label(&source));
                     format!("{name}  ·  {}", reference.as_deref().unwrap_or(&source))
                 })
                 .collect()
@@ -2587,7 +2586,8 @@ fn render_marketplace(
     let name = info
         .and_then(|item| item.name.as_deref())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+        .map(str::to_owned)
+        .unwrap_or_else(|| marketplace_source_label(&source));
     let agentenv_enabled = get(entry, "agentenv")
         .and_then(Value::as_bool)
         .unwrap_or(false);
@@ -2876,7 +2876,8 @@ fn render_marketplace_config(
                 .get(selected)
                 .and_then(|info| info.name.as_deref())
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+                .map(str::to_owned)
+                .unwrap_or_else(|| marketplace_source_label(&source));
             format!(
                 "{name}  ·  {}",
                 infos
@@ -7051,6 +7052,20 @@ mod scope_menu_tests {
 #[cfg(test)]
 mod command_rule_view_tests {
     use super::*;
+
+    #[test]
+    fn remote_marketplace_labels_and_profile_selectors_hide_credentials() {
+        let source = "https://alice:password@host/team/repo.git?token=hidden";
+        assert_eq!(marketplace_source_label(source), "https://host/…");
+        let info = MarketplaceInfo {
+            signature: format!("remote|{source}||"),
+            profiles: vec![("review".into(), "Review".into(), "general".into(), false)],
+            ..Default::default()
+        };
+        let profiles = profile_options(&[info]);
+        assert_eq!(profiles[0].id, "review@repo");
+        assert_eq!(profiles[0].market, "https://host/…");
+    }
 
     #[test]
     fn profile_rule_approval_is_root_scoped_and_source_bound() {

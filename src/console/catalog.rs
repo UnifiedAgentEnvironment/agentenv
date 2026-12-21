@@ -508,11 +508,12 @@ pub fn fetch(
                 return Err(err(11, "Cannot initialize Marketplace staging directory"));
             }
             let fetch = Command::new("git")
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .arg("-C")
                 .arg(&root)
                 .args([
                     "fetch",
-                    "--progress",
+                    "--quiet",
                     "--depth",
                     "1",
                     "--no-tags",
@@ -523,23 +524,12 @@ pub fn fetch(
                 .output()
                 .map_err(|e| err(11, e.to_string()))?;
             output.push("Git fetch".into());
-            output.extend(
-                String::from_utf8_lossy(&fetch.stdout)
-                    .lines()
-                    .map(str::to_owned),
-            );
-            output.extend(
-                String::from_utf8_lossy(&fetch.stderr)
-                    .split(['\n', '\r'])
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-            );
             if !fetch.status.success() {
                 return Err(err(
                     11,
                     format!(
-                        "Marketplace fetch failed: {}",
-                        String::from_utf8_lossy(&fetch.stderr).trim()
+                        "Marketplace fetch failed ({}). Check the remote, network and Git credential helper.",
+                        fetch.status
                     ),
                 ));
             }

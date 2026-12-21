@@ -384,7 +384,7 @@ fn remote_marketplace_without_agentenv_catalog_can_be_fetched_and_registered() {
             && check["mandatory"] == false
             && check["message"].as_str().is_some_and(|message| {
                 message.contains("Marketplace does not contain AgentEnv configuration, skipped")
-                    && message.contains(&source)
+                    && message.contains("[redacted URL]")
             })
     }));
 }
@@ -499,13 +499,163 @@ fn invalid_remote_source_explains_correct_git_syntax() {
     let result = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
     assert_eq!(result.status.code(), Some(11));
     let message = String::from_utf8(result.stderr).unwrap();
-    assert!(message.contains("git@https:// is not Git syntax"));
-    assert!(message.contains("https://host/path/repo.git"));
+    assert!(message.contains("an HTTPS URL must not have an SSH user prefix"));
+    assert!(message.contains("an SSH Git URL"));
     assert!(message.contains("Project configuration error"));
     assert!(message.contains("Location"));
     assert!(message.contains("project.repository.source"));
     assert!(message.contains("Expected"));
     assert!(message.contains("Found"));
+}
+
+#[cfg(unix)]
+#[test]
+fn clone_output_never_exposes_url_credentials_and_git_receives_a_clean_url() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    commit_fixture(&f.repo);
+    f.write_manifest(
+        &manifest_text(&f)
+            .replace(
+                "type: github\n    source: acme/demo",
+                "type: remote\n    source: 'https://alice:password@example.invalid/team/repo.git'",
+            )
+            .replace("    ref: main\n", ""),
+    );
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let git = f.bin.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+if [ "$1" = clone ]; then
+    printf 'prompt=%s\n' "$GIT_TERMINAL_PROMPT" > "$AGENTENV_TEST_GIT_LOG"
+    printf '%s\n' "$@" >> "$AGENTENV_TEST_GIT_LOG"
+    if [ "$AGENTENV_TEST_CLONE_OK" = 1 ]; then
+        "$AGENTENV_TEST_REAL_GIT" clone -q -- "$AGENTENV_TEST_REPO" "$4" || exit 1
+        "$AGENTENV_TEST_REAL_GIT" -C "$4" remote set-url origin "$3"
+        exit $?
+    fi
+    echo 'remote error: alice password server-secret https://alice:password@example.invalid/repo?token=secret-token' >&2
+    exit 1
+fi
+exec "$AGENTENV_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let paths = std::env::join_paths(std::iter::once(f.bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let log = f.private.join("git-arguments");
+    for (name, success, json) in [
+        ("failure-console", false, false),
+        ("failure-json", false, true),
+        ("success-console", true, false),
+        ("success-json", true, true),
+        ("failure-fragment", false, false),
+    ] {
+        if name == "failure-fragment" {
+            f.write_manifest(&manifest_text(&f).replace("repo.git'", "repo.git#secret-token'"));
+        }
+        let target = f.repo.parent().unwrap().join(name);
+        let home = f.home.join(name);
+        fs::create_dir_all(&home).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agentenv"));
+        if json {
+            command.arg("--json");
+        }
+        let result = command
+            .args(["apply", "--target"])
+            .arg(&target)
+            .current_dir(&f.private)
+            .env("AGENTENV_USER_HOME", &home)
+            .env("PATH", &paths)
+            .env("AGENTENV_TEST_REAL_GIT", &real_git)
+            .env("AGENTENV_TEST_REPO", &f.repo)
+            .env("AGENTENV_TEST_GIT_LOG", &log)
+            .env(
+                "AGENTENV_TEST_CLONE_OK",
+                if success || name == "failure-fragment" {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .output()
+            .unwrap();
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.success(), success, "{name}: {output}");
+        for secret in ["alice", "password", "server-secret", "secret-token"] {
+            assert!(!output.contains(secret), "{name} exposed {secret}");
+        }
+        assert!(output.contains("example.invalid"), "{name}");
+        let args = fs::read_to_string(&log).unwrap();
+        assert!(args.contains("prompt=0\nclone\n--\nhttps://example.invalid/team/repo.git\n"));
+        assert!(!args.contains("alice") && !args.contains("password"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn git_credential_helper_receives_the_clean_http_source() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let helper = temp.path().join("credential-helper");
+    let received = temp.path().join("helper-input");
+    fs::write(
+        &helper,
+        "#!/bin/sh\ncat > \"$AGENTENV_TEST_HELPER_INPUT\"\nif [ \"$1\" = get ]; then\n printf 'username=helper-user\\npassword=helper-password\\n'\nfi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = agentenv::config::git_source(
+        "http://embedded-user:embedded-password@intranet.invalid/team/repo.git",
+    )
+    .unwrap()
+    .source;
+    let mut child = Command::new("git")
+        .args(["credential", "fill"])
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", "!\"$AGENTENV_TEST_HELPER\"")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("AGENTENV_TEST_HELPER", &helper)
+        .env("AGENTENV_TEST_HELPER_INPUT", &received)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "url={source}\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let input = fs::read_to_string(received).unwrap();
+    assert!(input.contains("protocol=http"));
+    assert!(input.contains("host=intranet.invalid"));
+    assert!(!input.contains("embedded-user") && !input.contains("embedded-password"));
+    let credentials = String::from_utf8(output.stdout).unwrap();
+    assert!(credentials.contains("username=helper-user"));
+    assert!(credentials.contains("password=helper-password"));
 }
 
 #[test]

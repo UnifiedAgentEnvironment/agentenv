@@ -339,6 +339,7 @@ pub(super) fn sync_marketplaces_with_sources(
             let mut command = Command::new(executable);
             command
                 .args(["plugin", "marketplace", action, &item.native_name, "--json"])
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .current_dir(directory)
                 .env(
                     if agent == "claude" {
@@ -360,7 +361,7 @@ pub(super) fn sync_marketplaces_with_sources(
             ))?;
             let failed = match command.output() {
                 Ok(output) if output.status.success() => None,
-                Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                Ok(output) => Some(format!("Git or native CLI exited with {}. Check the Git credential helper and network.", output.status)),
                 Err(error) => Some(error.to_string()),
             };
             if let Some(error) = failed {
@@ -385,6 +386,7 @@ pub(super) fn sync_marketplaces_with_sources(
             let args = native_marketplace_args(agent, &source, entry);
             let mut command = Command::new(&executable);
             command
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .args(&args)
                 .current_dir(directory)
                 .env_remove("CODEX_HOME")
@@ -422,8 +424,8 @@ pub(super) fn sync_marketplaces_with_sources(
                 )
             })?;
             if !output.status.success() {
-                return Err(err(12, format!("{agent} marketplace add failed for source '{}' in {}: {}. Check the source, credentials, network access, and native CLI output, then rerun agentenv apply.",
-                    source, directory.display(), String::from_utf8_lossy(&output.stderr).trim())));
+                return Err(err(12, format!("{agent} marketplace add failed for source '{}' in {} ({}). Check the source, Git credential helper and network, then rerun agentenv apply.",
+                    source, directory.display(), output.status)));
             }
             let name = native_name(&output.stdout, &source, agent)?;
             if applied.iter().any(|item| item.native_name == name) {

@@ -368,7 +368,7 @@ pub(super) fn remote_matches(target: &Path, expected: &str) -> Result<()> {
             11,
             format!(
                 "Git checkout {} has origin '{}', but project.yaml declares '{}'. Correct project.repository or select the matching checkout.",
-                target.display(), actual.repository, expected.repository
+                target.display(), crate::git_url::redact(&actual.source), crate::git_url::redact(&expected.source)
             ),
         ));
     }

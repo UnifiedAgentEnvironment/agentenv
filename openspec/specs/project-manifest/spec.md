@@ -8,6 +8,26 @@ Define this implementation's parsing, validation, and serialization behavior for
 
 ## Requirements
 
+### Requirement: Use Git credential helpers for HTTP sources
+
+AgentEnv SHALL remove embedded user information from HTTP and HTTPS Git URLs before passing them to Git or native marketplace commands. Git authentication SHALL use the user's configured Git credential helpers. AgentEnv SHALL disable terminal credential prompts for managed Git operations and SHALL keep HTTP sources supported for internal Git servers. SSH user names SHALL be retained for transport and masked in output.
+
+#### Scenario: Authenticate a private HTTP repository
+
+- **WHEN** a project, marketplace, or skill source uses an HTTP or HTTPS URL with embedded credentials
+- **THEN** AgentEnv passes the URL without its user information to the Git operation
+- **AND** Git can obtain credentials from the configured credential helper
+
+#### Scenario: Authenticate an internal HTTP Git server
+
+- **WHEN** a source uses an HTTP URL without embedded credentials
+- **THEN** AgentEnv preserves the HTTP transport and allows the configured Git credential helper to authenticate
+
+#### Scenario: Use an SSH remote
+
+- **WHEN** a source uses an SSH Git remote
+- **THEN** AgentEnv preserves its transport user name for Git and masks the remote in output
+
 ### Requirement: Parse and emit the current project shape
 
 AgentEnv SHALL read and emit `.agentenv/project.yaml` using `uae@v2`. Local repository, Marketplace, and skill references SHALL continue to resolve from the config root. Specification and documentation paths SHALL use the root determined by the layout and specification location. New projects SHALL default to manifest version `0.1.0` and use the supported agents `codex` and `claude-code`.

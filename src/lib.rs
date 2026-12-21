@@ -1,6 +1,7 @@
 pub mod command_rules;
 pub mod config;
 pub mod console;
+pub mod git_url;
 mod hook_settings;
 pub mod profiles;
 pub mod progress;
@@ -36,11 +37,22 @@ pub struct ErrorContext {
 
 impl AppError {
     pub fn titled(mut self, title: impl Into<String>) -> Self {
-        self.title = Some(title.into());
+        self.title = Some(git_url::redact(&title.into()));
         self
     }
 
-    pub fn with_context(mut self, context: ErrorContext) -> Self {
+    pub fn with_context(mut self, mut context: ErrorContext) -> Self {
+        for value in [
+            &mut context.field,
+            &mut context.expected,
+            &mut context.found,
+            &mut context.help,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *value = git_url::redact(value);
+        }
         self.context = Some(Box::new(context));
         self
     }
@@ -55,7 +67,7 @@ impl std::error::Error for AppError {}
 pub fn err(code: i32, message: impl Into<String>) -> AppError {
     AppError {
         code,
-        message: message.into(),
+        message: git_url::redact(&message.into()),
         title: None,
         context: None,
     }
@@ -82,7 +94,7 @@ impl Check {
             id: id.into(),
             status: if passed { "PASS" } else { "FAIL" }.into(),
             mandatory: true,
-            message: message.into(),
+            message: git_url::redact(&message.into()),
             phase: None,
             task: None,
         }
@@ -95,7 +107,7 @@ impl Check {
             id: id.into(),
             status: "INFO".into(),
             mandatory: false,
-            message: message.into(),
+            message: git_url::redact(&message.into()),
             phase: None,
             task: None,
         }
@@ -105,7 +117,7 @@ impl Check {
             id: id.into(),
             status: "SKIP".into(),
             mandatory: false,
-            message: message.into(),
+            message: git_url::redact(&message.into()),
             phase: None,
             task: None,
         }

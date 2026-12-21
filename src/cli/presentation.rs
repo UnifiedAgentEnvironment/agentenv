@@ -7,6 +7,19 @@ use std::io::{self, IsTerminal};
 
 const OUTPUT_SCHEMA_VERSION: &str = "2.0.0";
 
+fn redact_json(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = agentenv::git_url::redact(text),
+        Value::Array(values) => values.iter_mut().for_each(redact_json),
+        Value::Object(fields) => {
+            for value in fields.values_mut() {
+                redact_json(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn report_width(stderr: bool) -> usize {
     let terminal = if stderr {
         io::stderr().is_terminal()
@@ -122,7 +135,7 @@ pub(super) fn render_report(
         Tone::Strong
     };
     output.push_str(&render_summary(title, fields, stderr, title_tone));
-    output
+    agentenv::git_url::redact(&output)
 }
 
 pub(super) fn render_summary(
@@ -141,7 +154,7 @@ pub(super) fn render_summary(
         ));
     }
     output.push('\n');
-    output
+    agentenv::git_url::redact(&output)
 }
 
 fn field(label: &str, value: impl ToString) -> (String, String) {
@@ -164,6 +177,7 @@ pub(super) fn emit_process(args: &Args, command: &str, data: Value, code: i32, s
             .as_object_mut()
             .expect("object")
             .extend(data.as_object().expect("object").clone());
+        redact_json(&mut result);
         println!(
             "{}",
             serde_json::to_string_pretty(&result).expect("serialize output")
@@ -286,10 +300,14 @@ pub(super) fn emit_process(args: &Args, command: &str, data: Value, code: i32, s
             );
         }
         "doctor" => doctor(&data, process_report),
-        _ => println!(
-            "{}",
-            serde_json::to_string_pretty(&data).expect("serialize output")
-        ),
+        _ => {
+            let mut data = data;
+            redact_json(&mut data);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&data).expect("serialize output")
+            );
+        }
     }
 }
 
@@ -357,6 +375,7 @@ pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
                 serde_json::to_value(context).expect("serialize error context"),
             );
         }
+        redact_json(&mut result);
         println!("{result}");
         return;
     }

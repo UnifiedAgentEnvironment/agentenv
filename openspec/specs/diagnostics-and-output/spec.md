@@ -8,6 +8,28 @@ Make project configuration, apply, start, workspace selection, and cleanup under
 
 ## Requirements
 
+### Requirement: Protect Git credentials in output
+
+AgentEnv SHALL remove credentials from Git URLs before displaying them in progress, reports, errors, JSON, or configuration views. Displayed URLs SHALL omit user information, paths, queries, and fragments, since any of these can contain credentials. SCP-style Git remotes SHALL be masked in full. AgentEnv SHALL NOT include raw Git or native marketplace fetch error output in its diagnostics, as it can contain credentials.
+
+#### Scenario: Clone a repository with embedded credentials
+
+- **WHEN** a repository source contains a username, password, or token in its URL
+- **THEN** progress and the final report show only the URL scheme and host, with the remaining URL masked
+- **AND** no embedded credentials appear in terminal or JSON output
+
+#### Scenario: A remote returns a credential-bearing error
+
+- **WHEN** Git or a native marketplace command fails and its error contains credentials
+- **THEN** AgentEnv reports the operation, exit status, and guidance for checking the remote and credential helper
+- **AND** the raw remote error is omitted
+
+#### Scenario: Display a source in the configuration editor
+
+- **WHEN** a Git URL is shown in a configuration view or diagnostic
+- **THEN** credentials are masked before rendering
+- **AND** URL input is hidden while editing
+
 ### Requirement: Organize command help
 
 Running `agentenv` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration, `start` and `workspace` under Workspaces, and `upgrade` under Tools. `workspace` defaults to selection. Context-sensitive commands SHALL use the current directory to locate a workspace.

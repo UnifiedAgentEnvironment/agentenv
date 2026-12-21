@@ -89,19 +89,25 @@ struct Source {
 
 fn git(directory: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-C")
         .arg(directory)
         .args(args)
         .output()
         .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
     if !output.status.success() {
+        if args.first() == Some(&"fetch") {
+            return Err(err(
+                11,
+                format!(
+                    "Git fetch failed ({}). Check the remote, network and Git credential helper.",
+                    output.status
+                ),
+            ));
+        }
         return Err(err(
             11,
-            format!(
-                "Git {} failed: {}",
-                args[0],
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            format!("Git {} failed ({})", args[0], output.status),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -558,18 +564,7 @@ fn display_source(entry: &SkillDeclaration) -> String {
         MarketplaceType::Local | MarketplaceType::Github | MarketplaceType::Marketplace => {
             entry.source.clone()
         }
-        MarketplaceType::Remote => {
-            if let Some(path) = entry.source.strip_prefix("file://") {
-                return format!("file://…/{}", directory_name(path));
-            }
-            if let Some((scheme, rest)) = entry.source.split_once("://") {
-                let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-                let authority = authority.rsplit('@').next().unwrap_or(authority);
-                let path = path.split('?').next().unwrap_or(path);
-                return format!("{scheme}://{authority}/{path}");
-            }
-            entry.source.trim_start_matches("git@").into()
-        }
+        MarketplaceType::Remote => crate::git_url::redact(&entry.source),
     }
 }
 

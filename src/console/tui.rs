@@ -1944,7 +1944,7 @@ pub fn config_navigation_columns(area: Rect) -> [Rect; 2] {
 pub(super) fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            title.to_uppercase(),
+            crate::git_url::redact(title).to_uppercase(),
             Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(PANEL)),
@@ -2168,6 +2168,8 @@ fn render_config_list<'a>(
     let rows = items
         .enumerate()
         .map(|(index, (item, prefix, show_marker))| {
+            let item = crate::git_url::redact(item);
+            let item = item.as_str();
             let selected_row = index == selected;
             let active = focused && selected_row;
             let color = if selected_row {
@@ -2194,7 +2196,7 @@ fn render_config_list<'a>(
                 .iter()
                 .find_map(|marker| item.split_once(marker).map(|(a, b)| (a, *marker, b)))
             {
-                spans.push(Span::styled(prefix, text_style));
+                spans.push(Span::styled(prefix.to_owned(), text_style));
                 spans.push(Span::styled(
                     marker,
                     Style::default().fg(if marker == "[✓]" {
@@ -2203,9 +2205,9 @@ fn render_config_list<'a>(
                         theme::CONFIG_MUTED
                     }),
                 ));
-                spans.push(Span::styled(suffix, text_style));
+                spans.push(Span::styled(suffix.to_owned(), text_style));
             } else {
-                spans.push(Span::styled(item, text_style));
+                spans.push(Span::styled(item.to_owned(), text_style));
             }
             ListItem::new(Line::from(spans)).style(if selected_row {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -2393,7 +2395,7 @@ pub fn config_text(
 ) {
     let content = config_panel_body(frame, area, title, accent);
     frame.render_widget(
-        Paragraph::new(lines.join("\n"))
+        Paragraph::new(crate::git_url::redact(&lines.join("\n")))
             .wrap(ratatui::widgets::Wrap { trim: false })
             .style(Style::default().fg(TEXT).bg(PANEL)),
         content,
@@ -2567,7 +2569,7 @@ pub fn list_focus(
     let rows = items
         .iter()
         .enumerate()
-        .map(|(i, s)| theme::item(s.clone(), focused && i == selected))
+        .map(|(i, s)| theme::item(crate::git_url::redact(s), focused && i == selected))
         .collect::<Vec<_>>();
     let mut state = ListState::default().with_selected(focused.then_some(selected));
     frame.render_stateful_widget(
@@ -2595,7 +2597,7 @@ pub fn list_focus(
 
 pub fn details(frame: &mut Frame<'_>, area: Rect, title: &str, lines: &[String]) {
     frame.render_widget(
-        Paragraph::new(lines.join("\n"))
+        Paragraph::new(crate::git_url::redact(&lines.join("\n")))
             .block(theme::inspector(title))
             .wrap(Wrap { trim: false }),
         area,

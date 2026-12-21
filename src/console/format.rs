@@ -32,8 +32,9 @@ fn color_enabled(stderr: bool) -> bool {
 }
 
 pub fn paint(value: &str, tone: Tone, stderr: bool) -> String {
+    let value = crate::git_url::redact(value);
     if !color_enabled(stderr) {
-        return value.to_string();
+        return value;
     }
     let code = match tone {
         Tone::Heading => "1;36",
@@ -57,15 +58,27 @@ pub fn info(value: impl AsRef<str>) {
     if super::tui::active() {
         return;
     }
-    eprintln!("  {} {}", paint("›", Tone::Info, true), value.as_ref());
+    eprintln!(
+        "  {} {}",
+        paint("›", Tone::Info, true),
+        crate::git_url::redact(value.as_ref())
+    );
 }
 
 pub fn success(value: impl AsRef<str>) {
-    println!("  {} {}", paint("✓", Tone::Success, false), value.as_ref());
+    println!(
+        "  {} {}",
+        paint("✓", Tone::Success, false),
+        crate::git_url::redact(value.as_ref())
+    );
 }
 
 pub fn warning(value: impl AsRef<str>) {
-    println!("  {} {}", paint("!", Tone::Warning, false), value.as_ref());
+    println!(
+        "  {} {}",
+        paint("!", Tone::Warning, false),
+        crate::git_url::redact(value.as_ref())
+    );
 }
 
 pub fn prompt(value: &str) -> String {
@@ -73,6 +86,7 @@ pub fn prompt(value: &str) -> String {
 }
 
 pub fn labeled(label: &str, value: &str, stderr: bool) {
+    let value = crate::git_url::redact(value);
     let label = paint(&format!("{label:<10}"), Tone::Muted, stderr);
     if stderr {
         eprintln!("  {label} {value}");
