@@ -168,12 +168,14 @@ Apply SHALL use a bound workspace’s registered config and checkout, or resolve
 
 Bash, Zsh, and PowerShell SHALL be supported. `workspace shell-init` SHALL display setup instructions or emit only code for the named shell. `workspace` and `workspace load [DIRECTORY_OR_ID]` SHALL open the selector in an initialized interactive shell. An explicit matching destination preselects it. Noninteractive loading SHALL require an explicit destination. `workspace unload` SHALL restore the prior directory and environment values or unset status.
 
+Loading SHALL export `AGENTENV_WORKSPACE_NAME` from the project name, `AGENTENV_WORKSPACE_CONFIG` from the project configuration ID, `AGENTENV_WORKSPACE_CONFIG_PATH` as the absolute configuration directory, and `AGENTENV_WORKSPACE_CODE_PATH` as the absolute target directory. The workspace registration ID remains available as `AGENTENV_WORKSPACE_ID`. Project environment declarations SHALL NOT override these reserved variables.
+
 #### Scenario: List and confirm loadable workspaces
 
 - **WHEN** the workspace selector opens
 - **THEN** it lists all registrations with an existing config and checkout on the left and selected workspace details on the right
 - **AND** the active workspace appears first, followed by a blank row if more are present, with the rest in alphabetical order
-- **AND** Enter applies the chosen workspace, changes to its checkout, exports root environment variables, and sets `AGENTENV_WORKSPACE_NAME`
+- **AND** Enter applies the chosen workspace, changes to its checkout, and exports root environment variables and the workspace identity and paths
 - **AND** F10 or Esc exits without loading
 
 #### Scenario: Choose from a single workspace
@@ -185,6 +187,12 @@ Bash, Zsh, and PowerShell SHALL be supported. `workspace shell-init` SHALL displ
 
 - **WHEN** a shell has one workspace loaded and `workspace load` selects another
 - **THEN** after successful Apply, the shell restores the first workspace's prior variables and directory before setting those of the next workspace
+
+#### Scenario: Preserve project identity and paths
+
+- **WHEN** a workspace has a project name different from its configuration ID
+- **THEN** `AGENTENV_WORKSPACE_NAME` contains the name and `AGENTENV_WORKSPACE_CONFIG` contains the ID
+- **AND** the two path variables contain the absolute configuration and target directories respectively
 
 #### Scenario: Leave a workspace
 

@@ -1,11 +1,15 @@
 use super::super::*;
-use agentenv::config::Config;
+use agentenv::config::{self, Config};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 const NAME: &str = "AGENTENV_WORKSPACE_NAME";
 const ID: &str = "AGENTENV_WORKSPACE_ID";
+const CONFIG: &str = "AGENTENV_WORKSPACE_CONFIG";
+const CONFIG_PATH: &str = "AGENTENV_WORKSPACE_CONFIG_PATH";
+const CODE_PATH: &str = "AGENTENV_WORKSPACE_CODE_PATH";
 const KEYS: &str = "AGENTENV_WORKSPACE_ENV_KEYS";
+const RESERVED: [&str; 6] = [NAME, ID, CONFIG, CONFIG_PATH, CODE_PATH, KEYS];
 
 #[derive(Clone, Copy)]
 pub(super) enum Shell {
@@ -155,9 +159,20 @@ pub(super) fn load(
     config: &Config,
     checkout: &Path,
 ) -> Result<String> {
+    let checkout = config::canonical(checkout)?;
+    let checkout = checkout
+        .to_str()
+        .ok_or_else(|| err(10, "Workspace code path is not UTF-8"))?;
+    let config_root = config
+        .root
+        .to_str()
+        .ok_or_else(|| err(10, "Workspace config path is not UTF-8"))?;
     let mut values = BTreeMap::new();
     for var in &config.manifest.project.environment_variables {
-        if [NAME, ID, KEYS].contains(&var.key.as_str()) {
+        if RESERVED
+            .iter()
+            .any(|key| *key == var.key || (cfg!(windows) && key.eq_ignore_ascii_case(&var.key)))
+        {
             return Err(err(
                 11,
                 format!(
@@ -168,8 +183,11 @@ pub(super) fn load(
         }
         values.insert(var.key.clone(), var.string_value()?);
     }
-    values.insert(NAME.to_owned(), workspace.project_id.clone());
+    values.insert(NAME.to_owned(), config.manifest.name.clone());
     values.insert(ID.to_owned(), workspace.id.clone());
+    values.insert(CONFIG.to_owned(), config.manifest.id.clone());
+    values.insert(CONFIG_PATH.to_owned(), config_root.to_owned());
+    values.insert(CODE_PATH.to_owned(), checkout.to_owned());
     let key_list = values
         .keys()
         .cloned()
@@ -186,14 +204,14 @@ pub(super) fn load(
         Shell::Bash | Shell::Zsh => {
             code.push_str(&format!(
                 "__agentenv_previous_dir=$PWD\nbuiltin cd -- {} || return 1\n",
-                sh_quote(&checkout.display().to_string())
+                sh_quote(checkout)
             ));
             for (key, value) in values {
                 code.push_str(&format!("if [ \"${{{key}+x}}\" = x ]; then __agentenv_saved_{key}_set=x; __agentenv_saved_{key}_value=\"${key}\"; else __agentenv_saved_{key}_set=; __agentenv_saved_{key}_value=; fi\nexport {key}={}\n", sh_quote(&value)));
             }
         }
         Shell::Power => {
-            code.push_str(&format!("$global:__AgentEnvPreviousLocation = $PWD.Path\nSet-Location -LiteralPath {} -ErrorAction Stop\n$global:__AgentEnvSavedEnv = @{{}}\n", ps_quote(&checkout.display().to_string())));
+            code.push_str(&format!("$global:__AgentEnvPreviousLocation = $PWD.Path\nSet-Location -LiteralPath {} -ErrorAction Stop\n$global:__AgentEnvSavedEnv = @{{}}\n", ps_quote(checkout)));
             for (key, value) in values {
                 code.push_str(&format!("$item = Get-Item -Path 'Env:{key}' -ErrorAction SilentlyContinue\n$global:__AgentEnvSavedEnv['{key}'] = @{{ Exists = ($null -ne $item); Value = $(if ($null -ne $item) {{ $item.Value }} else {{ $null }}) }}\n[Environment]::SetEnvironmentVariable('{key}', {}, 'Process')\n", ps_quote(&value)));
             }

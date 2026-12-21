@@ -1108,7 +1108,78 @@ fn workspace_load_does_not_infer_a_workspace_without_confirmation() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout)
-            .contains("export AGENTENV_WORKSPACE_NAME='example'"));
+            .contains("export AGENTENV_WORKSPACE_NAME='Example Project'"));
+    }
+}
+
+#[test]
+fn workspace_load_exports_project_identity_and_absolute_paths_for_all_shells() {
+    let f = Fixture::new(false);
+    f.write_manifest(&manifest_text(&f).replace(
+        "name: Example Project",
+        "name: \"O'Hara $(printf injected)\"",
+    ));
+    f.apply();
+    let config_root = agentenv::config::canonical(&f.private).unwrap();
+    let code_root = agentenv::config::canonical(&f.repo).unwrap();
+    for shell in ["bash", "zsh", "powershell"] {
+        let output = f.run(
+            &f.home,
+            &["--quiet", "workspace", "load", "example", "--shell", shell],
+        );
+        assert!(
+            output.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let code = String::from_utf8(output.stdout).unwrap();
+        if shell == "powershell" {
+            assert!(code.contains("SetEnvironmentVariable('AGENTENV_WORKSPACE_NAME', 'O''Hara $(printf injected)', 'Process')"));
+            assert!(code.contains(
+                "SetEnvironmentVariable('AGENTENV_WORKSPACE_CONFIG', 'example', 'Process')"
+            ));
+            for (key, path) in [
+                ("AGENTENV_WORKSPACE_CONFIG_PATH", &config_root),
+                ("AGENTENV_WORKSPACE_CODE_PATH", &code_root),
+            ] {
+                let quoted = path.to_str().unwrap().replace('\'', "''");
+                assert!(code.contains(&format!(
+                    "SetEnvironmentVariable('{key}', '{quoted}', 'Process')"
+                )));
+            }
+        } else {
+            assert!(code.contains("export AGENTENV_WORKSPACE_NAME='O'\\''Hara $(printf injected)'"));
+            assert!(code.contains("export AGENTENV_WORKSPACE_CONFIG='example'"));
+            for (key, path) in [
+                ("AGENTENV_WORKSPACE_CONFIG_PATH", &config_root),
+                ("AGENTENV_WORKSPACE_CODE_PATH", &code_root),
+            ] {
+                let quoted = path.to_str().unwrap().replace('\'', "'\\''");
+                assert!(code.contains(&format!("export {key}='{quoted}'")));
+            }
+        }
+    }
+}
+
+#[test]
+fn workspace_load_rejects_reserved_workspace_variables() {
+    let f = Fixture::new(false);
+    let manifest = manifest_text(&f);
+    f.apply();
+    for key in [
+        "AGENTENV_WORKSPACE_NAME",
+        "AGENTENV_WORKSPACE_CONFIG",
+        "AGENTENV_WORKSPACE_CONFIG_PATH",
+        "AGENTENV_WORKSPACE_CODE_PATH",
+    ] {
+        f.write_manifest(&manifest.replace("PROJECT_FLAG", key));
+        let output = f.run(
+            &f.home,
+            &["--quiet", "workspace", "load", "example", "--shell", "bash"],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("Environment variable {key} is reserved")));
     }
 }
 
@@ -1161,7 +1232,7 @@ fn workspace_shell_load_and_unload_restore_directory_and_environment() {
         );
         assert!(
             text.contains(&format!(
-                "LOADED:{}:1:example",
+                "LOADED:{}:1:Example Project",
                 fs::canonicalize(&f.repo).unwrap().display()
             )),
             "{shell}: {text}"
@@ -1185,6 +1256,7 @@ fn workspace_shell_switch_restores_original_environment() {
     second.write_manifest(
         &manifest_text(&second)
             .replace("id: example", "id: other")
+            .replace("name: Example Project", "name: Other Project")
             .replace("value: 1", "value: 2"),
     );
     let setup = Command::new(env!("CARGO_BIN_EXE_agentenv"))
@@ -1203,7 +1275,19 @@ fn workspace_shell_switch_restores_original_environment() {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .unwrap();
-    let script = "eval \"$(agentenv workspace shell-init bash)\"\nexport PROJECT_FLAG=before\nagentenv workspace load example\nagentenv workspace load other\nprintf 'SECOND:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"$AGENTENV_WORKSPACE_NAME\"\nagentenv workspace unload\nprintf 'RESTORED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"${AGENTENV_WORKSPACE_NAME-unset}\"\n";
+    let script = concat!(
+        "eval \"$(agentenv workspace shell-init bash)\"\n",
+        "export PROJECT_FLAG=before AGENTENV_WORKSPACE_NAME=prior-name AGENTENV_WORKSPACE_CONFIG=prior-id\n",
+        "unset AGENTENV_WORKSPACE_CONFIG_PATH AGENTENV_WORKSPACE_CODE_PATH\n",
+        "agentenv workspace load example\n",
+        "printf 'FIRST:%s|%s|%s|%s\\n' \"$AGENTENV_WORKSPACE_NAME\" \"$AGENTENV_WORKSPACE_CONFIG\" \"$AGENTENV_WORKSPACE_CONFIG_PATH\" \"$AGENTENV_WORKSPACE_CODE_PATH\"\n",
+        "agentenv workspace load other\n",
+        "printf 'SECOND:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"$AGENTENV_WORKSPACE_NAME\"\n",
+        "printf 'IDENTITY:%s|%s|%s\\n' \"$AGENTENV_WORKSPACE_CONFIG\" \"$AGENTENV_WORKSPACE_CONFIG_PATH\" \"$AGENTENV_WORKSPACE_CODE_PATH\"\n",
+        "agentenv workspace unload\n",
+        "printf 'RESTORED:%s:%s:%s\\n' \"$PWD\" \"$PROJECT_FLAG\" \"${AGENTENV_WORKSPACE_NAME-unset}\"\n",
+        "printf 'RESTORED_IDENTITY:%s|%s|%s\\n' \"${AGENTENV_WORKSPACE_CONFIG-unset}\" \"${AGENTENV_WORKSPACE_CONFIG_PATH-unset}\" \"${AGENTENV_WORKSPACE_CODE_PATH-unset}\"\n",
+    );
     let result = Command::new("/bin/bash")
         .arg("-c")
         .arg(script)
@@ -1220,14 +1304,34 @@ fn workspace_shell_switch_restores_original_environment() {
     let text = String::from_utf8_lossy(&result.stdout);
     assert!(
         text.contains(&format!(
-            "SECOND:{}:2:other",
+            "FIRST:Example Project|example|{}|{}",
+            fs::canonicalize(&first.private).unwrap().display(),
+            fs::canonicalize(&first.repo).unwrap().display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "IDENTITY:other|{}|{}",
+            fs::canonicalize(&second.private).unwrap().display(),
+            fs::canonicalize(&second.repo).unwrap().display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("RESTORED_IDENTITY:prior-id|unset|unset"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "SECOND:{}:2:Other Project",
             fs::canonicalize(&second.repo).unwrap().display()
         )),
         "{text}"
     );
     assert!(
         text.contains(&format!(
-            "RESTORED:{}:before:unset",
+            "RESTORED:{}:before:prior-name",
             fs::canonicalize(&first.home).unwrap().display()
         )),
         "{text}"

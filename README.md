@@ -339,7 +339,17 @@ eval "$(agentenv workspace shell-init zsh)"  # zsh
 Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
 ```
 
-In an interactive terminal, run `agentenv workspace` or `agentenv workspace load` to see all loadable workspaces, even if only one is available. The selector shows the active workspace first, separated by a blank line from the remaining workspaces, which are sorted by project ID. The selector shows workspace metadata on the right. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` plus `AGENTENV_WORKSPACE_NAME`. Esc exits without loading. Pass a directory or project ID to `agentenv workspace load` to preselect an entry in the terminal or load it directly in a script.
+In an interactive terminal, run `agentenv workspace` or `agentenv workspace load` to see all loadable workspaces, even if only one is available. The selector shows the active workspace first, separated by a blank line from the remaining workspaces, which are sorted by project ID. The selector shows workspace metadata on the right. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` and the workspace variables below. Esc exits without loading. Pass a directory or project ID to `agentenv workspace load` to preselect an entry in the terminal or load it directly in a script.
+
+| Variable | Value |
+| --- | --- |
+| `AGENTENV_WORKSPACE_NAME` | Project name, falling back to the project ID when no name is configured |
+| `AGENTENV_WORKSPACE_CONFIG` | Project configuration ID |
+| `AGENTENV_WORKSPACE_CONFIG_PATH` | Absolute configuration directory |
+| `AGENTENV_WORKSPACE_CODE_PATH` | Absolute target directory |
+| `AGENTENV_WORKSPACE_ID` | Local workspace registration ID |
+
+These names are reserved for workspace loading and cannot be set in project `environmentVariables`.
 
 Run `agentenv workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. If no workspace is loaded, `agentenv start codex` or `agentenv start claude` opens the same selector. With shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
