@@ -1,5 +1,11 @@
 # AgentEnv – Release Notes
 
+## 2.2 – Preview Release
+
+AgentEnv 2.2.0 is in development. This preview uses the existing `uae@v2`
+configuration contract and JSON and workspace schema version `2.0.0`.
+Features and fixes will be listed here as they are completed.
+
 ## 2.1 – AgentEnv release
 
 The 2.1 release ships AgentEnv 2.1.0. It continues to use the `uae@v2` configuration contract and JSON and workspace schema version `2.0.0`. V1 configurations still require migration as described in the 2.0 notes below.
