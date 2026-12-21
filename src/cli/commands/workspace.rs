@@ -32,40 +32,47 @@ fn load(args: &Args) -> Result<i32> {
         return Err(err(2, "Usage: agentenv workspace load [DIRECTORY]"));
     }
     let entries = workspace_selector::loadable()?;
-    let requested_directory = names
-        .first()
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    let associated = requested_directory
-        .as_deref()
-        .and_then(|path| workspace::discover(path).ok());
-    let selected = match associated
-        .as_ref()
-        .and_then(|workspace| entries.iter().find(|entry| entry.id == workspace.id))
-    {
-        Some(entry) => entry,
-        None => match names.first().and_then(|name| {
-            entries
-                .iter()
-                .find(|entry| entry.project_id == *name || entry.id == *name)
-        }) {
-            Some(entry) => entry,
-            None => match workspace_selector::pick(&entries)? {
-                Some(index) => &entries[index],
-                None => return Ok(0),
-            },
-        },
+    let requested = names.first().copied();
+    let requested_index = requested.and_then(|name| {
+        workspace::discover(std::path::Path::new(name))
+            .ok()
+            .and_then(|workspace| entries.iter().position(|entry| entry.id == workspace.id))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| entry.project_id == name || entry.id == name)
+            })
+    });
+    let index = if console::is_interactive() {
+        match workspace_selector::pick(&entries, requested_index)? {
+            Some(index) => index,
+            None => return Ok(0),
+        }
+    } else {
+        match (requested, requested_index) {
+            (_, Some(index)) => index,
+            (Some(name), None) => {
+                return Err(err(10, format!("No loadable workspace matches '{name}'.")));
+            }
+            (None, None) => {
+                return Err(err(2, "Workspace selection requires an interactive terminal. In scripts, run 'agentenv workspace load DIRECTORY' with a directory or project ID."));
+            }
+        }
     };
+    let selected = &entries[index];
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
-    let mut progress = console::tui::Progress::start_with_config(
-        "LOAD",
-        &selected.project_id,
-        &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
-        &[
-            "Refresh target from project configuration",
-            "Prepare shell environment",
-        ],
-    )?;
+    let mut progress = if args.quiet {
+        None
+    } else {
+        let mut steps = apply::APPLY_PHASES.to_vec();
+        steps.push("Prepare shell environment");
+        console::tui::Progress::start_with_config(
+            "LOAD",
+            &selected.project_id,
+            &console::tui::config_id(&selected.config_root, Some(&selected.project_id)),
+            &steps,
+        )?
+    };
     let apply_args = Args {
         json: false,
         quiet: true,
@@ -76,18 +83,12 @@ fn load(args: &Args) -> Result<i32> {
             checkout.display().to_string(),
         ],
     };
-    apply::run(&apply_args)?;
-    if let Some(view) = &mut progress {
-        view.note("Target refreshed and rules applied")?;
-        view.advance()?;
-    }
-    let config = config::load(&selected.config_root)?;
-    let refreshed = workspace::get(&selected.config_root)?
-        .ok_or_else(|| err(10, "Workspace registration disappeared during apply"))?;
-    let mut shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
+    let result = prepare_shell_load(&apply_args, selected, checkout, shell, progress.as_mut());
+    let (refreshed, mut shell_code) =
+        console::tui::Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
         view.note("Shell environment prepared")?;
-        view.complete()?;
+        view.finish_and_wait("Workspace ready to load")?;
     }
     drop(progress);
     if !args.quiet {
@@ -110,6 +111,28 @@ fn load(args: &Args) -> Result<i32> {
     }
     print!("{shell_code}");
     Ok(0)
+}
+
+fn prepare_shell_load(
+    args: &Args,
+    selected: &workspace::Workspace,
+    checkout: &std::path::Path,
+    shell: workspace_shell::Shell,
+    mut progress: Option<&mut console::tui::Progress>,
+) -> Result<(workspace::Workspace, String)> {
+    apply::run_reporting(args, None, progress.as_deref_mut())?;
+    if let Some(view) = progress {
+        view.advance()?;
+        view.report(agentenv::progress::Update::task(
+            "Generate shell commands",
+            "Prepare environment variables and the target working directory for the calling shell",
+        ))?;
+    }
+    let config = config::load(&selected.config_root)?;
+    let refreshed = workspace::get(&selected.config_root)?
+        .ok_or_else(|| err(10, "Workspace registration disappeared during apply. Run 'agentenv workspace' to find the current registration, or rerun apply to register the project."))?;
+    let shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
+    Ok((refreshed, shell_code))
 }
 
 fn unload(args: &Args) -> Result<i32> {
@@ -135,6 +158,7 @@ fn unload(args: &Args) -> Result<i32> {
             true,
         );
         workspace_shell::append_report(shell, &mut code, &report);
+        workspace_shell::append_completion(shell, &mut code);
     }
     print!("{code}");
     Ok(0)
@@ -168,26 +192,18 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 console::tui::Progress::start(
                     "WORKSPACE CLEANUP",
                     "Local registry",
-                    &[
-                        "Read workspace registry",
-                        "Check paths and remove stale registrations",
-                        "Summarize cleanup",
-                    ],
+                    &workspace::CLEANUP_PHASES,
                 )?
             } else {
                 None
             };
-            let mut stage = 0usize;
-            let removed = workspace::cleanup_with_progress(dry_run, &mut |message| {
+            let result = workspace::cleanup_reporting(dry_run, &mut |update| {
                 if let Some(view) = &mut progress {
-                    if stage > 0 {
-                        view.advance()?;
-                    }
-                    view.note(message)?;
+                    view.report(update)?;
                 }
-                stage += 1;
                 Ok(())
-            })?;
+            });
+            let removed = console::tui::Progress::show_error(progress.as_mut(), result)?;
             let changes = removed
                 .iter()
                 .map(|entry| {

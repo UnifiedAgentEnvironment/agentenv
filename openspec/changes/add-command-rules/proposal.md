@@ -7,7 +7,7 @@ Teams need to share shell-command permission conventions across Claude Code and 
 ## What changes
 
 - Parse, validate, and preserve root project and profile command rules in `uae@v2`.
-- Resolve rules from forced and root-selected profiles, with the most restrictive decision winning. Skip path-only rules and require recorded approval for optional-profile `allow` rules.
+- Resolve rules from forced and selected profiles, with the most restrictive decision winning. Apply path-selected profile rules at root without separate approval.
 - Extend private selections and interactive configuration to record and revoke per-rule approvals.
 - Render the resolved rules into managed Claude Code permissions and a dedicated Codex rules file on apply, with safe reconciliation of owned output.
 - Report skipped or unsupported rules and preview changes without writing during dry-run.

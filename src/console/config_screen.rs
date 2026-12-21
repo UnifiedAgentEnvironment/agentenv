@@ -1,7 +1,15 @@
 use super::agent_settings::{AgentFileEdit, AgentSettings};
-use super::catalog::{self, MarketplaceInfo, PluginDetails};
+use super::catalog::{MarketplaceInfo, PluginDetails};
+use super::catalog_cache::{
+    format_last_refresh, CatalogCache, CatalogRequest, CatalogSource, RefreshReport, NOT_INDEXED,
+};
 use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
+use super::directory_browser::{self, bounded_directory, portable_path as portable_relative_path};
+use super::field_panel::render_fields;
+use super::selection::{self, checkbox, move_selection, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
+use super::text_input::TextBuffer;
+use super::tree::TreeRow;
 use super::tui::{self, Tui};
 use crate::command_rules::{CommandRule, Decision};
 use crate::config;
@@ -15,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub struct ConfigResult {
+    pub prepared_sources: Option<crate::sources::PreparedSources>,
     pub yaml: String,
     pub target: Option<PathBuf>,
     pub apply: bool,
@@ -621,15 +630,15 @@ fn edit_node(
                     );
                     tui::details(frame, panes[1], "DETAILS", &detail);
                 })?;
-                match tui.key()?.code {
+                match selection::collection_shortcut(tui.key()?).code {
                     KeyCode::Up => selected = selected.saturating_sub(1),
                     KeyCode::Down => selected = (selected + 1).min(rows.len() - 1),
                     KeyCode::Left | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('a') => {
+                    KeyCode::F(7) => {
                         seq.push(template(context));
                         selected = seq.len() - 1;
                     }
-                    KeyCode::Char('x') if selected < seq.len() => {
+                    KeyCode::F(8) if selected < seq.len() => {
                         seq.remove(selected);
                         selected = selected.min(seq.len());
                     }
@@ -673,6 +682,13 @@ fn marketplace_parts(entry: &Value) -> (String, String, Option<String>) {
 }
 
 fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
+    info.agents = get(entry, "agents")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let agentenv = get(entry, "agentenv")
         .and_then(Value::as_bool)
         .unwrap_or(false);
@@ -683,6 +699,7 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
         info.profiles.clear();
         info.profile_descriptions.clear();
         info.profile_hooks.clear();
+        info.profile_hook_details.clear();
         info.profile_rules.clear();
     }
     if !plugins {
@@ -752,12 +769,16 @@ fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<S
     {
         for (index, entry) in markets.iter_mut().enumerate() {
             let signature = marketplace_signature(entry);
-            let resolved = infos
-                .get(index)
-                .filter(|info| info.status == "Ready" && info.signature == signature);
+            let matching = infos.get(index).filter(|info| info.signature == signature);
             if let Some(map) = entry.as_mapping_mut() {
+                if matching.is_some_and(|info| info.status == NOT_INDEXED) {
+                    // Without metadata, retain the last saved hints for this source.
+                    continue;
+                }
                 map.remove(key("artefacts"));
-                if let Some(info) = resolved.filter(|info| !info.artefacts.is_empty()) {
+                if let Some(info) =
+                    matching.filter(|info| info.status == "Ready" && !info.artefacts.is_empty())
+                {
                     map.insert(
                         key("artefacts"),
                         Value::Sequence(info.artefacts.iter().map(|kind| key(kind)).collect()),
@@ -770,103 +791,243 @@ fn serialize_project_config(yaml: &Value, infos: &[MarketplaceInfo]) -> Result<S
         .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))
 }
 
-fn refresh_marketplaces(
+fn set_marketplace_source_field(entry: &mut Value, field: &str, value: &str) {
+    let before = catalog_source(entry);
+    if let Some(map) = entry.as_mapping_mut() {
+        if matches!(field, "ref" | "sparse") && value.is_empty() {
+            map.remove(key(field));
+        } else {
+            map.insert(key(field), key(value));
+        }
+    }
+    if before != catalog_source(entry) {
+        if let Some(map) = entry.as_mapping_mut() {
+            map.remove(key("artefacts"));
+        }
+    }
+}
+
+fn catalog_source(entry: &Value) -> CatalogSource {
+    let (kind, source, reference) = marketplace_parts(entry);
+    CatalogSource {
+        kind,
+        source,
+        reference,
+        sparse: get(entry, "sparse")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+fn marketplace_entries(yaml: &Value) -> &[Value] {
+    get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn load_marketplace_infos(
+    root: &Path,
+    yaml: &Value,
+    cache: &mut CatalogCache,
+) -> Vec<MarketplaceInfo> {
+    marketplace_entries(yaml)
+        .iter()
+        .map(|entry| {
+            let source = catalog_source(entry);
+            let mut info = cache
+                .get(root, &source)
+                .cloned()
+                .unwrap_or_else(|| MarketplaceInfo {
+                    status: if source.source.is_empty() {
+                        "Source required"
+                    } else {
+                        NOT_INDEXED
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            info.signature = marketplace_signature(entry);
+            filter_marketplace_catalog(&mut info, entry);
+            info
+        })
+        .collect()
+}
+
+fn project_skill_entries(yaml: &Value) -> impl Iterator<Item = (Option<usize>, &Value)> {
+    let path_count = get(yaml, "project")
+        .and_then(|project| get(project, "paths"))
+        .and_then(Value::as_sequence)
+        .map_or(0, Vec::len);
+    std::iter::once(None)
+        .chain((0..path_count).map(Some))
+        .flat_map(move |scope| {
+            skill_list_mut_ref(yaml, scope)
+                .into_iter()
+                .flatten()
+                .map(move |skill| (scope, skill))
+        })
+}
+
+fn indexable_source(entry: &Value) -> Option<CatalogSource> {
+    let source = catalog_source(entry);
+    (matches!(source.kind.as_str(), "github" | "remote" | "local") && !source.source.is_empty())
+        .then(|| source.fetch_key())
+}
+
+fn catalog_sources(yaml: &Value) -> BTreeSet<CatalogSource> {
+    marketplace_entries(yaml)
+        .iter()
+        .chain(project_skill_entries(yaml).map(|(_, skill)| skill))
+        .filter_map(indexable_source)
+        .collect()
+}
+
+fn catalog_request_for_form(yaml: &Value, form: &InputForm) -> Option<CatalogRequest> {
+    let (entry, skill) = match &form.target {
+        FormTarget::Marketplace(index, _) => (marketplace_entries(yaml).get(*index)?, None),
+        FormTarget::PathSkill(scope, index, _) => {
+            let entry = skill_list_mut_ref(yaml, *scope)?.get(*index)?;
+            let name = get(entry, "name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+            (entry, name)
+        }
+        _ => return None,
+    };
+    Some(CatalogRequest {
+        source: indexable_source(entry)?,
+        skill,
+    })
+}
+
+fn is_catalog_refresh_key(event: crossterm::event::KeyEvent) -> bool {
+    event.code == KeyCode::F(11)
+        || (event.code == KeyCode::Char('r') && event.modifiers == KeyModifiers::CONTROL)
+}
+
+fn refresh_catalogs(
     tui: &mut Tui,
     root: &Path,
     yaml: &Value,
-    previous: &[MarketplaceInfo],
-) -> Result<Vec<MarketplaceInfo>> {
+    cache: &mut CatalogCache,
+    sources: &BTreeSet<CatalogSource>,
+) -> Result<RefreshReport> {
     let config_id = tui::config_id(root, get(yaml, "id").and_then(Value::as_str));
     let workspace = get(yaml, "name")
         .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty())
         .unwrap_or(&config_id);
-    let entries = get(yaml, "marketplaces")
-        .and_then(Value::as_sequence)
-        .cloned()
-        .unwrap_or_default();
-    let mut result = Vec::new();
-    for (i, entry) in entries.iter().enumerate() {
-        let (kind, source, reference) = marketplace_parts(entry);
-        let sparse = get(entry, "sparse").and_then(Value::as_str);
-        let signature = marketplace_signature(entry);
-        if let Some(cached) = previous.get(i).filter(|info| info.signature == signature) {
-            result.push(cached.clone());
-            continue;
+    let mut subjects = BTreeMap::<CatalogSource, BTreeSet<String>>::new();
+    for market in marketplace_entries(yaml) {
+        if let Some(source) = indexable_source(market).filter(|source| sources.contains(source)) {
+            let kind = if source.kind == "local" {
+                config::MarketplaceType::Local
+            } else {
+                config::MarketplaceType::Remote
+            };
+            let name = cache
+                .cached(&source)
+                .and_then(|info| info.name.as_ref().or(info.id.as_ref()))
+                .cloned()
+                .unwrap_or_else(|| crate::sources::marketplace_name(&source.source, &kind));
+            subjects
+                .entry(source)
+                .or_default()
+                .insert(format!("marketplace {name}"));
         }
+    }
+    for (_, skill) in project_skill_entries(yaml) {
+        if let Some(source) = indexable_source(skill).filter(|source| sources.contains(source)) {
+            let label = match get(skill, "name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+            {
+                Some(name) => format!("skill {name}"),
+                None => "skill source".into(),
+            };
+            subjects.entry(source).or_default().insert(label);
+        }
+    }
+    let mut current = 0;
+    let plan: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            subjects
+                .get(source)
+                .map(|items| items.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_else(|| vec!["configured source".into()])
+        })
+        .collect();
+    let mut messages = Vec::new();
+    let report = cache.refresh(sources, |source| {
+        current += 1;
+        let subject = subjects
+            .get(source)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| "configured source".into());
+        messages.push(crate::sources::source_action(
+            source.kind != "local",
+            &subject,
+        ));
         tui.draw(|frame| {
             let body = tui::config_shell(
                 frame,
                 "CONFIG",
-                "Fetching catalog metadata",
+                "",
                 workspace,
                 &config_id,
-                "Loading marketplace index",
+                "Refreshing metadata",
             );
-            let [left, right] = tui::config_columns(body);
-            let labels = entries
-                .iter()
-                .map(|value| marketplace_parts(value).1)
-                .collect::<Vec<_>>();
-            tui::list_focus(frame, left, "MARKETPLACES", &labels, i, tui::TEAL, false);
-            tui::details(
-                frame,
-                right,
-                "CATALOG",
-                &["Fetching source, plugins, profiles, and skills".into()],
-            );
+            tui::render_source_progress(frame, tui::progress_body(body), current, &plan, &messages);
         })?;
-        let mut info = catalog::fetch(root, &kind, &source, reference.as_deref(), sparse);
-        info.signature = signature;
-        filter_marketplace_catalog(&mut info, entry);
-        let mut offset = 0usize;
-        loop {
-            tui.draw(|frame| {
-                let body = tui::config_shell(
-                    frame,
-                    "CONFIG",
-                    if info.status == "Ready" {
-                        "Marketplace fetched"
-                    } else {
-                        "Marketplace fetch failed · ↑↓ Scroll · Enter Continue"
-                    },
-                    workspace,
-                    &config_id,
-                    "Marketplace output",
-                );
-                let [left, right] = tui::config_columns(body);
-                let labels = entries
-                    .iter()
-                    .map(|value| marketplace_parts(value).1)
-                    .collect::<Vec<_>>();
-                tui::list_focus(frame, left, "MARKETPLACES", &labels, i, tui::TEAL, false);
-                tui::config_text(
-                    frame,
-                    right,
-                    "FETCH OUTPUT",
-                    &info
-                        .output
-                        .iter()
-                        .skip(offset)
-                        .take(100)
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    tui::TEAL,
-                );
-            })?;
-            if info.status == "Ready" {
-                break;
-            }
-            match tui.key()?.code {
-                KeyCode::Enter => break,
-                KeyCode::Up => offset = offset.saturating_sub(1),
-                KeyCode::Down => offset = (offset + 1).min(info.output.len().saturating_sub(1)),
-                _ => {}
-            }
-        }
-        result.push(info);
+        Ok(source.fetch(root))
+    })?;
+    if !report.errors.is_empty() {
+        tui.config_preview_with_accent(
+            "Catalog refresh failed for some sources",
+            workspace,
+            &report.errors,
+            "Enter / Esc Continue Editing",
+            tui::RED,
+        )?;
     }
-    Ok(result)
+    Ok(report)
+}
+
+fn load_changed_catalogs(
+    tui: &mut Tui,
+    root: &Path,
+    yaml: &Value,
+    cache: &mut CatalogCache,
+    sources: BTreeSet<CatalogRequest>,
+) -> Result<Option<String>> {
+    let missing = cache.missing_sources(sources);
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        refresh_catalogs(tui, root, yaml, cache, &missing)?.summary(missing.len()),
+    ))
+}
+
+fn merge_catalog_defaults<K: Ord + Clone, V: Clone>(
+    baseline: &mut BTreeMap<K, V>,
+    draft: &mut BTreeMap<K, V>,
+    defaults: BTreeMap<K, V>,
+    edited: impl Fn(&K) -> bool,
+) {
+    for (key, value) in defaults {
+        if !baseline.contains_key(&key) && !edited(&key) {
+            draft.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        baseline.entry(key).or_insert(value);
+    }
 }
 
 fn prepare_checkout(
@@ -1251,6 +1412,12 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                     source: source.clone(),
                     forced: *forced,
                     hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
+                    hook_details: info
+                        .profile_hook_details
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    agents: info.agents.clone(),
                     rules: info.profile_rules.get(id).cloned().unwrap_or_default(),
                 })
         })
@@ -1383,32 +1550,27 @@ fn path_navigation_rows(
     selected_path: usize,
     field: usize,
     expanded: bool,
-) -> (Vec<String>, usize) {
+) -> (Vec<TreeRow>, usize) {
     let paths = project_path_rows(yaml);
     let mut rows = Vec::new();
     let mut selected_row = 0;
     for (index, path) in paths.iter().enumerate() {
         if index == selected_path {
             if expanded {
-                rows.push(format!("▾ {path}"));
+                rows.push(TreeRow::Expanded(path.clone()));
                 let fields = scope_fields(index == 0);
                 for (position, (id, label)) in fields.iter().enumerate() {
                     if *id == field {
                         selected_row = rows.len();
                     }
-                    let branch = if position + 1 == fields.len() {
-                        "└─"
-                    } else {
-                        "├─"
-                    };
-                    rows.push(format!("  {branch} {label}"));
+                    rows.push(TreeRow::branch(label, &[], position + 1 == fields.len()));
                 }
             } else {
                 selected_row = rows.len();
-                rows.push(path.clone());
+                rows.push(TreeRow::Root(path.clone()));
             }
         } else {
-            rows.push(path.clone());
+            rows.push(TreeRow::Root(path.clone()));
         }
     }
     (rows, selected_row)
@@ -1441,14 +1603,6 @@ fn resolved_project_path(target: Option<&Path>, relative: &str) -> Option<PathBu
     resolved_target_location(Some(&target.join(relative)))
 }
 
-/// Render relative paths consistently in the TUI and manifest on every platform.
-fn portable_relative_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 fn relative_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     let root = config::canonical(root).ok()?;
     let path = config::canonical(path).ok()?;
@@ -1475,12 +1629,6 @@ fn relative_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(relative)
 }
 
-fn bounded_directory(root: &Path, path: &Path) -> Option<PathBuf> {
-    let root = config::canonical(root).ok()?;
-    let path = config::canonical(path).ok()?;
-    path.strip_prefix(root).ok().map(Path::to_path_buf)
-}
-
 fn browser_location(browser: &BrowserState, config_root: &Path) -> String {
     match &browser.target {
         BrowserTarget::Specification(_) | BrowserTarget::ProjectPath(_) => browser
@@ -1504,15 +1652,7 @@ fn browser_location(browser: &BrowserState, config_root: &Path) -> String {
 }
 
 fn browser_display_rows(browser: &BrowserState) -> Vec<String> {
-    let (mut rows, _, _) = directory_rows(browser);
-    if browser.creating_directory {
-        let mut name = browser.directory_name.clone();
-        name.insert(browser.directory_cursor, '▏');
-        if let Some(action) = rows.last_mut() {
-            *action = format!("+ New Directory: {}", name.iter().collect::<String>());
-        }
-    }
-    rows
+    directory_rows(browser).0
 }
 
 fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry> {
@@ -1663,18 +1803,6 @@ fn move_scope_selection(selected: &mut usize, down: bool, global: bool) -> bool 
     changed
 }
 
-/// Move within a menu, reporting whether the selection actually changed.
-fn move_selection(selected: &mut usize, down: bool, count: usize) -> bool {
-    let next = if down {
-        selected.saturating_add(1).min(count.saturating_sub(1))
-    } else {
-        selected.saturating_sub(1)
-    };
-    let changed = next != *selected;
-    *selected = next;
-    changed
-}
-
 fn shorten_source(source: &str) -> String {
     if source.chars().count() <= 25 {
         return source.into();
@@ -1740,51 +1868,84 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
     aligned_rows(&rows)
 }
 
-type SkillDescriptionCache =
-    BTreeMap<(String, String, Option<String>, String), BTreeMap<String, String>>;
+type LocalSkillDescriptions = BTreeMap<(String, String), Option<String>>;
+type InstalledSkillDescriptions = BTreeMap<(Option<usize>, CatalogSource, String), String>;
+
+fn installed_skill_descriptions(
+    yaml: &Value,
+    workspace: &crate::workspace::Workspace,
+    manifest: &str,
+) -> InstalledSkillDescriptions {
+    use sha2::{Digest, Sha256};
+    // The installed state stores a resolved commit but does not store the original ref.
+    // Reuse it only for declarations from the exact applied manifest.
+    if workspace.manifest_digest != format!("{:x}", Sha256::digest(manifest.as_bytes())) {
+        return BTreeMap::new();
+    }
+    project_skill_entries(yaml)
+        .filter_map(|(scope, entry)| {
+            let source = catalog_source(entry);
+            if !matches!(source.kind.as_str(), "github" | "remote" | "marketplace") {
+                return None;
+            }
+            let name = get(entry, "name")?.as_str()?;
+            let location = current_scope_name(yaml, scope);
+            let installed = workspace
+                .selections
+                .iter()
+                .find(|selection| Path::new(&selection.path) == Path::new(&location))?
+                .skills
+                .get(name)?;
+            Some((
+                (scope, source, name.to_owned()),
+                installed.description.clone(),
+            ))
+        })
+        .collect()
+}
 
 fn selected_skill_description(
     yaml: &Value,
     skill: &PathSkillEntry,
     root: &Path,
     infos: &[MarketplaceInfo],
-    cache: &mut SkillDescriptionCache,
+    local: &mut LocalSkillDescriptions,
+    catalogs: &mut CatalogCache,
+    installed: &InstalledSkillDescriptions,
 ) -> Option<String> {
     let entry = skill_list_mut_ref(yaml, skill.scope)?.get(skill.index)?;
-    let kind = get(entry, "type")?.as_str()?;
-    let source = get(entry, "source")?.as_str()?;
-    if kind == "marketplace" {
-        return infos
-            .iter()
-            .find(|info| info.id.as_deref() == Some(source))?
-            .skill_descriptions
-            .get(&skill.name)
-            .cloned();
+    let source = catalog_source(entry);
+    if source.source.is_empty() {
+        return None;
     }
-    let reference = get(entry, "ref").and_then(Value::as_str).map(str::to_owned);
-    let key = (
-        kind.to_owned(),
-        source.to_owned(),
-        reference.clone(),
-        if kind == "local" {
-            skill.name.clone()
-        } else {
-            String::new()
-        },
-    );
-    cache
-        .entry(key)
-        .or_insert_with(|| {
-            if kind == "local" {
-                crate::workspace::description_in_source(&root.join(source), &skill.name)
-                    .map(|description| BTreeMap::from([(skill.name.clone(), description)]))
-                    .unwrap_or_default()
-            } else {
-                catalog::fetch(root, kind, source, reference.as_deref(), None).skill_descriptions
-            }
-        })
-        .get(&skill.name)
+    if source.kind == "local" {
+        if let Some(description) = catalogs
+            .cached(&source)
+            .and_then(|info| info.skill_descriptions.get(&skill.name))
+        {
+            return Some(description.clone());
+        }
+        return local
+            .entry((source.source.clone(), skill.name.clone()))
+            .or_insert_with(|| {
+                crate::workspace::description_in_source(&root.join(&source.source), &skill.name)
+            })
+            .clone();
+    }
+    let info = if source.kind == "marketplace" {
+        infos
+            .iter()
+            .find(|info| info.id.as_deref() == Some(source.source.as_str()))
+    } else {
+        catalogs.get(root, &source)
+    };
+    if let Some(info) = info {
+        return info.skill_descriptions.get(&skill.name).cloned();
+    }
+    installed
+        .get(&(skill.scope, source, skill.name.clone()))
         .cloned()
+        .or_else(|| Some(NOT_INDEXED.into()))
 }
 
 fn skill_list_mut_ref(yaml: &Value, path_index: Option<usize>) -> Option<&Vec<Value>> {
@@ -1819,6 +1980,28 @@ fn scoped_profiles(
         .collect()
 }
 
+fn effective_hook_agents(
+    yaml: &Value,
+    profile: &ProfileOption,
+    hook: &crate::profiles::AiHook,
+) -> Vec<String> {
+    get(yaml, "agents")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| {
+            agent
+                .as_str()
+                .or_else(|| get(agent, "id").and_then(Value::as_str))
+        })
+        .filter(|agent| {
+            (profile.agents.is_empty() || profile.agents.iter().any(|a| a == agent))
+                && (hook.agents.is_empty() || hook.agents.iter().any(|a| a == agent))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 fn scoped_hook_rows(
     yaml: &Value,
     profile: Option<&ProfileOption>,
@@ -1850,15 +2033,25 @@ fn scoped_hook_rows(
             (
                 profile.forced || enabled.contains(id),
                 locked,
-                event.clone(),
+                if let Some(hook) = profile.hook_details.get(id) {
+                    let agents = effective_hook_agents(yaml, profile, hook);
+                    if agents.is_empty() {
+                        format!("{event} · no matching agent")
+                    } else {
+                        format!("{event} · {}", agents.join(", "))
+                    }
+                } else {
+                    event.clone()
+                },
                 id.clone(),
             )
         })
         .collect();
     let approvals = rule_states.get(&(profile.source.clone(), profile.id.clone()));
     for rule in &profile.rules {
-        let enabled = global
-            && (profile.forced
+        let enabled = active_here
+            && (!global
+                || profile.forced
                 || rule.decision != Decision::Allow
                 || approvals.is_some_and(|rules| {
                     rules
@@ -1870,7 +2063,7 @@ fn scoped_hook_rows(
         let kind = format!(
             "{:?}{}",
             rule.decision,
-            if global { "" } else { " · path skipped" }
+            if global { "" } else { " · project root" }
         );
         let agents = rule
             .agents
@@ -1914,7 +2107,7 @@ fn render_project_paths(
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
     rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
     inspector: &InspectorState,
-    rule_editor: Option<&CommandRuleEditor>,
+    rule_editor: Option<&mut CommandRuleEditor>,
 ) {
     let [left, right] = tui::config_navigation_columns(area);
     let (path_rows, selected_row) =
@@ -2011,7 +2204,7 @@ fn render_project_paths(
                 ]
             })
             .collect::<Vec<_>>();
-        tui::config_grid_table(
+        tui::config_scrolling_grid_table(
             frame,
             rows[0],
             "COMMAND RULES",
@@ -2107,7 +2300,7 @@ fn render_project_paths(
     if field_cursor == 1 {
         let selected = profiles.get(profile_cursor);
         if focus == 3 {
-            let (hooks, _, _) =
+            let (hooks, _, hook_scope) =
                 scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
             tui::config_activation_table(
                 frame,
@@ -2119,30 +2312,63 @@ fn render_project_paths(
                 matches!(inspector, InspectorState::View),
                 tui::TEAL,
             );
-            let details =
-                hooks
-                    .get(hook_cursor)
-                    .map_or_else(Vec::new, |(active, locked, event, hook)| {
-                        vec![
-                            (
-                                "Profile".into(),
-                                selected.map_or_else(|| "—".into(), |profile| profile.name.clone()),
-                            ),
-                            ("Event / Rule".into(), event.clone()),
-                            ("Hook / Command".into(), hook.clone()),
-                            (
-                                "Status".into(),
-                                if *locked {
-                                    "Read-only"
-                                } else if *active {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                }
-                                .into(),
-                            ),
-                        ]
-                    });
+            let mut details = Vec::new();
+            if let Some((active, locked, event, hook_id)) = hooks.get(hook_cursor) {
+                details.push((
+                    "Profile".into(),
+                    selected.map_or_else(|| "—".into(), |p| p.name.clone()),
+                ));
+                details.push(("Event / Rule".into(), event.clone()));
+                details.push(("Hook / Command".into(), hook_id.clone()));
+                if let Some((profile, hook)) =
+                    selected.and_then(|p| p.hook_details.get(hook_id).map(|h| (p, h)))
+                {
+                    let agents = effective_hook_agents(yaml, profile, hook);
+                    details.push(("Scope".into(), hook_scope));
+                    details.push((
+                        "Agents".into(),
+                        if agents.is_empty() {
+                            "No matching configured agent".into()
+                        } else {
+                            agents.join(", ")
+                        },
+                    ));
+                    if let Some(matcher) = &hook.matcher {
+                        details.push(("Matcher".into(), matcher.clone()));
+                    }
+                    details.push(("Command".into(), hook.command.clone()));
+                    if let Some(command) = &hook.command_windows {
+                        details.push(("Windows command".into(), command.clone()));
+                    }
+                    let unsupported: Vec<_> = agents
+                        .iter()
+                        .filter(|agent| {
+                            hook.matcher.is_some()
+                                && !crate::profiles::supports_hook_matcher(agent, &hook.event)
+                        })
+                        .collect();
+                    if !unsupported.is_empty() {
+                        details.push((
+                            "Unsupported matcher".into(),
+                            unsupported
+                                .iter()
+                                .map(|a| a.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ));
+                    }
+                }
+                details.push((
+                    "Status".into(),
+                    match (*active, *locked) {
+                        (true, true) => "Enabled (read-only)",
+                        (false, true) => "Read-only",
+                        (true, false) => "Enabled",
+                        (false, false) => "Disabled",
+                    }
+                    .into(),
+                ));
+            }
             tui::config_detail_table(frame, rows[2], "HOOK DETAILS", &details);
             return;
         }
@@ -2188,7 +2414,7 @@ fn render_project_paths(
     } else {
         let skills = path_skill_entries(yaml, path_scope);
         let skill_rows = skill_grid_rows(yaml, &skills);
-        tui::config_grid_table(
+        tui::config_scrolling_grid_table(
             frame,
             rows[0],
             "SKILLS",
@@ -2204,27 +2430,7 @@ fn render_project_paths(
         );
         if let InspectorState::Input(form) = inspector {
             if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
-                let lines = form
-                    .labels
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let value = if form.typing && form.selected == index {
-                            let mut shown = form.buffer.clone();
-                            shown.insert(form.cursor, '▏');
-                            shown.iter().collect::<String>()
-                        } else {
-                            form.values[index].clone()
-                        };
-                        format!(
-                            "{}{}  {}",
-                            if form.selected == index { "▸ " } else { "  " },
-                            label,
-                            value
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                tui::config_text(frame, rows[2], "EDIT SKILL", &lines, tui::TEAL);
+                render_input_form(frame, rows[2], "EDIT SKILL", form);
                 return;
             }
         }
@@ -2723,13 +2929,11 @@ fn render_marketplace_config(
     if editing_marketplace {
         match inspector {
             InspectorState::Input(form) => {
-                let lines = input_form_lines(form);
-                tui::config_text(
+                render_input_form(
                     frame,
                     right_rows[2],
                     &format!("EDIT {}", form.labels[0]),
-                    &lines,
-                    tui::TEAL,
+                    form,
                 );
             }
             InspectorState::Choice(choice) => tui::config_list(
@@ -2749,10 +2953,7 @@ fn render_marketplace_config(
                 frame,
                 right_rows[2],
                 &toggle.label,
-                &[format!(
-                    "{}  Enabled",
-                    if toggle.enabled { "[✓]" } else { "[ ]" }
-                )],
+                &[format!("{}  Enabled", checkbox(toggle.enabled))],
                 0,
                 true,
                 tui::TEAL,
@@ -2871,7 +3072,7 @@ fn section_details(
                 let enabled = get(yaml, "agents")
                     .and_then(Value::as_sequence)
                     .is_some_and(|v| v.iter().any(|e| e.as_str() == Some(agent)));
-                format!("{}  {}", if enabled { "[✓]" } else { "[ ]" }, agent)
+                format!("{}  {}", checkbox(enabled), agent)
             })
             .collect(),
         2 => project
@@ -3116,6 +3317,18 @@ struct MarketplaceToggleState {
     enabled: bool,
 }
 
+impl MarketplaceToggleState {
+    fn apply(&self, yaml: &mut Value) {
+        if let Some(map) = get_mut(yaml, "marketplaces")
+            .and_then(Value::as_sequence_mut)
+            .and_then(|entries| entries.get_mut(self.marketplace))
+            .and_then(Value::as_mapping_mut)
+        {
+            map.insert(key(&self.field), Value::Bool(self.enabled));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ProfileOption {
     id: String,
@@ -3126,6 +3339,8 @@ struct ProfileOption {
     source: String,
     forced: bool,
     hooks: Vec<(String, String)>,
+    hook_details: BTreeMap<String, crate::profiles::AiHook>,
+    agents: Vec<String>,
     rules: Vec<CommandRule>,
 }
 
@@ -3152,31 +3367,25 @@ struct InputForm {
     values: Vec<String>,
     selected: usize,
     typing: bool,
-    buffer: Vec<char>,
-    cursor: usize,
+    buffer: TextBuffer,
 }
 
-fn input_form_lines(form: &InputForm) -> Vec<String> {
-    let pairs = form
+fn render_input_form(frame: &mut ratatui::Frame<'_>, area: Rect, title: &str, form: &InputForm) {
+    let fields = form
         .labels
         .iter()
-        .enumerate()
-        .map(|(index, label)| {
-            let value = if form.typing && form.selected == index {
-                let mut shown = form.buffer.clone();
-                shown.insert(form.cursor, '▏');
-                shown.iter().collect::<String>()
-            } else {
-                form.values[index].clone()
-            };
-            (label.as_str(), value)
-        })
+        .cloned()
+        .zip(form.values.iter().cloned())
         .collect::<Vec<_>>();
-    aligned_rows(&pairs)
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| format!("{}{line}", if form.selected == index { "▸ " } else { "  " }))
-        .collect()
+    render_fields(
+        frame,
+        area,
+        title,
+        &fields,
+        form.selected,
+        true,
+        form.typing.then_some(&form.buffer),
+    );
 }
 
 impl InputForm {
@@ -3187,8 +3396,7 @@ impl InputForm {
             values: vec![value.clone()],
             selected: 0,
             typing: true,
-            buffer: value.chars().collect(),
-            cursor: value.chars().count(),
+            buffer: TextBuffer::new(&value),
         }
     }
 
@@ -3199,19 +3407,17 @@ impl InputForm {
             values: vec![key_value, value],
             selected: 0,
             typing: false,
-            buffer: Vec::new(),
-            cursor: 0,
+            buffer: TextBuffer::default(),
         }
     }
 
     fn begin_typing(&mut self) {
-        self.buffer = self.values[self.selected].chars().collect();
-        self.cursor = self.buffer.len();
+        self.buffer = TextBuffer::new(&self.values[self.selected]);
         self.typing = true;
     }
 
     fn accept_buffer(&mut self) {
-        self.values[self.selected] = self.buffer.iter().collect();
+        self.values[self.selected] = self.buffer.value();
         self.typing = false;
     }
 }
@@ -3228,8 +3434,7 @@ struct BrowserState {
     root_limit: Option<PathBuf>,
     selected: usize,
     creating_directory: bool,
-    directory_name: Vec<char>,
-    directory_cursor: usize,
+    directory_name: TextBuffer,
 }
 
 enum InspectorState {
@@ -3290,13 +3495,9 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let mut rows = vec![
-                format!("{}  Arc42", if enabled("arc42") { "[✓]" } else { "[ ]" }),
-                format!("{}  ADR", if enabled("adr") { "[✓]" } else { "[ ]" }),
-                format!(
-                    "{}  Spec-Driven · {}",
-                    if spec_enabled { "[✓]" } else { "[ ]" },
-                    framework
-                ),
+                format!("{}  Arc42", checkbox(enabled("arc42"))),
+                format!("{}  ADR", checkbox(enabled("adr"))),
+                format!("{}  Spec-Driven · {}", checkbox(spec_enabled), framework),
             ];
             if !single_repository(yaml) {
                 rows.insert(0, "Specification Location".into());
@@ -3462,30 +3663,49 @@ fn setting_value_preview(
     }
 }
 
+fn project_scalar_fields(
+    yaml: &Value,
+    section: usize,
+    target: Option<&Path>,
+) -> Vec<(String, String)> {
+    let rows = setting_section_rows(yaml, section, target);
+    let mut pairs = rows
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let (_, values) = setting_value_preview(yaml, section, index, target);
+            let label = if section == 4 && label.starts_with("Target Directory") {
+                "Target Directory"
+            } else {
+                label.as_str()
+            };
+            (
+                label.to_owned(),
+                values.first().cloned().unwrap_or_else(|| "-".into()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let index = if section == 0 {
+        3
+    } else {
+        pairs.len().saturating_sub(1)
+    };
+    pairs.insert(index, (String::new(), String::new()));
+    pairs
+}
+
+#[cfg(test)]
 fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path>) -> Vec<String> {
     let rows = setting_section_rows(yaml, section, target);
     match section {
         0 | 4 => {
-            let pairs = rows
-                .iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    let (_, values) = setting_value_preview(yaml, section, index, target);
-                    let label = if section == 4 && label.starts_with("Target Directory") {
-                        "Target Directory"
-                    } else {
-                        label.as_str()
-                    };
-                    (label, values.first().cloned().unwrap_or_else(|| "-".into()))
-                })
-                .collect::<Vec<_>>();
-            let mut lines = aligned_rows(&pairs);
-            let padding_before = if section == 0 {
-                3
-            } else {
-                lines.len().saturating_sub(1)
-            };
-            lines.insert(padding_before, String::new());
+            let fields = project_scalar_fields(yaml, section, target);
+            let mut lines = aligned_rows(&fields);
+            for (line, (label, _)) in lines.iter_mut().zip(fields) {
+                if label.is_empty() {
+                    line.clear();
+                }
+            }
             lines
         }
         1 => rows,
@@ -3628,13 +3848,7 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
             else {
                 return;
             };
-            if let Some(map) = entry.as_mapping_mut() {
-                if matches!(field.as_str(), "ref" | "sparse") && form.values[0].is_empty() {
-                    map.remove(key(field));
-                } else {
-                    map.insert(key(field), key(&form.values[0]));
-                }
-            }
+            set_marketplace_source_field(entry, field, &form.values[0]);
         }
         FormTarget::PathSkill(path_index, index, field) => {
             let Some(list) = skill_list_mut(yaml, *path_index) else {
@@ -3655,44 +3869,18 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
 }
 
 fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
-    let canonical_limit = browser
-        .root_limit
-        .as_ref()
-        .map(|limit| config::canonical(limit).ok());
-    let mut directories = fs::read_dir(&browser.current)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_dir()
-                && path.file_name().is_none_or(|name| name != ".git")
-                && canonical_limit.as_ref().is_none_or(|limit| {
-                    limit.as_ref().is_some_and(|limit| {
-                        config::canonical(path).is_ok_and(|canonical| canonical.starts_with(limit))
-                    })
-                })
-        })
-        .collect::<Vec<_>>();
-    directories.sort();
-    let parent_allowed = browser.current.parent().is_some_and(|parent| {
-        browser
-            .root_limit
-            .as_ref()
-            .is_none_or(|limit| bounded_directory(limit, parent).is_some())
-    });
-    let mut rows = vec!["Use this directory".into()];
-    if parent_allowed {
-        rows.push("..  Parent directory".into());
-    }
-    rows.extend(directories.iter().map(|path| {
-        format!(
-            "▸ {}/",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        )
-    }));
-    rows.push("+ New Directory".into());
-    (rows, directories, parent_allowed)
+    let root = browser.root_limit.as_deref();
+    let directories =
+        directory_browser::directories(&browser.current, root, true).unwrap_or_default();
+    let parent = browser
+        .current
+        .parent()
+        .is_some_and(|parent| root.is_none_or(|limit| bounded_directory(limit, parent).is_some()));
+    let name = browser
+        .creating_directory
+        .then(|| browser.directory_name.shown());
+    let rows = directory_browser::rows(&directories, parent, name.as_deref());
+    (rows, directories, parent)
 }
 
 fn set_specification_path(yaml: &mut Value, group: &str, path: String) {
@@ -3757,8 +3945,10 @@ pub fn run(
     };
     let parsed = serde_yaml::from_str::<Value>(&text)
         .map_err(|error| err(11, format!("Cannot parse {}: {error}", path.display())))?;
-    let registered =
-        crate::workspace::get(root)?.filter(|workspace| workspace.target_root.is_some());
+    let workspace_state = crate::workspace::get(root)?;
+    let registered = workspace_state
+        .as_ref()
+        .filter(|workspace| workspace.target_root.is_some());
     let layout_locked = get(&parsed, "projectLayout").is_some() || registered.is_some();
     let existing_manifest = path.is_file();
     let mut dual_target = initial_target.clone();
@@ -3822,14 +4012,15 @@ pub fn run(
     let mut inspector = InspectorState::View;
     let mut notice = String::new();
     let mut tui = Tui::new()?;
-    let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+    let mut catalogs = CatalogCache::new(root);
+    let mut infos = load_marketplace_infos(root, &yaml, &mut catalogs);
     let mut profile_catalog = profile_options(&infos);
     let mut hook_states = load_profile_hook_states(root, &profile_catalog);
     let mut rule_states = load_profile_rule_states(root, &profile_catalog);
     let mut changed_hooks = BTreeSet::new();
     let mut initial_yaml = yaml.clone();
-    let initial_hooks = hook_states.clone();
-    let initial_rules = rule_states.clone();
+    let mut initial_hooks = hook_states.clone();
+    let mut initial_rules = rule_states.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
@@ -3848,9 +4039,47 @@ pub fn run(
     let mut path_rule_cursor = 0usize;
     let mut path_skill_cursor = 0usize;
     let mut path_skill_detail_cursor = 0usize;
-    let mut skill_description_cache = BTreeMap::new();
+    let mut local_skill_descriptions = BTreeMap::new();
+    let installed_descriptions = workspace_state
+        .as_ref()
+        .map(|workspace| installed_skill_descriptions(&yaml, workspace, &text))
+        .unwrap_or_default();
     let mut rule_editor: Option<CommandRuleEditor> = None;
+    let mut changed_catalog_sources = BTreeSet::new();
+    let mut refresh_all_catalogs = false;
     loop {
+        if refresh_all_catalogs || !changed_catalog_sources.is_empty() {
+            if refresh_all_catalogs {
+                let sources = catalog_sources(&yaml);
+                notice = refresh_catalogs(&mut tui, root, &yaml, &mut catalogs, &sources)?
+                    .summary(sources.len());
+                local_skill_descriptions.clear();
+                refresh_all_catalogs = false;
+                changed_catalog_sources.clear();
+            } else if let Some(status) = load_changed_catalogs(
+                &mut tui,
+                root,
+                &yaml,
+                &mut catalogs,
+                std::mem::take(&mut changed_catalog_sources),
+            )? {
+                notice = status;
+            }
+            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+            profile_catalog = profile_options(&infos);
+            merge_catalog_defaults(
+                &mut initial_hooks,
+                &mut hook_states,
+                load_profile_hook_states(root, &profile_catalog),
+                |key| changed_hooks.contains(key),
+            );
+            merge_catalog_defaults(
+                &mut initial_rules,
+                &mut rule_states,
+                load_profile_rule_states(root, &profile_catalog),
+                |key| changed_hooks.contains(&(key.1.clone(), ".".into())),
+            );
+        }
         let section_order = project_setting_sections(&yaml);
         let section_index = section_order
             .iter()
@@ -3908,7 +4137,7 @@ pub fn run(
             }
         };
         let pending_input = matches!(&inspector, InspectorState::Input(form)
-            if form.typing && form.buffer.iter().collect::<String>() != form.values[form.selected]);
+            if form.typing && form.buffer.value() != form.values[form.selected]);
         let config_id = tui::config_id(root, get(&yaml, "id").and_then(Value::as_str));
         let modified = yaml != initial_yaml
             || hook_states != initial_hooks
@@ -3916,14 +4145,11 @@ pub fn run(
             || target != initial_target_snapshot
             || pending_input
             || agents.changed();
-        let status = format!(
-            "{} · {status}",
-            if modified {
-                "Config modified"
-            } else {
-                "Config unchanged"
-            }
-        );
+        let config_display = if modified {
+            format!("{config_id} (modified)")
+        } else {
+            config_id.clone()
+        };
         let (can_new, can_delete) = match &inspector {
             InspectorState::View if active_tab == 0 => (
                 column_focus == 1 && selected_section == 2,
@@ -3967,19 +4193,27 @@ pub fn run(
         } else {
             vec!["Tab Pages", "Enter Select", "F2 Save"]
         };
-        if active_tab == 0
-            && selected_section == 1
-            && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))
-        {
-            legend.push("Space Toggle");
-        }
-        if can_new {
-            legend.push("F7 New (a)");
-        }
-        if can_delete {
-            legend.push("F8 Delete (x)");
-        }
-        legend.push("F10 Exit (Ctrl+C)");
+        let specification_toggle = active_tab == 0
+            && selected_section == 3
+            && column_focus == 1
+            && matches!(inspector, InspectorState::View)
+            && field_cursor >= usize::from(!single_repository(&yaml));
+        let actions = AvailableActions {
+            toggle: rule_editor
+                .as_ref()
+                .is_some_and(CommandRuleEditor::can_toggle)
+                || matches!(inspector, InspectorState::MarketplaceToggle(_))
+                || specification_toggle
+                || (active_tab == 0
+                    && selected_section == 1
+                    && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))),
+            add: can_new,
+            delete: can_delete,
+            reorder: false,
+        };
+        actions.edit_hints(&mut legend);
+        actions.collection_hints(&mut legend);
+        legend.push("F10 Exit");
         let keys = legend.join("  ·  ");
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
             path_skill_entries(&yaml, path_selected.checked_sub(1))
@@ -3990,14 +4224,30 @@ pub fn run(
                         skill,
                         root,
                         &infos,
-                        &mut skill_description_cache,
+                        &mut local_skill_descriptions,
+                        &mut catalogs,
+                        &installed_descriptions,
                     )
                 })
         } else {
             None
         };
+        let refresh_allowed =
+            matches!(inspector, InspectorState::View) && !agents.editing() && rule_editor.is_none();
+        let metadata_status = format_last_refresh(catalogs.last_refresh(&catalog_sources(&yaml)));
         tui.draw(|frame| {
-            let body = tui::config_shell(frame, "config", &keys, &workspace, &config_id, &status);
+            let body = tui::config_shell_with_metadata(
+                frame,
+                "config",
+                &keys,
+                &workspace,
+                &config_display,
+                &status,
+                Some(tui::MetadataFooter {
+                    updated: &metadata_status,
+                    can_refresh: refresh_allowed,
+                }),
+            );
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
             if active_tab == 1 {
                 render_marketplace_config(
@@ -4037,7 +4287,7 @@ pub fn run(
                     &hook_states,
                     &rule_states,
                     &inspector,
-                    rule_editor.as_ref(),
+                    rule_editor.as_mut(),
                 );
                 return;
             }
@@ -4130,27 +4380,32 @@ pub fn run(
                         );
                         return;
                     }
-                    let lines =
-                        project_settings_form_rows(&yaml, selected_section, target.as_deref());
-                    tui::config_list(
+                    render_fields(
                         frame,
                         inspector_area,
                         PROJECT_SETTING_SECTIONS[selected_section],
-                        &lines,
-                        if column_focus == 1 {
-                            setting_display_row(selected_section, field_cursor, field_rows.len())
-                        } else {
-                            usize::MAX
-                        },
+                        &project_scalar_fields(&yaml, selected_section, target.as_deref()),
+                        setting_display_row(selected_section, field_cursor, field_rows.len()),
                         column_focus == 1,
-                        if column_focus == 1 {
-                            tui::TEAL
-                        } else {
-                            crate::ui::theme::INSPECTOR_ACCENT
-                        },
+                        None,
                     );
                 }
                 InspectorState::Input(form) => {
+                    if matches!(
+                        form.target,
+                        FormTarget::Information(_) | FormTarget::Repository(_)
+                    ) {
+                        render_fields(
+                            frame,
+                            inspector_area,
+                            PROJECT_SETTING_SECTIONS[selected_section],
+                            &project_scalar_fields(&yaml, selected_section, target.as_deref()),
+                            setting_display_row(selected_section, field_cursor, field_rows.len()),
+                            true,
+                            Some(&form.buffer),
+                        );
+                        return;
+                    }
                     let title = match form.target {
                         FormTarget::Information(ref field) => {
                             format!("Value for {}", field.to_uppercase())
@@ -4162,8 +4417,7 @@ pub fn run(
                         FormTarget::Marketplace(_, ref field) => format!("Marketplace {field}"),
                         FormTarget::PathSkill(_, _, ref field) => format!("Skill {field}"),
                     };
-                    let lines = input_form_lines(form);
-                    tui::config_text(frame, inspector_area, &title, &lines, tui::TEAL);
+                    render_input_form(frame, inspector_area, &title, form);
                 }
                 InspectorState::Choice(choice) => {
                     let title = match choice.target {
@@ -4191,10 +4445,7 @@ pub fn run(
                         frame,
                         inspector_area,
                         &toggle.label,
-                        &[format!(
-                            "{}  Enabled",
-                            if toggle.enabled { "[✓]" } else { "[ ]" }
-                        )],
+                        &[format!("{}  Enabled", checkbox(toggle.enabled))],
                         0,
                         true,
                         tui::TEAL,
@@ -4216,11 +4467,25 @@ pub fn run(
             }
         })?;
 
+        tui.bracketed_paste(
+            agents.editing()
+                || rule_editor.is_some()
+                || matches!(&inspector, InspectorState::Input(form) if form.typing)
+                || matches!(&inspector, InspectorState::Browser(browser) if browser.creating_directory),
+        )?;
         let mut key_event = match tui.input()? {
             tui::Input::Key(key) => key,
             tui::Input::Paste(text) => {
                 if let Some(editor) = &mut rule_editor {
                     editor.paste(&text);
+                } else if let InspectorState::Input(form) = &mut inspector {
+                    if form.typing {
+                        form.buffer.paste(&text);
+                    }
+                } else if let InspectorState::Browser(browser) = &mut inspector {
+                    if browser.creating_directory {
+                        browser.directory_name.paste(&text);
+                    }
                 } else {
                     agents.paste(&text);
                 }
@@ -4236,12 +4501,23 @@ pub fn run(
             key_event.code = KeyCode::F(10);
             key_event.modifiers = KeyModifiers::NONE;
         }
+        if refresh_allowed && is_catalog_refresh_key(key_event) {
+            refresh_all_catalogs = true;
+            market_profile_cursor = 0;
+            market_artifact_cursor = 0;
+            path_profile_cursor = 0;
+            path_plugin_cursor = 0;
+            path_hook_cursor = 0;
+            if path_focus == 3 && matches!(path_field_cursor, 1 | 3) {
+                path_focus = 2;
+            }
+            continue;
+        }
         if rule_editor.is_some() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
                 if !save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
                     continue;
                 }
-                tui.bracketed_paste(false)?;
             } else {
                 let action = rule_editor
                     .as_mut()
@@ -4251,44 +4527,49 @@ pub fn run(
                     EditorAction::Stay => {}
                     EditorAction::Cancel => {
                         rule_editor = None;
-                        tui.bracketed_paste(false)?;
                     }
                     EditorAction::Save => {
-                        if save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
-                            tui.bracketed_paste(false)?;
-                        }
+                        save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor);
                     }
                 }
                 continue;
             }
         }
-        if matches!(inspector, InspectorState::View) {
-            if key_event.code == KeyCode::F(7) && can_new {
-                key_event.code = KeyCode::Char('a');
-            }
-            if key_event.code == KeyCode::F(8) && can_delete {
-                key_event.code = KeyCode::Char('x');
-            }
+        if matches!(inspector, InspectorState::View) && !agents.editing() {
+            key_event = selection::collection_shortcut(key_event);
         } else if can_new && key_event.code == KeyCode::F(7) {
             key_event.code = KeyCode::Char('n');
         }
         if agents.editing() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
                 agents.finish_edit();
-                tui.bracketed_paste(false)?;
             } else {
                 agents.key(key_event, &mut yaml);
-                tui.bracketed_paste(agents.editing())?;
                 continue;
             }
         }
         if key_event.code == KeyCode::F(2) {
+            let mut sources = BTreeSet::new();
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
                     form.accept_buffer();
                 }
                 apply_form(&mut yaml, form);
+                sources.extend(catalog_request_for_form(&yaml, form));
             }
+            if let InspectorState::MarketplaceToggle(toggle) = &inspector {
+                toggle.apply(&mut yaml);
+                sources.extend(
+                    marketplace_entries(&yaml)
+                        .get(toggle.marketplace)
+                        .and_then(indexable_source)
+                        .map(CatalogRequest::from),
+                );
+                inspector = InspectorState::View;
+            }
+            load_changed_catalogs(&mut tui, root, &yaml, &mut catalogs, sources)?;
+            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+            profile_catalog = profile_options(&infos);
             let serialized = serialize_project_config(&yaml, &infos)?;
             if let Err(error) = config::validate_text(root, &serialized) {
                 tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
@@ -4303,6 +4584,7 @@ pub fn run(
                 }
             };
             return Ok(Some(ConfigResult {
+                prepared_sources: None,
                 yaml: serialized,
                 agent_files,
                 target,
@@ -4332,28 +4614,22 @@ pub fn run(
             continue;
         }
         if key_event.code == KeyCode::F(10) {
-            let mut refresh = false;
+            let mut sources = BTreeSet::new();
             if let InspectorState::Input(form) = &mut inspector {
                 if form.typing {
                     form.accept_buffer();
                 }
-                refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                 apply_form(&mut yaml, form);
+                sources.extend(catalog_request_for_form(&yaml, form));
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
-                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                    .and_then(Value::as_sequence_mut)
-                    .and_then(|entries| entries.get_mut(toggle.marketplace))
-                {
-                    if let Some(map) = entry.as_mapping_mut() {
-                        map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
-                    }
-                }
-                refresh = true;
-            }
-            if refresh {
-                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                profile_catalog = profile_options(&infos);
+                toggle.apply(&mut yaml);
+                sources.extend(
+                    marketplace_entries(&yaml)
+                        .get(toggle.marketplace)
+                        .and_then(indexable_source)
+                        .map(CatalogRequest::from),
+                );
             }
             inspector = InspectorState::View;
             let choice = tui.confirm_config_exit(
@@ -4373,7 +4649,18 @@ pub fn run(
                 return Ok(None);
             }
             if let Some(choice @ (0 | 1)) = choice {
-                let serialized = serialize_project_config(&yaml, &infos)?;
+                if choice == 0 {
+                    load_changed_catalogs(
+                        &mut tui,
+                        root,
+                        &yaml,
+                        &mut catalogs,
+                        std::mem::take(&mut sources),
+                    )?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                    profile_catalog = profile_options(&infos);
+                }
+                let mut serialized = serialize_project_config(&yaml, &infos)?;
                 let proposed = match config::validate_text(root, &serialized) {
                     Ok(proposed) => proposed,
                     Err(error) => {
@@ -4402,7 +4689,58 @@ pub fn run(
                         continue;
                     }
                 };
+                let prepared_sources = if choice == 1 {
+                    let plan = super::catalog_cache::metadata_plan(&proposed)?;
+                    let mut messages = Vec::new();
+                    let prepared =
+                        super::refresh_metadata_for_apply(&proposed, |current, _, update| {
+                            let crate::progress::Update::Task { message, .. } = update else {
+                                return Ok(());
+                            };
+                            messages.push(message.to_owned());
+                            tui.draw(|frame| {
+                                let body = tui::config_shell(
+                                    frame,
+                                    "CONFIG",
+                                    "",
+                                    &workspace,
+                                    &config_id,
+                                    "Checking source availability",
+                                );
+                                tui::render_source_progress(
+                                    frame,
+                                    tui::progress_body(body),
+                                    current,
+                                    &plan,
+                                    &messages,
+                                );
+                            })
+                        })
+                        .and_then(|sources| {
+                            crate::runtime::preflight_marketplace_sources(&proposed, &sources)?;
+                            Ok(sources)
+                        });
+                    match prepared {
+                        Ok(prepared) => {
+                            catalogs = CatalogCache::new(root);
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                            profile_catalog = profile_options(&infos);
+                            serialized = serialize_project_config(&yaml, &infos)?;
+                            Some(prepared)
+                        }
+                        Err(error) => {
+                            tui.validation_error(
+                                &error, &tabs, active_tab, &workspace, &config_id,
+                            )?;
+                            notice = "Apply blocked because a source is unavailable".into();
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 return Ok(Some(ConfigResult {
+                    prepared_sources,
                     yaml: serialized,
                     agent_files,
                     target,
@@ -4418,11 +4756,11 @@ pub fn run(
                     ),
                 }));
             }
+            changed_catalog_sources.extend(sources);
             continue;
         }
         if agents.is_open() {
             agents.key(key_event, &mut yaml);
-            tui.bracketed_paste(agents.editing())?;
             continue;
         }
         if let InspectorState::Input(form) = &mut inspector {
@@ -4431,12 +4769,8 @@ pub fn run(
                     KeyCode::Enter => {
                         form.accept_buffer();
                         if !matches!(form.target, FormTarget::Environment(_)) {
-                            let refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                             apply_form(&mut yaml, form);
-                            if refresh {
-                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                                profile_catalog = profile_options(&infos);
-                            }
+                            changed_catalog_sources.extend(catalog_request_for_form(&yaml, form));
                             inspector = InspectorState::View;
                             notice.clear();
                         } else if form.selected + 1 == form.values.len() {
@@ -4449,29 +4783,7 @@ pub fn run(
                         inspector = InspectorState::View;
                         notice.clear();
                     }
-                    KeyCode::Left => form.cursor = form.cursor.saturating_sub(1),
-                    KeyCode::Right => form.cursor = (form.cursor + 1).min(form.buffer.len()),
-                    KeyCode::Home => form.cursor = 0,
-                    KeyCode::End => form.cursor = form.buffer.len(),
-                    KeyCode::Backspace if form.cursor > 0 => {
-                        form.buffer.remove(form.cursor - 1);
-                        form.cursor -= 1;
-                    }
-                    KeyCode::Delete if form.cursor < form.buffer.len() => {
-                        form.buffer.remove(form.cursor);
-                    }
-                    KeyCode::Char('u') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                        form.buffer.clear();
-                        form.cursor = 0;
-                    }
-                    KeyCode::Char(c)
-                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                    {
-                        form.buffer.insert(form.cursor, c);
-                        form.cursor += 1;
-                    }
-                    _ => {}
+                    _ => form.buffer.key(key_event),
                 }
                 continue;
             }
@@ -4505,14 +4817,9 @@ pub fn run(
         }
 
         if let InspectorState::Choice(choice) = &mut inspector {
-            match key_event.code {
-                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
-                KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
-                KeyCode::Down => {
-                    choice.selected =
-                        (choice.selected + 1).min(choice.options.len().saturating_sub(1))
-                }
-                KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => {
+            match selection::choice(key_event.code, &mut choice.selected, choice.options.len()) {
+                ChoiceAction::Cancel => inspector = InspectorState::View,
+                ChoiceAction::Accept | ChoiceAction::Toggle => {
                     let next_market_source = match &choice.target {
                         ChoiceTarget::MarketplaceType(index) => {
                             Some((*index, choice.options[choice.selected].clone()))
@@ -4615,11 +4922,13 @@ pub fn run(
                                 .and_then(Value::as_sequence_mut)
                                 .and_then(|entries| entries.get_mut(index))
                             {
-                                if let Some(map) = entry.as_mapping_mut() {
-                                    map.insert(key("type"), key(&choice.options[choice.selected]));
-                                }
+                                set_marketplace_source_field(
+                                    entry,
+                                    "type",
+                                    &choice.options[choice.selected],
+                                );
                             }
-                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                             profile_catalog = profile_options(&infos);
                         }
                         ChoiceTarget::SkillMarketplace(scope, index) => {
@@ -4667,6 +4976,27 @@ pub fn run(
                     }
                     if let ChoiceTarget::SkillType(scope, index) = choice.target {
                         if choice.options[choice.selected] == "marketplace" {
+                            let sources = marketplace_entries(&yaml)
+                                .iter()
+                                .filter(|entry| {
+                                    get(entry, "agentenv")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false)
+                                })
+                                .filter_map(indexable_source)
+                                .map(CatalogRequest::from)
+                                .collect();
+                            if let Some(status) = load_changed_catalogs(
+                                &mut tui,
+                                root,
+                                &yaml,
+                                &mut catalogs,
+                                sources,
+                            )? {
+                                notice = status;
+                                infos = load_marketplace_infos(root, &yaml, &mut catalogs);
+                                profile_catalog = profile_options(&infos);
+                            }
                             let options: Vec<_> = infos
                                 .iter()
                                 .filter_map(|i| i.id.clone().filter(|_| !i.skills.is_empty()))
@@ -4710,8 +5040,7 @@ pub fn run(
                                 root_limit: None,
                                 selected: 0,
                                 creating_directory: false,
-                                directory_name: Vec::new(),
-                                directory_cursor: 0,
+                                directory_name: TextBuffer::default(),
                             });
                         } else {
                             inspector = InspectorState::Input(InputForm::scalar(
@@ -4742,20 +5071,17 @@ pub fn run(
         }
 
         if let InspectorState::MarketplaceToggle(toggle) = &mut inspector {
-            match key_event.code {
-                KeyCode::Esc | KeyCode::Left => inspector = InspectorState::View,
-                KeyCode::Char(' ') => toggle.enabled = !toggle.enabled,
-                KeyCode::Enter | KeyCode::Right => {
-                    if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                        .and_then(Value::as_sequence_mut)
-                        .and_then(|entries| entries.get_mut(toggle.marketplace))
-                    {
-                        if let Some(map) = entry.as_mapping_mut() {
-                            map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
-                        }
-                    }
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                    profile_catalog = profile_options(&infos);
+            match selection::edit_checkbox(key_event.code, &mut toggle.enabled) {
+                ChoiceAction::Cancel => inspector = InspectorState::View,
+                ChoiceAction::Toggle => {}
+                ChoiceAction::Accept => {
+                    toggle.apply(&mut yaml);
+                    changed_catalog_sources.extend(
+                        marketplace_entries(&yaml)
+                            .get(toggle.marketplace)
+                            .and_then(indexable_source)
+                            .map(CatalogRequest::from),
+                    );
                     inspector = InspectorState::View;
                 }
                 _ => {}
@@ -4768,68 +5094,36 @@ pub fn run(
                 match key_event.code {
                     KeyCode::Esc => {
                         browser.creating_directory = false;
-                        browser.directory_name.clear();
+                        browser.directory_name = TextBuffer::default();
                     }
                     KeyCode::Enter => {
-                        let name = browser.directory_name.iter().collect::<String>();
-                        let name = name.trim();
-                        if name.is_empty()
-                            || name.contains('/')
-                            || name.contains('\\')
-                            || name == "."
-                            || name == ".."
-                        {
-                            notice = "Enter a valid directory name".into();
-                        } else {
-                            match fs::create_dir(browser.current.join(name)) {
-                                Ok(()) => {
-                                    browser.creating_directory = false;
-                                    browser.directory_name.clear();
-                                    notice = format!("Created directory {name}");
-                                }
-                                Err(error) => notice = format!("Cannot create directory: {error}"),
+                        let name = browser.directory_name.value();
+                        match directory_browser::create(
+                            &browser.current,
+                            browser.root_limit.as_deref(),
+                            &name,
+                        ) {
+                            Ok(_) => {
+                                browser.creating_directory = false;
+                                browser.directory_name = TextBuffer::default();
+                                notice = format!("Created directory {}", name.trim());
                             }
+                            Err(error) => notice = error,
                         }
                     }
-                    KeyCode::Left => {
-                        browser.directory_cursor = browser.directory_cursor.saturating_sub(1)
-                    }
-                    KeyCode::Right => {
-                        browser.directory_cursor =
-                            (browser.directory_cursor + 1).min(browser.directory_name.len())
-                    }
-                    KeyCode::Home => browser.directory_cursor = 0,
-                    KeyCode::End => browser.directory_cursor = browser.directory_name.len(),
-                    KeyCode::Backspace if browser.directory_cursor > 0 => {
-                        browser.directory_name.remove(browser.directory_cursor - 1);
-                        browser.directory_cursor -= 1;
-                    }
-                    KeyCode::Delete if browser.directory_cursor < browser.directory_name.len() => {
-                        browser.directory_name.remove(browser.directory_cursor);
-                    }
-                    KeyCode::Char(character)
-                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                    {
-                        browser
-                            .directory_name
-                            .insert(browser.directory_cursor, character);
-                        browser.directory_cursor += 1;
-                    }
-                    _ => {}
+                    _ => browser.directory_name.key(key_event),
                 }
                 continue;
             }
-            let (rows, dirs, parent_allowed) = directory_rows(browser);
-            browser.selected = browser.selected.min(rows.len().saturating_sub(1));
-            match key_event.code {
-                KeyCode::Left if parent_allowed => {
-                    if let Some(parent) = browser.current.parent() {
-                        browser.current = parent.to_path_buf();
-                        browser.selected = 0;
-                    }
-                }
-                KeyCode::Esc | KeyCode::Left => {
+            let (_, dirs, parent_allowed) = directory_rows(browser);
+            match directory_browser::navigate(
+                key_event.code,
+                &mut browser.current,
+                &mut browser.selected,
+                &dirs,
+                parent_allowed,
+            ) {
+                directory_browser::Action::Cancel => {
                     if let BrowserTarget::ProjectPath(index) = &browser.target {
                         let is_placeholder = get(&yaml, "project")
                             .and_then(|project| get(project, "paths"))
@@ -4852,169 +5146,136 @@ pub fn run(
                     }
                     inspector = InspectorState::View;
                 }
-                KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
-                KeyCode::Down => {
-                    browser.selected = (browser.selected + 1).min(rows.len().saturating_sub(1))
-                }
-                KeyCode::Char('n' | 'a') => {
+                directory_browser::Action::Create => {
                     browser.creating_directory = true;
-                    browser.directory_name.clear();
-                    browser.directory_cursor = 0;
+                    browser.directory_name = TextBuffer::default();
                     notice.clear();
                 }
-                KeyCode::Enter | KeyCode::Right => {
-                    if browser.selected == 0 {
-                        match &browser.target {
-                            BrowserTarget::TargetDirectory => {
-                                target = Some(browser.current.clone());
-                                match prepare_checkout(&mut tui, root, &yaml, &mut target) {
-                                    Ok(prepared) => checkout_prepared |= prepared,
-                                    Err(error) => notice = error.message,
-                                }
+                directory_browser::Action::Select => {
+                    match &browser.target {
+                        BrowserTarget::TargetDirectory => {
+                            target = Some(browser.current.clone());
+                            match prepare_checkout(&mut tui, root, &yaml, &mut target) {
+                                Ok(prepared) => checkout_prepared |= prepared,
+                                Err(error) => notice = error.message,
                             }
-                            BrowserTarget::Specification(field) => {
-                                let Some(relative) = browser
-                                    .root_limit
-                                    .as_ref()
-                                    .and_then(|owner| bounded_directory(owner, &browser.current))
-                                    .filter(|path| !path.as_os_str().is_empty())
-                                else {
-                                    notice =
-                                        "Choose a directory below the specification root.".into();
-                                    continue;
-                                };
-                                if field == "specification" && relative.components().count() != 1 {
-                                    notice = "Select a single directory directly under the specification root.".into();
-                                    continue;
-                                }
-                                set_specification_path(
-                                    &mut yaml,
-                                    field,
-                                    portable_relative_path(&relative),
+                        }
+                        BrowserTarget::Specification(field) => {
+                            let Some(relative) = browser
+                                .root_limit
+                                .as_ref()
+                                .and_then(|owner| bounded_directory(owner, &browser.current))
+                                .filter(|path| !path.as_os_str().is_empty())
+                            else {
+                                notice = "Choose a directory below the specification root.".into();
+                                continue;
+                            };
+                            if field == "specification" && relative.components().count() != 1 {
+                                notice = "Select a single directory directly under the specification root.".into();
+                                continue;
+                            }
+                            set_specification_path(
+                                &mut yaml,
+                                field,
+                                portable_relative_path(&relative),
+                            );
+                        }
+                        BrowserTarget::RepositorySource => {
+                            set_repository_source(
+                                &mut yaml,
+                                browser.current.display().to_string(),
+                                root,
+                                &mut target,
+                            );
+                        }
+                        BrowserTarget::MarketplaceSource(index) => {
+                            let Some(relative) = relative_directory(root, &browser.current) else {
+                                notice = "Choose a Marketplace on the same volume as the config directory.".into();
+                                continue;
+                            };
+                            if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                                .and_then(Value::as_sequence_mut)
+                                .and_then(|entries| entries.get_mut(*index))
+                            {
+                                set_marketplace_source_field(
+                                    entry,
+                                    "source",
+                                    &portable_relative_path(&relative),
                                 );
-                            }
-                            BrowserTarget::RepositorySource => {
-                                set_repository_source(
-                                    &mut yaml,
-                                    browser.current.display().to_string(),
-                                    root,
-                                    &mut target,
-                                );
-                            }
-                            BrowserTarget::MarketplaceSource(index) => {
-                                let Some(relative) = relative_directory(root, &browser.current)
-                                else {
-                                    notice = "Choose a Marketplace on the same volume as the config directory.".into();
-                                    continue;
-                                };
-                                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
-                                    .and_then(Value::as_sequence_mut)
-                                    .and_then(|entries| entries.get_mut(*index))
-                                {
-                                    if let Some(map) = entry.as_mapping_mut() {
-                                        map.insert(
-                                            key("source"),
-                                            key(&portable_relative_path(&relative)),
-                                        );
-                                    }
-                                }
-                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
-                                profile_catalog = profile_options(&infos);
-                            }
-                            BrowserTarget::ProjectPath(index) => {
-                                let Some(target_root) = target.as_deref() else {
-                                    notice = "Select a target directory first".into();
-                                    continue;
-                                };
-                                let Some(relative) =
-                                    bounded_directory(target_root, &browser.current)
-                                else {
-                                    notice =
-                                        "Choose a directory inside the target directory".into();
-                                    continue;
-                                };
-                                if relative.as_os_str().is_empty() {
-                                    notice = "The target root is represented by Global".into();
-                                    continue;
-                                }
-                                let relative = portable_relative_path(&relative);
-                                let duplicate = get(&yaml, "project")
-                                    .and_then(|project| get(project, "paths"))
-                                    .and_then(Value::as_sequence)
-                                    .is_some_and(|paths| {
-                                        paths.iter().enumerate().any(|(other, path)| {
-                                            other != *index
-                                                && get(path, "path")
-                                                    .and_then(Value::as_str)
-                                                    .is_some_and(|existing| {
-                                                        Path::new(existing) == Path::new(&relative)
-                                                    })
-                                        })
-                                    });
-                                if duplicate {
-                                    notice =
-                                        format!("Project path '{relative}' is already registered");
-                                    continue;
-                                }
-                                let old_scope = get(&yaml, "project")
-                                    .and_then(|project| get(project, "paths"))
-                                    .and_then(Value::as_sequence)
-                                    .and_then(|paths| paths.get(*index))
-                                    .and_then(|entry| get(entry, "path"))
-                                    .map(string)
-                                    .unwrap_or_default();
-                                if let Some(entry) = get_mut(&mut yaml, "project")
-                                    .and_then(|project| get_mut(project, "paths"))
-                                    .and_then(Value::as_sequence_mut)
-                                    .and_then(|paths| paths.get_mut(*index))
-                                {
-                                    if let Some(map) = entry.as_mapping_mut() {
-                                        map.insert(key("path"), key(&relative));
-                                    }
-                                }
-                                if !old_scope.is_empty() && old_scope != relative {
-                                    for profile in &profile_catalog {
-                                        if let Some(hooks) = hook_states
-                                            .remove(&(profile.id.clone(), old_scope.clone()))
-                                        {
-                                            hook_states.insert(
-                                                (profile.id.clone(), relative.clone()),
-                                                hooks,
-                                            );
-                                            changed_hooks
-                                                .insert((profile.id.clone(), relative.clone()));
-                                        }
-                                    }
-                                    configure_profiles = true;
-                                }
-                                path_selected = index + 1;
-                                path_field_cursor = 0;
-                                path_focus = 1;
-                                notice = format!("Selected project path {relative}");
+                                changed_catalog_sources
+                                    .extend(indexable_source(entry).map(CatalogRequest::from));
                             }
                         }
-                        inspector = InspectorState::View;
-                    } else if parent_allowed && browser.selected == 1 {
-                        if let Some(parent) = browser.current.parent() {
-                            browser.current = parent.to_path_buf();
-                            browser.selected = 0;
-                        }
-                    } else {
-                        if browser.selected == rows.len() - 1 {
-                            browser.creating_directory = true;
-                            browser.directory_name.clear();
-                            browser.directory_cursor = 0;
-                            continue;
-                        }
-                        let first_directory = 1 + usize::from(parent_allowed);
-                        let index = browser.selected.saturating_sub(first_directory);
-                        if let Some(path) = dirs.get(index) {
-                            browser.current = path.clone();
-                            browser.selected = 0;
+                        BrowserTarget::ProjectPath(index) => {
+                            let Some(target_root) = target.as_deref() else {
+                                notice = "Select a target directory first".into();
+                                continue;
+                            };
+                            let Some(relative) = bounded_directory(target_root, &browser.current)
+                            else {
+                                notice = "Choose a directory inside the target directory".into();
+                                continue;
+                            };
+                            if relative.as_os_str().is_empty() {
+                                notice = "The target root is represented by Global".into();
+                                continue;
+                            }
+                            let relative = portable_relative_path(&relative);
+                            let duplicate = get(&yaml, "project")
+                                .and_then(|project| get(project, "paths"))
+                                .and_then(Value::as_sequence)
+                                .is_some_and(|paths| {
+                                    paths.iter().enumerate().any(|(other, path)| {
+                                        other != *index
+                                            && get(path, "path")
+                                                .and_then(Value::as_str)
+                                                .is_some_and(|existing| {
+                                                    Path::new(existing) == Path::new(&relative)
+                                                })
+                                    })
+                                });
+                            if duplicate {
+                                notice = format!("Project path '{relative}' is already registered");
+                                continue;
+                            }
+                            let old_scope = get(&yaml, "project")
+                                .and_then(|project| get(project, "paths"))
+                                .and_then(Value::as_sequence)
+                                .and_then(|paths| paths.get(*index))
+                                .and_then(|entry| get(entry, "path"))
+                                .map(string)
+                                .unwrap_or_default();
+                            if let Some(entry) = get_mut(&mut yaml, "project")
+                                .and_then(|project| get_mut(project, "paths"))
+                                .and_then(Value::as_sequence_mut)
+                                .and_then(|paths| paths.get_mut(*index))
+                            {
+                                if let Some(map) = entry.as_mapping_mut() {
+                                    map.insert(key("path"), key(&relative));
+                                }
+                            }
+                            if !old_scope.is_empty() && old_scope != relative {
+                                for profile in &profile_catalog {
+                                    if let Some(hooks) =
+                                        hook_states.remove(&(profile.id.clone(), old_scope.clone()))
+                                    {
+                                        hook_states
+                                            .insert((profile.id.clone(), relative.clone()), hooks);
+                                        changed_hooks
+                                            .insert((profile.id.clone(), relative.clone()));
+                                    }
+                                }
+                                configure_profiles = true;
+                            }
+                            path_selected = index + 1;
+                            path_field_cursor = 0;
+                            path_focus = 1;
+                            notice = format!("Selected project path {relative}");
                         }
                     }
+                    inspector = InspectorState::View;
                 }
-                _ => {}
+                directory_browser::Action::Stay => {}
             }
             continue;
         }
@@ -5106,7 +5367,7 @@ pub fn run(
                     market_artifact_cursor =
                         (market_artifact_cursor + 1).min(count.saturating_sub(1));
                 }
-                KeyCode::Char('a') if market_focus < 2 => {
+                KeyCode::F(7) if market_focus < 2 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -5123,7 +5384,7 @@ pub fn run(
                     });
                     continue;
                 }
-                KeyCode::Char('x') if market_focus < 2 && market_count > 0 => {
+                KeyCode::F(8) if market_focus < 2 && market_count > 0 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -5133,7 +5394,7 @@ pub fn run(
                     }
                     market_selected = market_selected.min(market_count.saturating_sub(2));
                     market_focus = 0;
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     profile_catalog = profile_options(&infos);
                 }
                 KeyCode::Enter | KeyCode::Right if market_focus == 0 && market_count > 0 => {
@@ -5176,8 +5437,7 @@ pub fn run(
                                         root_limit: None,
                                         selected: 0,
                                         creating_directory: false,
-                                        directory_name: Vec::new(),
-                                        directory_cursor: 0,
+                                        directory_name: TextBuffer::default(),
                                     });
                                 } else {
                                     inspector = InspectorState::Input(InputForm::scalar(
@@ -5387,8 +5647,7 @@ pub fn run(
                             root_limit: Some(target_root.to_path_buf()),
                             selected: 0,
                             creating_directory: false,
-                            directory_name: Vec::new(),
-                            directory_cursor: 0,
+                            directory_name: TextBuffer::default(),
                         });
                     } else {
                         notice = "Global represents the target root and cannot be changed".into();
@@ -5402,7 +5661,6 @@ pub fn run(
                     {
                         rule_editor =
                             Some(CommandRuleEditor::new(Some(path_rule_cursor), Some(rule)));
-                        tui.bracketed_paste(true)?;
                     }
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 1 => {
@@ -5479,7 +5737,7 @@ pub fn run(
                         }
                     }
                 }
-                KeyCode::Char('a') if path_focus == 0 => {
+                KeyCode::F(7) if path_focus == 0 => {
                     let Some(target_root) = target.as_deref().filter(|path| path.is_dir()) else {
                         notice = "Select a target directory before adding a project path".into();
                         continue;
@@ -5501,11 +5759,10 @@ pub fn run(
                         root_limit: Some(target_root.to_path_buf()),
                         selected: 0,
                         creating_directory: false,
-                        directory_name: Vec::new(),
-                        directory_cursor: 0,
+                        directory_name: TextBuffer::default(),
                     });
                 }
-                KeyCode::Char('x') if path_focus == 0 && path_selected > 0 => {
+                KeyCode::F(8) if path_focus == 0 && path_selected > 0 => {
                     if let Some(paths) = get_mut(&mut yaml, "project")
                         .and_then(|project| get_mut(project, "paths"))
                         .and_then(Value::as_sequence_mut)
@@ -5516,10 +5773,10 @@ pub fn run(
                     path_focus = 0;
                     configure_profiles = true;
                 }
-                KeyCode::Char('x') if path_focus == 0 && path_selected == 0 => {
+                KeyCode::F(8) if path_focus == 0 && path_selected == 0 => {
                     notice = "The Global scope cannot be removed".into()
                 }
-                KeyCode::Char('a') if path_field_cursor == 2 && path_focus >= 2 => {
+                KeyCode::F(7) if path_field_cursor == 2 && path_focus >= 2 => {
                     let Some(entries) = skill_list_mut(&mut yaml, scope) else {
                         continue;
                     };
@@ -5539,16 +5796,15 @@ pub fn run(
                         selected: 2,
                     });
                 }
-                KeyCode::Char('a') if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(7) if path_field_cursor == 4 && path_focus == 2 => {
                     rule_editor = Some(CommandRuleEditor::new(None, None));
-                    tui.bracketed_paste(true)?;
                 }
-                KeyCode::Char('x') if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(8) if path_field_cursor == 4 && path_focus == 2 => {
                     remove_command_rule(&mut yaml, path_rule_cursor);
                     path_rule_cursor =
                         path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
                 }
-                KeyCode::Char('x') if path_field_cursor == 2 && path_focus >= 2 => {
+                KeyCode::F(8) if path_field_cursor == 2 && path_focus >= 2 => {
                     if let Some(skill) = skills
                         .get(path_skill_cursor)
                         .filter(|skill| !skill.inherited)
@@ -5850,8 +6106,7 @@ pub fn run(
                                     root_limit: Some(owner),
                                     selected: 0,
                                     creating_directory: false,
-                                    directory_name: Vec::new(),
-                                    directory_cursor: 0,
+                                    directory_name: TextBuffer::default(),
                                 });
                             }
                             _ => {}
@@ -5895,8 +6150,7 @@ pub fn run(
                                     root_limit: None,
                                     selected: 0,
                                     creating_directory: false,
-                                    directory_name: Vec::new(),
-                                    directory_cursor: 0,
+                                    directory_name: TextBuffer::default(),
                                 });
                                 continue;
                             }
@@ -5920,8 +6174,7 @@ pub fn run(
                                 root_limit: None,
                                 selected: 0,
                                 creating_directory: false,
-                                directory_name: Vec::new(),
-                                directory_cursor: 0,
+                                directory_name: TextBuffer::default(),
                             });
                         }
                     },
@@ -5936,7 +6189,7 @@ pub fn run(
                     toggle_setting(&mut yaml, selected_section, index);
                 }
             }
-            KeyCode::Char('a') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+            KeyCode::F(7) if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
                 let index = get(&yaml, "project")
                     .and_then(|project| get(project, "environmentVariables"))
                     .and_then(Value::as_sequence)
@@ -5947,7 +6200,7 @@ pub fn run(
                     String::new(),
                 ));
             }
-            KeyCode::Char('x') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+            KeyCode::F(8) if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
                 if let Some(entries) = environment_entries_mut(&mut yaml) {
                     if field_cursor < entries.len() {
                         entries.remove(field_cursor);
@@ -5991,7 +6244,8 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
         }
     }
     let mut tui = Tui::new()?;
-    let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+    let mut catalogs = CatalogCache::new(root);
+    let mut infos = load_marketplace_infos(root, &yaml, &mut catalogs);
     let mut target = initial_target;
     let mut checkout = false;
     let mut configure_profiles = false;
@@ -6258,7 +6512,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
             }
             KeyCode::Left | KeyCode::Esc if focus_right => focus_right = false,
             KeyCode::Esc => return Ok(None),
-            KeyCode::Char('a') if collection && (page != 1 || market_focus == 0) => {
+            KeyCode::F(7) if collection && (page != 1 || market_focus == 0) => {
                 if selected == 4 {
                     if let Some(seq) =
                         section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
@@ -6269,7 +6523,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                             edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
                         }
                     }
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     continue;
                 }
                 if selected == 7 {
@@ -6301,11 +6555,11 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     seq.push(template(kind));
                     right_cursor = seq.len() - 1;
                     if selected == 4 {
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
-            KeyCode::Char('x') if collection && (page != 1 || market_focus == 0) => {
+            KeyCode::F(8) if collection && (page != 1 || market_focus == 0) => {
                 if selected == 9 {
                     let locations = skill_locations(&yaml);
                     if let Some((scope, index, _)) = locations.get(right_cursor) {
@@ -6323,7 +6577,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         right_cursor = right_cursor.min(seq.len());
                     }
                     if selected == 4 {
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
@@ -6333,7 +6587,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     .and_then(|items| items.get_mut(right_cursor))
                 {
                     edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
-                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                 }
             }
             KeyCode::Char('f') => {
@@ -6356,6 +6610,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         continue;
                     }
                     return Ok(Some(ConfigResult {
+                        prepared_sources: None,
                         agent_files: Vec::new(),
                         yaml: serialized,
                         target,
@@ -6379,7 +6634,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         if let Some(entry) = seq.get_mut(right_cursor) {
                             edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
                         }
-                        infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                        infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                     }
                 }
             }
@@ -6597,7 +6852,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                             }
                         }
                         if selected == 4 {
-                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            infos = load_marketplace_infos(root, &yaml, &mut catalogs);
                         }
                     }
                 }
@@ -6674,8 +6929,15 @@ mod skill_display_tests {
         )
         .unwrap();
         let skill = &path_skill_entries(&yaml, None)[0];
-        let description =
-            selected_skill_description(&yaml, skill, root.path(), &[], &mut BTreeMap::new());
+        let description = selected_skill_description(
+            &yaml,
+            skill,
+            root.path(),
+            &[],
+            &mut BTreeMap::new(),
+            &mut CatalogCache::new(root.path()),
+            &BTreeMap::new(),
+        );
         assert_eq!(description.as_deref(), Some("Review changes carefully.\n"));
         let rows = skill_detail_rows(&yaml, skill);
         assert!(rows[2].ends_with('-'));
@@ -6729,6 +6991,7 @@ mod menu_navigation_tests {
 
 #[cfg(test)]
 mod scope_menu_tests {
+    use super::TreeRow;
     use super::{move_scope_selection, scope_fields};
 
     #[test]
@@ -6737,23 +7000,35 @@ mod scope_menu_tests {
             serde_yaml::from_str("project:\n  paths:\n    - path: frontend\n    - path: backend\n")
                 .unwrap();
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 1, true);
-        assert!(!rows.iter().any(|row| row.contains("Path Settings")));
-        assert_eq!(rows[selected], "  ├─ Profiles");
-        assert!(rows.iter().any(|row| row == "  └─ Skills"));
-        assert!(rows.iter().any(|row| row.contains("▾ frontend/")));
+        assert!(!rows.iter().any(|row| row.label() == "Path Settings"));
+        assert_eq!(rows[selected], TreeRow::branch("Profiles", &[], false));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Skills", &[], true)));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("frontend/".into())));
 
         let (global_rows, _) = super::path_navigation_rows(&yaml, 0, 3, true);
-        assert!(global_rows.iter().any(|row| row == "  ├─ Plugins"));
-        assert!(global_rows.iter().any(|row| row == "  └─ Skills"));
+        assert!(global_rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Plugins", &[], false)));
+        assert!(global_rows
+            .iter()
+            .any(|row| row == &TreeRow::branch("Skills", &[], true)));
 
         let (rows, selected) = super::path_navigation_rows(&yaml, 1, 0, false);
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[selected], "frontend/");
+        assert_eq!(rows[selected], TreeRow::Root("frontend/".into()));
 
         let (rows, selected) = super::path_navigation_rows(&yaml, 2, 0, true);
-        assert!(rows[selected].contains("Relative Path"));
-        assert!(rows.iter().any(|row| row.contains("▾ backend/")));
-        assert!(!rows.iter().any(|row| row.contains("▾ frontend/")));
+        assert!(rows[selected].label().contains("Relative Path"));
+        assert!(rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("backend/".into())));
+        assert!(!rows
+            .iter()
+            .any(|row| row == &TreeRow::Expanded("frontend/".into())));
     }
 
     #[test]
@@ -6982,8 +7257,7 @@ mod project_settings_form_tests {
             root_limit: Some(target.path().to_path_buf()),
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         assert_eq!(browser_location(&browser, target.path()), "src/api");
         assert_eq!(
@@ -7049,8 +7323,7 @@ mod project_settings_form_tests {
             root_limit: None,
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         assert_eq!(
             browser_location(&browser, &config_root),
@@ -7087,8 +7360,7 @@ mod project_settings_form_tests {
             root_limit: Some(root.path().to_path_buf()),
             selected: 0,
             creating_directory: false,
-            directory_name: Vec::new(),
-            directory_cursor: 0,
+            directory_name: TextBuffer::default(),
         };
         let (rows, _, _) = directory_rows(&browser);
         assert!(!rows.iter().any(|row| row.contains("escape")));
@@ -7098,6 +7370,82 @@ mod project_settings_form_tests {
 #[cfg(test)]
 mod marketplace_selection_tests {
     use super::*;
+
+    #[test]
+    fn refresh_groups_marketplaces_and_skills_by_source_and_ref() {
+        let yaml = serde_yaml::from_str(
+            "marketplaces:
+  - {type: github, source: team/catalog, ref: main, agentenv: true}
+  - {type: local, source: ./market}
+project:
+  skills:
+    - {type: remote, source: 'https://github.com/team/catalog.git#main', name: review}
+    - {type: marketplace, source: catalog, name: deploy}
+  paths:
+    - path: backend
+      skills:
+        - {type: github, source: team/catalog, ref: release, name: review}
+        - {type: remote, source: 'https://example.invalid/team/other.git', name: audit}
+",
+        )
+        .unwrap();
+        let sources = catalog_sources(&yaml);
+        assert_eq!(sources.len(), 4);
+        assert!(sources.contains(&catalog_source(&yaml["marketplaces"][0]).fetch_key()));
+        assert!(sources
+            .iter()
+            .any(|source| source.reference.as_deref() == Some("release")));
+        assert!(sources.iter().any(|source| source.kind == "remote"));
+    }
+
+    #[test]
+    fn offline_save_preserves_artefacts_for_the_existing_source() {
+        let root = tempfile::tempdir().unwrap();
+        let mut yaml: Value = serde_yaml::from_str(
+            "marketplaces:\n  - {type: github, source: team/catalog, artefacts: [skills]}",
+        )
+        .unwrap();
+        let mut cache = CatalogCache::new(root.path());
+        let infos = load_marketplace_infos(root.path(), &yaml, &mut cache);
+        assert_eq!(infos[0].status, NOT_INDEXED);
+        assert!(serialize_project_config(&yaml, &infos)
+            .unwrap()
+            .contains("artefacts: [skills]"));
+
+        set_marketplace_source_field(&mut yaml["marketplaces"][0], "ref", "other");
+        let infos = load_marketplace_infos(root.path(), &yaml, &mut cache);
+        assert!(!serialize_project_config(&yaml, &infos)
+            .unwrap()
+            .contains("artefacts:"));
+    }
+
+    #[test]
+    fn skill_description_uses_installed_metadata_before_the_first_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let yaml = serde_yaml::from_str(
+            "project:\n  skills:\n    - {type: github, source: team/catalog, name: review}",
+        )
+        .unwrap();
+        let entry = skill_list_mut_ref(&yaml, None).unwrap().first().unwrap();
+        let skill = &path_skill_entries(&yaml, None)[0];
+        let installed = BTreeMap::from([(
+            (None, catalog_source(entry), "review".into()),
+            "Installed description".into(),
+        )]);
+        assert_eq!(
+            selected_skill_description(
+                &yaml,
+                skill,
+                root.path(),
+                &[],
+                &mut BTreeMap::new(),
+                &mut CatalogCache::new(root.path()),
+                &installed,
+            )
+            .as_deref(),
+            Some("Installed description")
+        );
+    }
 
     #[test]
     fn saving_only_includes_resolved_artefacts_for_the_current_source() {
@@ -7196,6 +7544,7 @@ mod agent_file_save_tests {
         fs::write(&manifest, "initial manifest\n").unwrap();
         fs::write(&instructions, "original rules\n").unwrap();
         let result = ConfigResult {
+            prepared_sources: None,
             yaml: "kind: [".into(),
             target: None,
             apply: false,
@@ -7335,7 +7684,7 @@ mod layout_design_tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let hooks = BTreeMap::new();
         let rules = BTreeMap::new();
-        let editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
+        let mut editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
         for editing in [false, true] {
             terminal
                 .draw(|frame| {
@@ -7360,7 +7709,7 @@ mod layout_design_tests {
                         &hooks,
                         &rules,
                         &InspectorState::View,
-                        editing.then_some(&editor),
+                        editing.then_some(&mut editor),
                     );
                 })
                 .unwrap();
@@ -7500,6 +7849,8 @@ mod layout_design_tests {
             source: "market".into(),
             forced: false,
             hooks: vec![("hook-id".into(), "BeforeEdit".into())],
+            hook_details: BTreeMap::new(),
+            agents: Vec::new(),
             rules: vec![],
         }];
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
@@ -7554,5 +7905,59 @@ mod layout_design_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hook_view_tests {
+    use super::*;
+
+    #[test]
+    fn hook_view_resolves_configured_marketplace_and_hook_agents() {
+        let yaml: Value =
+            serde_yaml::from_str("agents: [codex, claude-code]\nproject: {}\n").unwrap();
+        let hook: crate::profiles::AiHook = serde_yaml::from_str(
+            "id: audit\nevent: PreToolUse\ncommand: check\nmatcher: Bash\nagents: [claude-code]\n",
+        )
+        .unwrap();
+        let profile = ProfileOption {
+            id: "base@market".into(),
+            name: "Base".into(),
+            category: String::new(),
+            description: String::new(),
+            market: "market".into(),
+            source: "market".into(),
+            forced: true,
+            hooks: vec![("ai:audit".into(), "PreToolUse".into())],
+            hook_details: BTreeMap::from([("ai:audit".into(), hook.clone())]),
+            agents: vec!["codex".into(), "claude-code".into()],
+            rules: Vec::new(),
+        };
+        assert_eq!(
+            effective_hook_agents(&yaml, &profile, &hook),
+            ["claude-code"]
+        );
+        let (rows, locked, scope) = scoped_hook_rows(
+            &yaml,
+            Some(&profile),
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(locked && rows[0].0);
+        assert!(rows[0].2.contains("claude-code"));
+        assert!(!rows[0].2.contains("codex"));
+        assert_eq!(scope, ".");
+        let mut restricted = profile.clone();
+        restricted.agents = vec!["codex".into()];
+        assert!(effective_hook_agents(&yaml, &restricted, &hook).is_empty());
+        assert!(!crate::profiles::supports_hook_matcher(
+            "codex",
+            "Interrupt"
+        ));
+        assert!(crate::profiles::supports_hook_matcher(
+            "claude-code",
+            "Interrupt"
+        ));
     }
 }

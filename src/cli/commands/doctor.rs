@@ -10,33 +10,30 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             "DOCTOR",
             &workspace.project_id,
             &console::tui::config_id(&workspace.config_root, Some(&workspace.project_id)),
-            &[
-                "Validate project configuration",
-                "Check repository and workspace state",
-                "Resolve profiles and skills",
-                "Compare managed files and links",
-                "Check native agent registrations",
-                "Summarize findings",
-            ],
+            &workspace::DOCTOR_PHASES,
         )?
     } else {
         None
     };
-    let mut stage = 0usize;
-    let (checks, code) = workspace::doctor_with_progress(&workspace, &mut |message| {
+    let result = workspace::doctor_reporting(&workspace, &mut |update| {
         if let Some(view) = &mut progress {
-            if stage > 0 {
-                view.advance()?;
-            }
-            view.note(message)?;
+            view.report(update)?;
         }
-        stage += 1;
         Ok(())
-    })?;
+    });
+    let (checks, code) = console::tui::Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
         let failed = checks.iter().filter(|c| c.status == "FAIL").count();
-        for check in checks.iter().filter(|check| check.status == "FAIL") {
-            view.note(format!("FAIL {} · {}", check.id, check.message))?;
+        for check in checks.iter().filter(|check| {
+            check.status == "FAIL"
+                || check.status == "INFO"
+                || check.id.starts_with("marketplace.agentenv.")
+        }) {
+            if check.status == "FAIL" {
+                view.failed_check(check);
+            } else {
+                view.note(format!("{} {} · {}", check.status, check.id, check.message))?;
+            }
         }
         let status = if failed == 0 {
             format!("{} checks · all passed", checks.len())
@@ -44,7 +41,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             format!("{} checks · {} failed", checks.len(), failed)
         };
         view.note(status.clone())?;
-        view.finish_and_wait(status)?;
+        if code == 0 {
+            view.finish_and_wait(status)?;
+        } else {
+            view.fail_and_wait(status)?;
+        }
     }
     drop(progress);
     emit(

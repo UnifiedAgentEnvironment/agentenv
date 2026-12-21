@@ -1,10 +1,18 @@
 use crate::config::{canonical, git_source};
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<String>)> {
+    ensure_checkout_reporting(target, repository, &mut |_| Ok(()))
+}
+
+pub fn ensure_checkout_reporting(
+    target: &Path,
+    repository: &str,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(PathBuf, Vec<String>)> {
     let parsed = git_source(repository)?;
     if target.exists() {
         if !target.is_dir() {
@@ -16,6 +24,13 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
                 ),
             ));
         }
+        progress(Update::task(
+            "Check existing checkout",
+            &format!(
+                "Inspect the existing target directory at {} for a Git checkout",
+                target.display()
+            ),
+        ))?;
         let result = Command::new("git")
             .arg("-C")
             .arg(target)
@@ -56,6 +71,13 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
     } else {
         format!("https://github.com/{}.git", parsed.source)
     };
+    progress(Update::task(
+        "Clone project repository",
+        &format!(
+            "Clone the remote project repository into {}...",
+            target.display()
+        ),
+    ))?;
     crate::console::format::info(format!("Cloning {url} into {}", target.display()));
     let output = Command::new("git")
         .arg("clone")
@@ -73,6 +95,13 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
     }
     let mut changes = vec![format!("Cloned {url} into {}", target.display())];
     if let Some(reference) = parsed.reference {
+        progress(Update::task(
+            "Check out project revision",
+            &format!(
+                "Check out project revision {reference} in {}...",
+                target.display()
+            ),
+        ))?;
         let checkout = Command::new("git")
             .arg("-C")
             .arg(target)

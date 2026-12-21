@@ -53,9 +53,17 @@ report_step() {
     printf '  %s✓%s  %s\n' "$green" "$reset" "$1"
 }
 
+wait_for_close() {
+    [ "$operation" = UPGRADE ] && [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ] &&
+        [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return 1
+    printf '\n  Finished. Press Enter to close.\n' >&2
+    IFS= read -r answer || true
+}
+
 fail() {
     if [ "$header_printed" = no ]; then report_header >&2; fi
     printf '\n  ✗  %s failed\n\n  Reason      %s\n' "$operation" "$*" >&2
+    wait_for_close || true
     exit 1
 }
 
@@ -168,7 +176,8 @@ if [ "$build_given" = yes ]; then
     fi
     if [ -z "$token" ]; then
         if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
-            printf '  !  Build upgrade skipped: GitHub authentication is unavailable.\n\n'
+            printf '  !  Build upgrade skipped: GitHub authentication is unavailable.\n'
+            wait_for_close || printf '\n'
         fi
         exit 0
     fi
@@ -329,5 +338,5 @@ if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
     fi
     printf '  Version     %s\n  Commit      %s\n  Binary      %s\n' "$release_version" "$commit" "$destination"
     [ -z "$shell_note" ] || printf '  Shell       %s\n' "$shell_note"
-    printf '\n'
+    wait_for_close || printf '\n'
 fi

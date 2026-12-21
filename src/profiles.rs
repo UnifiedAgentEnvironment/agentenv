@@ -3,7 +3,7 @@ use crate::config::{
     canonical, git_source, marketplace_source, valid_identifier, Config, Marketplace,
     MarketplaceType, API_VERSION,
 };
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,7 +13,7 @@ use std::process::Command;
 
 pub(crate) const MARKETPLACE_CATALOG: &str = ".agentenv/marketplace.yaml";
 
-const AI_EVENTS: &[&str] = &[
+pub(crate) const AI_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -27,7 +27,7 @@ const AI_EVENTS: &[&str] = &[
     "Stop",
     "Interrupt",
 ];
-const GIT_EVENTS: &[&str] = &[
+pub(crate) const GIT_EVENTS: &[&str] = &[
     "pre-commit",
     "prepare-commit-msg",
     "commit-msg",
@@ -38,31 +38,49 @@ const GIT_EVENTS: &[&str] = &[
     "pre-merge-commit",
 ];
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CatalogFile {
-    api_version: String,
-    id: String,
-    #[serde(default, rename = "name")]
-    _name: String,
-    profiles: Vec<ProfileDeclaration>,
+pub(crate) struct CatalogFile {
+    pub api_version: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub profiles: Vec<ProfileDeclaration>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum ProfileDeclaration {
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum ProfileDeclaration {
     Id(String),
-    File { id: String, path: PathBuf },
+    File {
+        id: String,
+        #[serde(with = "portable_path")]
+        path: PathBuf,
+    },
+}
+
+mod portable_path {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::path::{Path, PathBuf};
+
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&path.to_string_lossy().replace('\\', "/"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        let path = String::deserialize(deserializer)?;
+        Ok(PathBuf::from(path.replace('\\', "/")))
+    }
 }
 
 impl ProfileDeclaration {
-    fn parts(self) -> (String, PathBuf) {
+    pub(crate) fn parts(&self) -> (String, PathBuf) {
         match self {
-            Self::Id(id) => {
-                let path = PathBuf::from("profiles").join(&id).join("profile.yaml");
-                (id, path)
-            }
-            Self::File { id, path } => (id, path),
+            Self::Id(id) => (
+                id.clone(),
+                PathBuf::from("profiles").join(id).join("profile.yaml"),
+            ),
+            Self::File { id, path } => (id.clone(), path.clone()),
         }
     }
 }
@@ -98,31 +116,31 @@ pub struct GitHook {
     pub command_windows: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ProfileFile {
-    api_version: String,
-    id: String,
-    name: String,
+pub(crate) struct ProfileFile {
+    pub api_version: String,
+    pub id: String,
+    pub name: String,
     #[serde(default)]
-    category: Option<String>,
+    pub category: Option<String>,
     #[serde(default)]
-    tags: Option<ProfileTags>,
+    pub tags: Option<ProfileTags>,
     #[serde(default)]
-    description: String,
-    activation: Activation,
+    pub description: String,
+    pub activation: Activation,
     #[serde(default)]
-    ai_hooks: Vec<AiHook>,
+    pub ai_hooks: Vec<AiHook>,
     #[serde(default)]
-    git_hooks: Vec<GitHook>,
+    pub git_hooks: Vec<GitHook>,
     #[serde(default)]
-    command_rules: Vec<CommandRule>,
+    pub command_rules: Vec<CommandRule>,
     #[serde(default)]
-    assets: Vec<String>,
+    pub assets: Vec<String>,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
-enum ProfileTags {
+pub(crate) enum ProfileTags {
     One(String),
     Many(Vec<String>),
 }
@@ -139,6 +157,12 @@ fn default_category() -> String {
     "General".into()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileAgentFiles {
+    pub instructions: Option<String>,
+    pub settings: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
     pub marketplace: String,
@@ -150,7 +174,10 @@ pub struct Profile {
     pub category: String,
     pub description: String,
     pub activation: Activation,
-    pub snippet: Option<String>,
+    #[serde(default)]
+    pub agent_files: BTreeMap<String, ProfileAgentFiles>,
+    #[serde(default)]
+    pub catalog_order: usize,
     pub ai_hooks: Vec<AiHook>,
     pub git_hooks: Vec<GitHook>,
     #[serde(default)]
@@ -208,7 +235,18 @@ fn regular_file(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn git_root(entry: &Marketplace) -> Result<tempfile::TempDir> {
+pub(crate) fn git_root(
+    entry: &Marketplace,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<tempfile::TempDir> {
+    let subject = format!(
+        "marketplace {}",
+        crate::sources::marketplace_name(&entry.source, &entry.source_type)
+    );
+    progress(Update::task(
+        &subject,
+        &crate::sources::source_action(true, &subject),
+    ))?;
     let staging =
         tempfile::tempdir().map_err(|e| err(11, format!("Cannot stage marketplace: {e}")))?;
     let parsed = git_source(&entry.source)?;
@@ -249,11 +287,16 @@ pub(crate) fn git_root(entry: &Marketplace) -> Result<tempfile::TempDir> {
                 )
             })?;
         if !output.status.success() {
+            let help = match args[0] {
+                "fetch" => crate::sources::REMOTE_SOURCE_HELP,
+                "checkout" => "Check that the configured ref points to a commit and that Git can write to its temporary directory.",
+                _ => "Check that Git can initialize a repository in the temporary directory.",
+            };
             return Err(err(
                 11,
                 format!(
-                    "Cannot fetch marketplace {}: {}",
-                    entry.source,
+                    "Git {} failed for {subject} at {reference}: {}\nNext: {help}",
+                    args[0],
                     String::from_utf8_lossy(&output.stderr).trim()
                 ),
             ));
@@ -262,45 +305,202 @@ pub(crate) fn git_root(entry: &Marketplace) -> Result<tempfile::TempDir> {
     Ok(staging)
 }
 
+pub(crate) fn validate_profile(profile: &ProfileFile, id: &str, file: &Path) -> Result<()> {
+    if profile.api_version != API_VERSION {
+        return Err(err(
+            11,
+            format!("{} requires apiVersion: {API_VERSION}", file.display()),
+        ));
+    }
+    if profile.id != id || profile.name.trim().is_empty() {
+        return Err(err(
+            11,
+            format!(
+                "Profile {} must declare its matching id and a name",
+                file.display()
+            ),
+        ));
+    }
+    let mut hook_ids = BTreeSet::new();
+    for (index, rule) in profile.command_rules.iter().enumerate() {
+        rule.validate().map_err(|message| {
+            err(
+                11,
+                format!(
+                    "Invalid commandRules[{index}] in {}: {message}",
+                    file.display()
+                ),
+            )
+        })?;
+    }
+    for hook in &profile.ai_hooks {
+        if !valid_identifier(&hook.id)
+            || !AI_EVENTS.contains(&hook.event.as_str())
+            || hook.command.trim().is_empty()
+            || !hook_ids.insert(format!("ai:{}", hook.id))
+            || hook
+                .agents
+                .iter()
+                .any(|a| !matches!(a.as_str(), "codex" | "claude-code"))
+        {
+            return Err(err(
+                11,
+                format!("Invalid AI hook {} in {}", hook.id, file.display()),
+            ));
+        }
+    }
+    for hook in &profile.git_hooks {
+        if !valid_identifier(&hook.id)
+            || !GIT_EVENTS.contains(&hook.event.as_str())
+            || hook.command.trim().is_empty()
+            || !hook_ids.insert(format!("git:{}", hook.id))
+        {
+            return Err(err(
+                11,
+                format!("Invalid Git hook {} in {}", hook.id, file.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_catalog(index: &CatalogFile, file: &Path) -> Result<()> {
+    if index.api_version != API_VERSION || !valid_identifier(&index.id) {
+        return Err(err(
+            11,
+            format!(
+                "{} requires apiVersion: {API_VERSION} and a valid Marketplace id",
+                file.display()
+            ),
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for declaration in &index.profiles {
+        let (id, path) = declaration.parts();
+        if !valid_identifier(&id) || !ids.insert(id.clone()) {
+            return Err(err(
+                11,
+                format!("Invalid or duplicate marketplace profile id {id:?}"),
+            ));
+        }
+        let text = path
+            .to_str()
+            .ok_or_else(|| err(11, "Profile path must be UTF-8"))?;
+        crate::config::safe_relative(text, "Marketplace profile path")?;
+        if text.contains(':') {
+            return Err(err(
+                11,
+                format!("Profile path must be relative: {}", path.display()),
+            ));
+        }
+        if path.file_name().is_none() || !paths.insert(path.clone()) {
+            return Err(err(
+                11,
+                format!("Invalid or duplicate profile path {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn agent_filenames(agent: &str) -> Option<(&'static str, &'static str)> {
+    match agent {
+        "codex" => Some(("AGENTS.md", "config.toml")),
+        "claude-code" => Some(("CLAUDE.md", "settings.json")),
+        _ => None,
+    }
+}
+
+pub(crate) fn validate_native_settings(agent: &str, text: &str) -> std::result::Result<(), String> {
+    match agent {
+        "codex" => text
+            .parse::<toml_edit::DocumentMut>()
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        "claude-code" => {
+            let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            if value.is_object() {
+                Ok(())
+            } else {
+                Err("Claude Code settings must contain a JSON object".into())
+            }
+        }
+        _ => Err(format!("Unsupported agent {agent}")),
+    }
+}
+
+pub(crate) fn optional_profile_file(path: &Path, root: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            regular_file(path, root)?;
+            fs::read_to_string(path)
+                .map(Some)
+                .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(11, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+}
+
 pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
-    let mut profiles = Vec::new();
+    Ok(catalog_with_sources(config, None)?.profiles)
+}
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    profiles: Vec<Profile>,
+    pub skipped_marketplaces: BTreeSet<String>,
+}
+
+pub(crate) fn catalog_with_sources(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Catalog> {
+    catalog_reporting(config, sources, &mut |_| Ok(()))
+}
+
+pub(crate) fn catalog_reporting(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<Catalog> {
+    let mut catalog = Catalog::default();
     for entry in config
         .manifest
         .marketplaces
         .iter()
         .filter(|entry| entry.agentenv)
     {
-        let staging = if entry.source_type == MarketplaceType::Local {
+        let staging = if sources.is_some() || entry.source_type == MarketplaceType::Local {
             None
         } else {
-            Some(git_root(entry)?)
+            Some(git_root(entry, progress)?)
         };
-        let root = if let Some(staging) = &staging {
+        let root = if let Some(sources) = sources {
+            sources.marketplace(entry)?.directory.clone()
+        } else if let Some(staging) = &staging {
             canonical(staging.path())?
         } else {
             canonical(Path::new(&marketplace_source(config, entry)?))?
         };
         let base = root.join(".agentenv");
         let catalog_file = root.join(MARKETPLACE_CATALOG);
-        regular_file(&catalog_file, &root)?;
-        let index: CatalogFile = yaml(&catalog_file)?;
-        if index.api_version != API_VERSION {
-            return Err(err(
-                11,
-                format!(
-                    "{} requires apiVersion: {API_VERSION}",
-                    catalog_file.display()
-                ),
-            ));
-        }
-        if !valid_identifier(&index.id) {
-            return Err(err(
-                11,
-                format!(
-                    "{} must declare a valid Marketplace id",
-                    catalog_file.display()
-                ),
-            ));
+        let Some(text) = optional_profile_file(&catalog_file, &root)? else {
+            catalog.skipped_marketplaces.insert(entry.source.clone());
+            continue;
+        };
+        let index: CatalogFile = serde_yaml::from_str(&text)
+            .map_err(|error| err(11, format!("Invalid {}: {error}", catalog_file.display())))?;
+        validate_catalog(&index, &catalog_file)?;
+        for agent in ["codex", "claude-code"] {
+            let (instructions, settings) = agent_filenames(agent).expect("supported agent");
+            for filename in [instructions, settings] {
+                let legacy = base.join("agents").join(agent).join(filename);
+                if optional_profile_file(&legacy, &root)?.is_some() {
+                    return Err(err(11, format!("Legacy Marketplace agent file {} must be moved to each profile's agents/<agent-id>/ directory", legacy.display())));
+                }
+            }
         }
         let mut seen = BTreeSet::new();
         for declaration in index.profiles {
@@ -327,68 +527,39 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 .expect("profile file path has a parent directory")
                 .to_path_buf();
             let profile: ProfileFile = yaml(&file)?;
-            if profile.api_version != API_VERSION {
-                return Err(err(
-                    11,
-                    format!("{} requires apiVersion: {API_VERSION}", file.display()),
-                ));
-            }
-            if profile.id != id || profile.name.trim().is_empty() {
-                return Err(err(
-                    11,
-                    format!(
-                        "Profile {} must declare its matching id and a name",
-                        file.display()
-                    ),
-                ));
-            }
-            let mut hook_ids = BTreeSet::new();
-            for (index, rule) in profile.command_rules.iter().enumerate() {
-                rule.validate().map_err(|message| {
-                    err(
-                        11,
-                        format!(
-                            "Invalid commandRules[{index}] in {}: {message}",
-                            file.display()
-                        ),
-                    )
-                })?;
-            }
-            for hook in &profile.ai_hooks {
-                if !valid_identifier(&hook.id)
-                    || !AI_EVENTS.contains(&hook.event.as_str())
-                    || hook.command.trim().is_empty()
-                    || !hook_ids.insert(format!("ai:{}", hook.id))
-                    || hook
-                        .agents
-                        .iter()
-                        .any(|a| !matches!(a.as_str(), "codex" | "claude-code"))
-                {
-                    return Err(err(
-                        11,
-                        format!("Invalid AI hook {} in {}", hook.id, file.display()),
-                    ));
-                }
-            }
-            for hook in &profile.git_hooks {
-                if !valid_identifier(&hook.id)
-                    || !GIT_EVENTS.contains(&hook.event.as_str())
-                    || hook.command.trim().is_empty()
-                    || !hook_ids.insert(format!("git:{}", hook.id))
-                {
-                    return Err(err(
-                        11,
-                        format!("Invalid Git hook {} in {}", hook.id, file.display()),
-                    ));
-                }
-            }
+            validate_profile(&profile, &id, &file)?;
             let snippet_file = directory.join("AGENTS.md");
-            let snippet = if snippet_file.exists() {
-                regular_file(&snippet_file, &root)?;
-                Some(fs::read_to_string(&snippet_file).map_err(|e| err(11, e.to_string()))?)
-            } else {
-                None
-            };
+            if snippet_file.symlink_metadata().is_ok() {
+                return Err(err(11, format!("Legacy shared snippet {} must be moved to agents/codex/AGENTS.md or agents/claude-code/CLAUDE.md", snippet_file.display())));
+            }
+            let mut agent_files = BTreeMap::new();
+            for agent in ["codex", "claude-code"] {
+                let (instructions, settings) = agent_filenames(agent).expect("supported agent");
+                let dir = directory.join("agents").join(agent);
+                let instructions = optional_profile_file(&dir.join(instructions), &root)?;
+                let settings = optional_profile_file(&dir.join(settings), &root)?;
+                if let Some(text) = &settings {
+                    validate_native_settings(agent, text).map_err(|e| {
+                        err(
+                            11,
+                            format!(
+                                "Invalid {}: {e}",
+                                dir.join(agent_filenames(agent).expect("supported agent").1)
+                                    .display()
+                            ),
+                        )
+                    })?;
+                }
+                if instructions.is_some() || settings.is_some() {
+                    agent_files.insert(
+                        agent.to_owned(),
+                        ProfileAgentFiles {
+                            instructions,
+                            settings,
+                        },
+                    );
+                }
+            }
             let mut assets = BTreeMap::new();
             for asset in profile.assets {
                 let relative = crate::config::safe_relative(&asset, "profile asset")?;
@@ -402,18 +573,19 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                     ));
                 }
             }
-            profiles.push(Profile {
+            catalog.profiles.push(Profile {
                 marketplace: entry.source.clone(),
                 agents: entry.agents.clone(),
                 id,
                 name: profile.name,
-                category: profile.tags.map_or_else(
-                    || profile.category.unwrap_or_else(default_category),
+                category: profile.tags.clone().map_or_else(
+                    || profile.category.clone().unwrap_or_else(default_category),
                     |tags| tags.into_vec().join(", "),
                 ),
                 description: profile.description,
                 activation: profile.activation,
-                snippet,
+                agent_files,
+                catalog_order: catalog.profiles.len(),
                 ai_hooks: profile.ai_hooks,
                 git_hooks: profile.git_hooks,
                 command_rules: profile.command_rules,
@@ -421,7 +593,7 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
             });
         }
     }
-    Ok(profiles)
+    Ok(catalog)
 }
 
 pub fn selection_path(config: &Config) -> PathBuf {
@@ -637,11 +809,23 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
 }
 
 pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
-    let profiles = catalog(config)?;
+    active_with_sources(config, None)
+}
+
+pub(crate) fn active_with_sources(
+    config: &Config,
+    sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Vec<ActiveProfile>> {
+    let catalog = catalog_with_sources(config, sources)?;
+    activate(config, &catalog)
+}
+
+pub(crate) fn activate(config: &Config, catalog: &Catalog) -> Result<Vec<ActiveProfile>> {
+    let profiles = &catalog.profiles;
     let selected = selections(config)?;
     let mut active = Vec::new();
     let mut known = BTreeMap::new();
-    for p in &profiles {
+    for p in profiles {
         known.insert((p.marketplace.as_str(), p.id.as_str()), p);
     }
     for p in profiles
@@ -662,8 +846,16 @@ pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
         });
     }
     for selection in selected {
-        let p = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
-            .ok_or_else(|| err(11, format!("Selected profile {} from {} is missing. Run agentenv config to revise private selections.", selection.profile, selection.marketplace)))?;
+        let Some(p) = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
+        else {
+            if catalog
+                .skipped_marketplaces
+                .contains(&selection.marketplace)
+            {
+                continue;
+            }
+            return Err(err(11, format!("Selected profile {} from {} is missing. Run agentenv config to revise private selections.", selection.profile, selection.marketplace)));
+        };
         if p.activation == Activation::Forced {
             if selection.scope == "." {
                 continue;
@@ -748,10 +940,20 @@ pub fn execute(encoded: &str, args: &[String]) -> Result<i32> {
     let invocation: Invocation = serde_json::from_slice(&bytes)
         .map_err(|e| err(2, format!("Invalid profile hook invocation: {e}")))?;
     let scope = canonical(&invocation.scope)?;
-    if !canonical(&std::env::current_dir().map_err(|e| err(2, e.to_string()))?)?.starts_with(&scope)
+    let cwd = canonical(&std::env::current_dir().map_err(|e| err(2, e.to_string()))?)?;
+    // Managed agents start at the repository root. Retain the selected invocation
+    // directory for scoped hooks while respecting a native working directory change.
+    let effective = if cwd.starts_with(&scope) {
+        cwd
+    } else if let Some(selected) = std::env::var_os("AGENTENV_HOOK_INVOCATION_DIR")
+        .map(PathBuf::from)
+        .and_then(|path| canonical(&path).ok())
+        .filter(|path| path.starts_with(&scope) && path.starts_with(&cwd))
     {
+        selected
+    } else {
         return Ok(0);
-    }
+    };
     #[cfg(windows)]
     let status = Command::new("cmd")
         .args([
@@ -762,16 +964,80 @@ pub fn execute(encoded: &str, args: &[String]) -> Result<i32> {
                 .unwrap_or(&invocation.command),
         ])
         .args(args)
+        .current_dir(&effective)
         .env("AGENTENV_PROFILE_ROOT", &invocation.profile_root)
         .status();
     #[cfg(not(windows))]
     let status = Command::new("sh")
         .args(["-c", &invocation.command, "--"])
         .args(args)
+        .current_dir(&effective)
         .env("AGENTENV_PROFILE_ROOT", &invocation.profile_root)
         .status();
     let status = status.map_err(|e| err(15, format!("Cannot run profile hook: {e}")))?;
     Ok(status.code().unwrap_or(1))
+}
+
+pub(crate) fn supports_hook_matcher(agent: &str, event: &str) -> bool {
+    !matches!(event, "UserPromptSubmit" | "Stop") && !(agent == "codex" && event == "Interrupt")
+}
+
+/// Render the same scoped command for each applicable native agent.
+pub(crate) fn ai_hook_settings(
+    config: &Config,
+    root: &Path,
+    active: &[ActiveProfile],
+    agent: &str,
+) -> Result<Option<serde_json::Value>> {
+    if !config.manifest.agents.iter().any(|a| a == agent) {
+        return Ok(None);
+    }
+    let mut events: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+    for profile in active {
+        if !profile.profile.agents.is_empty() && !profile.profile.agents.iter().any(|a| a == agent)
+        {
+            continue;
+        }
+        let scope = if profile.scope == "." {
+            root.to_path_buf()
+        } else {
+            root.join(&profile.scope)
+        };
+        for hook in &profile.profile.ai_hooks {
+            if !profile.hooks.contains(&format!("ai:{}", hook.id))
+                || (!hook.agents.is_empty() && !hook.agents.iter().any(|a| a == agent))
+            {
+                continue;
+            }
+            if !AI_EVENTS.contains(&hook.event.as_str()) {
+                return Err(err(
+                    11,
+                    format!("Unsupported {agent} hook {} event {}", hook.id, hook.event),
+                ));
+            }
+            if hook.matcher.is_some() && !supports_hook_matcher(agent, &hook.event) {
+                return Err(err(
+                    11,
+                    format!(
+                        "{agent} hook {}: {} does not support a matcher",
+                        hook.id, hook.event
+                    ),
+                ));
+            }
+            let encoded = encode(&Invocation {
+                scope: scope.clone(),
+                profile_root: asset_root(root, &profile.profile),
+                command: hook.command.clone(),
+                command_windows: hook.command_windows.clone(),
+            })?;
+            let mut group = serde_json::json!({"hooks": [{"type": "command", "command": format!("agentenv _profile-hook {encoded}")}]});
+            if let Some(matcher) = &hook.matcher {
+                group["matcher"] = serde_json::Value::String(matcher.clone());
+            }
+            events.entry(hook.event.clone()).or_default().push(group);
+        }
+    }
+    Ok((!events.is_empty()).then(|| serde_json::json!({"hooks": events})))
 }
 
 pub fn hook_artifacts(
@@ -787,50 +1053,10 @@ pub fn hook_artifacts(
             artifacts.insert(destination.join(relative), bytes.clone());
         }
     }
-    for (agent, file) in [
-        ("codex", ".codex/hooks.json"),
-        ("claude-code", ".claude/settings.json"),
-    ] {
-        if !config.manifest.agents.iter().any(|a| a == agent) {
-            continue;
-        }
-        let mut events: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
-        for profile in active {
-            if !profile.profile.agents.is_empty()
-                && !profile.profile.agents.iter().any(|a| a == agent)
-            {
-                continue;
-            }
-            let scope = if profile.scope == "." {
-                root.clone()
-            } else {
-                root.join(&profile.scope)
-            };
-            for hook in &profile.profile.ai_hooks {
-                if !profile.hooks.contains(&format!("ai:{}", hook.id))
-                    || (!hook.agents.is_empty() && !hook.agents.iter().any(|a| a == agent))
-                {
-                    continue;
-                }
-                let encoded = encode(&Invocation {
-                    scope: scope.clone(),
-                    profile_root: asset_root(root, &profile.profile),
-                    command: hook.command.clone(),
-                    command_windows: hook.command_windows.clone(),
-                })?;
-                let mut group = serde_json::json!({"hooks": [{"type": "command", "command": format!("agentenv _profile-hook {encoded}")}]});
-                if let Some(matcher) = &hook.matcher {
-                    group["matcher"] = serde_json::Value::String(matcher.clone());
-                }
-                events.entry(hook.event.clone()).or_default().push(group);
-            }
-        }
-        if !events.is_empty() {
-            let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({"hooks": events}))
-                .map_err(|e| err(11, e.to_string()))?;
-            bytes.push(b'\n');
-            artifacts.insert(root.join(file), bytes);
-        }
+    if let Some(settings) = ai_hook_settings(config, root, active, "codex")? {
+        let mut bytes = serde_json::to_vec_pretty(&settings).map_err(|e| err(11, e.to_string()))?;
+        bytes.push(b'\n');
+        artifacts.insert(root.join(".codex/hooks.json"), bytes);
     }
     let mut git_events: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for profile in active {

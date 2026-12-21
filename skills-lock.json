@@ -1,5 +1,12 @@
 {
   "skills": {
+    "git-commit": {
+      "commit": "ff621dadd3b03a0494ee6cc1ed6a51972288839f",
+      "computedHash": "90716f49501831c6c0679509b295495021eae83923d6a39035ce7c2d9cd2e8f2",
+      "skillPath": "skills/git-commit/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
     "ratatui": {
       "commit": "0ab214b6298c088872f44a8f02952bef8614014c",
       "computedHash": "0c139990a9eba36f04d4fa95d954bed286b3cb7ea2fb4e7c4eec521f295bb087",
@@ -12,6 +19,13 @@
       "computedHash": "eb4cf75480d31d48bd1ff4f4ac7d9eabe19b50e294d3166fc558b9d8adf526c4",
       "skillPath": "SKILL.md",
       "source": "leonardomso/rust-skills",
+      "sourceType": "github"
+    },
+    "security-review": {
+      "commit": "ccf3a00b8ff9e1f885aa0b6d6599d04ec11d226b",
+      "computedHash": "17a664332a57b2f83c08906e5d8eeb07da112b77466e7e7fca782bfd4e713695",
+      "skillPath": "skills/security-review/SKILL.md",
+      "source": "github/awesome-copilot",
       "sourceType": "github"
     },
     "tui-design": {

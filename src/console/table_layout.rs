@@ -4,6 +4,8 @@ use ratatui::layout::Constraint;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
+pub(super) const COLUMN_PADDING: usize = 1;
+
 fn display_width(text: &str) -> usize {
     text.split('\n')
         .map(|line| Span::raw(line).width())
@@ -11,7 +13,8 @@ fn display_width(text: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Size each column to its header and cells, leaving the last column flexible.
+/// Size fixed columns to their widest header or cell plus one blank cell.
+/// The last column fills the remaining width.
 pub(super) fn column_widths<'a, R>(
     headers: &[&str],
     rows: impl IntoIterator<Item = R>,
@@ -33,7 +36,9 @@ where
     }
     widths
         .iter()
-        .map(|&width| Constraint::Length(width.min(u16::MAX as usize) as u16))
+        .map(|&width| {
+            Constraint::Length(width.saturating_add(COLUMN_PADDING).min(u16::MAX as usize) as u16)
+        })
         .chain(std::iter::once(Constraint::Fill(1)))
         .collect()
 }
@@ -88,8 +93,8 @@ mod tests {
         assert_eq!(
             column_widths(&["Key", "Value", "Last"], rows),
             vec![
-                Constraint::Length(4),
                 Constraint::Length(5),
+                Constraint::Length(6),
                 Constraint::Fill(1)
             ]
         );
@@ -101,7 +106,7 @@ mod tests {
         assert_eq!(column_widths(&["Only"], [["a"]]), vec![Constraint::Fill(1)]);
         assert_eq!(
             column_widths(&["Header", "Value"], std::iter::empty::<[&str; 2]>()),
-            vec![Constraint::Length(6), Constraint::Fill(1)]
+            vec![Constraint::Length(7), Constraint::Fill(1)]
         );
     }
 
@@ -109,7 +114,7 @@ mod tests {
     fn text_rows_align_by_display_width() {
         assert_eq!(
             aligned_rows(&[("界", "one"), ("abc", "two")]),
-            ["界  one", "abc two"]
+            ["界   one", "abc  two"]
         );
         assert_eq!(pad_label("界e\u{301}x", 3), "界e\u{301}");
         assert_eq!(pad_label("界", 1), " ");

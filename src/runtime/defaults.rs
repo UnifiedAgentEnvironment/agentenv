@@ -1,8 +1,8 @@
 use super::home::agent_home;
-use super::marketplaces::{applies, atomic_json};
 use super::native_rules::{self, OwnedPermissions};
 use crate::command_rules::{self, CommandRule};
-use crate::config::{canonical, marketplace_source, read_agent_file, Config, MarketplaceType};
+use crate::config::{read_agent_file, Config};
+use crate::hook_settings::{self, Groups};
 use crate::workspace::Workspace;
 use crate::{err, profiles, Result};
 use serde_json::Value;
@@ -59,13 +59,70 @@ fn expanded(text: &str, config: &Config, repository: &Path) -> String {
         .replace("<PROJECT REPOSITORY DIR>", &path(repository))
 }
 
+fn expanded_settings(
+    text: &str,
+    agent: &str,
+    config: &Config,
+    repository: &Path,
+) -> Result<String> {
+    let expanded_text = expanded(text, config, repository);
+    if agent != "codex" || expanded_text.parse::<DocumentMut>().is_ok() {
+        return Ok(expanded_text);
+    }
+    // A single repository resolves both placeholders to the same table key.
+    // Merge those tables before expanding string values.
+    fn overlay(current: &mut Item, incoming: &Item) {
+        match (current.as_table_like_mut(), incoming.as_table_like()) {
+            (Some(current), Some(incoming)) => {
+                for (key, value) in incoming.iter() {
+                    if let Some(existing) = current.get_mut(key) {
+                        overlay(existing, value);
+                    } else {
+                        current.insert(key, value.clone());
+                    }
+                }
+            }
+            _ => *current = incoming.clone(),
+        }
+    }
+    fn expand_keys(item: &mut Item, config: &Config, repository: &Path) {
+        let Some(table) = item.as_table_like_mut() else {
+            return;
+        };
+        let keys = table
+            .iter()
+            .map(|(key, _)| key.to_owned())
+            .collect::<Vec<_>>();
+        for key in keys {
+            let Some(mut value) = table.remove(&key) else {
+                continue;
+            };
+            expand_keys(&mut value, config, repository);
+            let name = key
+                .replace("<PROJECT CONFIG DIR>", &config.root.to_string_lossy())
+                .replace("<PROJECT REPOSITORY DIR>", &repository.to_string_lossy());
+            if let Some(existing) = table.get_mut(&name) {
+                overlay(existing, &value);
+            } else {
+                table.insert(&name, value);
+            }
+        }
+    }
+    let mut document = text
+        .parse::<DocumentMut>()
+        .map_err(|e| err(11, format!("Invalid Codex settings: {e}")))?;
+    expand_keys(document.as_item_mut(), config, repository);
+    Ok(expanded(&document.to_string(), config, repository))
+}
+
 struct JsonPlan {
-    original_bytes: Option<Vec<u8>>,
     before: Value,
     current: Value,
     prior: OwnedPermissions,
     owned: OwnedPermissions,
     keys: BTreeSet<String>,
+    hook_prior: Groups,
+    hook_owned: Groups,
 }
 
 fn plan_json(
@@ -73,6 +130,55 @@ fn plan_json(
     sources: &[(PathBuf, String)],
     key_marker: &Path,
     rules: &[CommandRule],
+) -> Result<JsonPlan> {
+    plan_json_with_hooks(destination, sources, key_marker, rules, None)
+}
+
+fn hook_marker(home: &Path) -> PathBuf {
+    home.join(".agentenv/hooks.json")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ClaudeHookState {
+    owned: Groups,
+    expected: Option<Value>,
+}
+
+fn read_hook_state(home: &Path) -> Result<ClaudeHookState> {
+    let path = hook_marker(home);
+    if !native_rules::has_marker(&path)? {
+        return Ok(ClaudeHookState::default());
+    }
+    let bytes = fs::read(&path).map_err(|e| err(11, e.to_string()))?;
+    // Accept the initial ownership-only format when upgrading a managed home.
+    if let Ok(state) = serde_json::from_slice::<ClaudeHookState>(&bytes) {
+        return Ok(state);
+    }
+    let owned = serde_json::from_slice::<Groups>(&bytes)
+        .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+    Ok(ClaudeHookState {
+        owned,
+        expected: None,
+    })
+}
+
+fn read_hooks(home: &Path) -> Result<Groups> {
+    Ok(read_hook_state(home)?.owned)
+}
+
+fn hook_snapshot(settings: &Value) -> Value {
+    settings
+        .get("hooks")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn plan_json_with_hooks(
+    destination: &Path,
+    sources: &[(PathBuf, String)],
+    key_marker: &Path,
+    rules: &[CommandRule],
+    hooks: Option<&Groups>,
 ) -> Result<JsonPlan> {
     fn overlay(current: &mut Value, incoming: Value) {
         match (current, incoming) {
@@ -107,6 +213,16 @@ fn plan_json(
     let marker = native_rules::claude_marker(destination.parent().expect("Claude home"));
     let prior = native_rules::read_owned(&marker)?;
     native_rules::remove_owned(&mut current, &prior)?;
+    let home = destination.parent().expect("Claude home");
+    let hook_prior = if hooks.is_some() {
+        read_hooks(home)?
+    } else {
+        Groups::new()
+    };
+    if hooks.is_some() && !hook_prior.is_empty() {
+        (current, _) =
+            hook_settings::reconcile_claude(destination, &current, &hook_prior, &Groups::new())?;
+    }
     native_rules::has_marker(key_marker)?;
     let mut keys = if key_marker.exists() {
         serde_json::from_slice(&fs::read(key_marker).map_err(|e| err(11, e.to_string()))?)
@@ -120,8 +236,43 @@ fn plan_json(
             .collect::<BTreeSet<_>>()
     };
     for (path, text) in sources {
-        let incoming: Value = serde_json::from_str(text)
+        let mut incoming: Value = serde_json::from_str(text)
             .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+        // Claude combines hook groups across settings sources. Retain existing
+        // groups when applying a source, while keeping normal precedence for other keys.
+        if hooks.is_some() {
+            if let Some(incoming_hooks) = incoming.as_object_mut().and_then(|o| o.remove("hooks")) {
+                keys.insert("hooks".into());
+                let events = incoming_hooks.as_object().ok_or_else(|| {
+                    err(11, format!("{}: hooks must be an object", path.display()))
+                })?;
+                let target = current
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("hooks")
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| err(11, "Claude hooks must be an object"))?;
+                for (event, groups) in events {
+                    let groups = groups.as_array().ok_or_else(|| {
+                        err(
+                            11,
+                            format!("{}: {event} hooks must be an array", path.display()),
+                        )
+                    })?;
+                    let target = target
+                        .entry(event.clone())
+                        .or_insert_with(|| serde_json::json!([]))
+                        .as_array_mut()
+                        .ok_or_else(|| err(11, format!("Claude {event} hooks must be an array")))?;
+                    for group in groups {
+                        if !target.contains(group) {
+                            target.push(group.clone());
+                        }
+                    }
+                }
+            }
+        }
         let object = incoming
             .as_object()
             .ok_or_else(|| err(11, format!("{} must contain a JSON object", path.display())))?;
@@ -129,67 +280,151 @@ fn plan_json(
         overlay(&mut current, incoming);
     }
     let owned = native_rules::add_claude(&mut current, rules, native_rules::claude_tool())?;
+    let mut hook_owned = Groups::new();
+    if let Some(desired) = hooks {
+        (current, hook_owned) =
+            hook_settings::reconcile_claude(destination, &current, &Groups::new(), desired)?;
+    }
     if sources.is_empty() {
         native_rules::preserve_permission_order(&before, &mut current);
     }
     Ok(JsonPlan {
-        original_bytes,
         before,
         current,
         prior,
         owned,
         keys,
+        hook_prior,
+        hook_owned,
     })
 }
 
+#[cfg(test)]
 fn merge_json(
     destination: &Path,
     sources: &[(PathBuf, String)],
     key_marker: &Path,
     rules: &[CommandRule],
 ) -> Result<()> {
+    merge_json_with_hooks(destination, sources, key_marker, rules, None)
+}
+
+fn merge_json_with_hooks(
+    destination: &Path,
+    sources: &[(PathBuf, String)],
+    key_marker: &Path,
+    rules: &[CommandRule],
+    hooks: Option<&Groups>,
+) -> Result<()> {
     let JsonPlan {
-        original_bytes,
         before,
         current,
         prior,
         owned,
         keys,
-    } = plan_json(destination, sources, key_marker, rules)?;
-    let marker = native_rules::claude_marker(destination.parent().expect("Claude home"));
+        hook_prior,
+        hook_owned,
+    } = plan_json_with_hooks(destination, sources, key_marker, rules, hooks)?;
+    let home = destination.parent().expect("Claude home");
+    let permission_marker = native_rules::claude_marker(home);
+    let hooks_marker = hook_marker(home);
+    let mut writes = Vec::new();
     if current != before {
-        write_settings(
-            destination,
-            &serde_json::to_vec_pretty(&current).map_err(|e| err(11, e.to_string()))?,
-        )?;
+        writes.push((
+            destination.to_path_buf(),
+            serde_json::to_vec_pretty(&current).map_err(|e| err(11, e.to_string()))?,
+        ));
     }
-    if owned != prior || (!rules.is_empty() && !marker.exists()) {
-        if let Err(error) = native_rules::write_owned(&marker, &owned) {
-            let rollback = if before == current {
-                Ok(())
-            } else if let Some(bytes) = original_bytes {
-                write_settings(destination, &bytes)
-            } else {
-                fs::remove_file(destination)
-                    .map_err(|e| err(11, format!("Cannot remove {}: {e}", destination.display())))
-            };
-            return Err(if let Err(rollback_error) = rollback {
-                err(
-                    11,
-                    format!(
-                        "{}; rollback failed: {}",
-                        error.message, rollback_error.message
-                    ),
-                )
-            } else {
-                error
-            });
+    if owned != prior || (!rules.is_empty() && !permission_marker.exists()) {
+        writes.push((
+            permission_marker,
+            serde_json::to_vec_pretty(&owned).map_err(|e| err(11, e.to_string()))?,
+        ));
+    }
+    if hooks.is_some() {
+        let previous = read_hook_state(home)?;
+        let next = ClaudeHookState {
+            owned: hook_owned,
+            expected: Some(hook_snapshot(&current)),
+        };
+        if previous != next
+            && (!hook_prior.is_empty()
+                || hooks.is_some_and(|h| !h.is_empty())
+                || hooks_marker.exists())
+        {
+            writes.push((
+                hooks_marker,
+                serde_json::to_vec_pretty(&next).map_err(|e| err(11, e.to_string()))?,
+            ));
         }
     }
     if !sources.is_empty() && (!keys.is_empty() || key_marker.exists()) {
-        regular_destination(key_marker)?;
-        atomic_json(key_marker, &keys)?;
+        writes.push((
+            key_marker.to_path_buf(),
+            serde_json::to_vec(&keys).map_err(|e| err(11, e.to_string()))?,
+        ));
     }
+
+    // Snapshot ownership files before any write so a failed update can be retried.
+    let mut snapshots = Vec::new();
+    for (path, _) in &writes {
+        if path != destination {
+            native_rules::has_marker(path)?;
+        }
+        regular_destination(path)?;
+        let bytes = if path.exists() {
+            Some(
+                fs::read(path)
+                    .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?,
+            )
+        } else {
+            None
+        };
+        snapshots.push(bytes);
+    }
+    for (index, (path, bytes)) in writes.iter().enumerate() {
+        let write = || -> Result<()> {
+            regular_destination(path)?;
+            if fs::read(path).ok() != snapshots[index] {
+                return Err(err(
+                    11,
+                    format!(
+                        "{} changed during the update. Review it and retry.",
+                        path.display()
+                    ),
+                ));
+            }
+            let parent = path.parent().expect("settings parent");
+            if !parent.exists() {
+                fs::create_dir(parent)
+                    .map_err(|e| err(11, format!("Cannot create {}: {e}", parent.display())))?;
+            }
+            write_settings(path, bytes)
+        };
+        if let Err(mut error) = write() {
+            for previous in (0..index).rev() {
+                let (written, expected) = &writes[previous];
+                let rollback = if fs::read(written).ok().as_ref() != Some(expected) {
+                    Err(err(
+                        11,
+                        format!("{} changed during rollback", written.display()),
+                    ))
+                } else if let Some(original) = &snapshots[previous] {
+                    write_settings(written, original)
+                } else {
+                    fs::remove_file(written)
+                        .map_err(|e| err(11, format!("Cannot remove {}: {e}", written.display())))
+                };
+                if let Err(rollback_error) = rollback {
+                    error
+                        .message
+                        .push_str(&format!("; rollback failed: {}", rollback_error.message));
+                }
+            }
+            return Err(error);
+        }
+    }
+
     Ok(())
 }
 
@@ -260,7 +495,12 @@ struct NativeDefaults {
     changes: Vec<String>,
 }
 
-fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<NativeDefaults> {
+fn collect_defaults(
+    agent: &str,
+    repository: &Path,
+    config: &Config,
+    active: &[profiles::ActiveProfile],
+) -> Result<NativeDefaults> {
     let agent_id = if agent == "claude" {
         "claude-code"
     } else {
@@ -271,30 +511,49 @@ fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<N
     let destination = home.join(filename);
     let mut sources = Vec::new();
     let mut changes = Vec::new();
-    for entry in config
-        .manifest
-        .marketplaces
-        .iter()
-        .filter(|entry| entry.agentenv && applies(&entry.agents, agent))
-    {
-        let staging = if entry.source_type == MarketplaceType::Local {
-            None
-        } else {
-            Some(profiles::git_root(entry)?)
-        };
-        let root = if let Some(staging) = &staging {
-            canonical(staging.path())?
-        } else {
-            canonical(Path::new(&marketplace_source(config, entry)?))?
-        };
-        if let Some((path, source)) = read_agent_file(&root, agent_id, filename)? {
-            sources.push((path, expanded(&source, config, repository)));
-            changes.push(format!(
-                "Applied {agent_id} defaults from Marketplace '{}' to {}",
-                entry.source,
-                destination.display()
-            ));
+    let mut ordered = active.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|p| p.profile.catalog_order);
+    for profile in ordered {
+        if !profile.profile.agents.is_empty()
+            && !profile.profile.agents.iter().any(|a| a == agent_id)
+        {
+            continue;
         }
+        let Some(text) = profile
+            .profile
+            .agent_files
+            .get(agent_id)
+            .and_then(|f| f.settings.as_ref())
+        else {
+            continue;
+        };
+        if profile.scope != "." {
+            let selected_at_root = active.iter().any(|other| {
+                other.scope == "."
+                    && other.profile.id == profile.profile.id
+                    && other.profile.marketplace == profile.profile.marketplace
+            });
+            if !selected_at_root {
+                changes.push(format!(
+                    "Skipped {agent_id} settings from profile {} at {}: agent home is shared",
+                    profile.profile.id, profile.scope
+                ));
+            }
+            continue;
+        }
+        let label = PathBuf::from(format!(
+            "profile {}@{}/agents/{agent_id}/{filename}",
+            profile.profile.id, profile.profile.marketplace
+        ));
+        sources.push((
+            label,
+            expanded_settings(text, agent_id, config, repository)?,
+        ));
+        changes.push(format!(
+            "Applied {agent_id} settings from profile {} to {}",
+            profile.profile.id,
+            destination.display()
+        ));
     }
     if let Some((path, source)) = read_agent_file(&config.root, agent_id, filename)? {
         changes.push(format!(
@@ -302,7 +561,10 @@ fn collect_defaults(agent: &str, repository: &Path, config: &Config) -> Result<N
             path.display(),
             destination.display()
         ));
-        sources.push((path, expanded(&source, config, repository)));
+        sources.push((
+            path,
+            expanded_settings(&source, agent_id, config, repository)?,
+        ));
     }
     Ok(NativeDefaults { sources, changes })
 }
@@ -312,8 +574,9 @@ pub(super) fn sync_defaults(
     repository: &Path,
     config: &Config,
     rules: &[CommandRule],
+    active: &[profiles::ActiveProfile],
 ) -> Result<Vec<String>> {
-    let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config)?;
+    let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config, active)?;
     let home = agent_home(agent, &config.root);
     let destination = home.join(settings_filename(if agent == "claude" {
         "claude-code"
@@ -322,11 +585,15 @@ pub(super) fn sync_defaults(
     }));
     if agent == "claude" {
         let key_marker = home.join(".agentenv/default-settings-keys.json");
+        let settings = profiles::ai_hook_settings(config, repository, active, "claude-code")?;
+        let desired = hook_settings::groups(settings.as_ref());
         if !sources.is_empty()
             || !rules.is_empty()
             || native_rules::has_marker(&native_rules::claude_marker(&home))?
+            || !desired.is_empty()
+            || native_rules::has_marker(&hook_marker(&home))?
         {
-            merge_json(&destination, &sources, &key_marker, rules)?;
+            merge_json_with_hooks(&destination, &sources, &key_marker, rules, Some(&desired))?;
         }
     } else {
         native_rules::plan_codex(&home, rules)?;
@@ -348,6 +615,11 @@ pub(super) fn allowed_claude_keys(home: &Path) -> Option<BTreeSet<String>> {
     };
     let command_marker = native_rules::claude_marker(home);
     native_rules::read_owned(&command_marker).ok()?;
+    read_hooks(home).ok()?;
+    let mut keys = keys;
+    if native_rules::has_marker(&hook_marker(home)).ok()? {
+        keys.insert("hooks".into());
+    }
     Some(keys)
 }
 
@@ -364,6 +636,18 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
             "codex"
         };
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
+        changes.extend(
+            collect_defaults(native, repository, config, &workspace.active_profiles)?
+                .changes
+                .into_iter()
+                .filter(|message| message.starts_with("Skipped ")),
+        );
+        changes.extend(
+            resolution
+                .activated_at_root
+                .into_iter()
+                .map(|message| format!("Info: {agent}: {message}")),
+        );
         changes.extend(
             resolution
                 .skipped
@@ -383,7 +667,8 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
             {
                 continue;
             }
-            let NativeDefaults { sources, .. } = collect_defaults(native, repository, config)?;
+            let NativeDefaults { sources, .. } =
+                collect_defaults(native, repository, config, &workspace.active_profiles)?;
             let plan = plan_json(
                 &home.join("settings.json"),
                 &sources,
@@ -454,6 +739,325 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
     Ok(changes)
 }
 
+fn codex_feature_value(text: &str, path: &Path) -> Result<Option<bool>> {
+    let doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+    Ok(doc
+        .get("features")
+        .and_then(|v| v.get("hooks"))
+        .and_then(Item::as_bool))
+}
+
+/// Check the effective native feature setting before promising a configured hook.
+pub(crate) fn codex_hooks_enabled(
+    config: &Config,
+    root: &Path,
+    active: &[profiles::ActiveProfile],
+) -> Result<bool> {
+    let settings = profiles::ai_hook_settings(config, root, active, "codex")?;
+    if settings.is_none() {
+        return Ok(true);
+    }
+    let states = hook_settings::codex_states(&root.join(".codex/hooks.json"), settings.as_ref())?;
+    let home = agent_home("codex", &config.root);
+    let home_path = home.join("config.toml");
+    crate::workspace::validate_parent(&home_path, &config.root)?;
+    regular_destination(&home_path)?;
+    let mut enabled = true;
+    if home_path.exists() {
+        let text = fs::read_to_string(&home_path)
+            .map_err(|e| err(11, format!("Cannot read {}: {e}", home_path.display())))?;
+        enabled = codex_feature_value(&text, &home_path)?.unwrap_or(enabled);
+        hook_settings::reconcile_codex(&home_path, &text, &Default::default(), &states)?;
+    }
+    for (path, text) in collect_defaults("codex", root, config, active)?.sources {
+        enabled = codex_feature_value(&text, &path)?.unwrap_or(enabled);
+        hook_settings::reconcile_codex(&path, &text, &Default::default(), &states)?;
+    }
+    let project_path = root.join(".codex/config.toml");
+    crate::workspace::validate_parent(&project_path, root)?;
+    regular_destination(&project_path)?;
+    if project_path.exists() {
+        let text = fs::read_to_string(&project_path)
+            .map_err(|e| err(11, format!("Cannot read {}: {e}", project_path.display())))?;
+        enabled = codex_feature_value(&text, &project_path)?.unwrap_or(enabled);
+    }
+    Ok(enabled)
+}
+
+pub(crate) fn validate_hook_launch(
+    native: &str,
+    args: &[String],
+    workspace: &Workspace,
+    config: &Config,
+) -> Result<()> {
+    let Some(root) = workspace.target_root.as_deref() else {
+        return Ok(());
+    };
+    let agent = if native == "claude" {
+        "claude-code"
+    } else {
+        "codex"
+    };
+    if profiles::ai_hook_settings(config, root, &workspace.active_profiles, agent)?.is_none() {
+        return Ok(());
+    }
+    let blocker = |reason: &str| {
+        err(15, format!("{reason} prevents configured {native} hooks from running. Remove the disabling option and retry."))
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(a, b)| (a, Some(b)));
+        if flag == "--" {
+            break;
+        }
+        if native == "claude" {
+            match flag {
+                "--bare" | "--safe-mode" => return Err(blocker(flag)),
+                "--setting-sources" => {
+                    let sources = inline
+                        .or_else(|| iter.next().map(String::as_str))
+                        .ok_or_else(|| blocker(flag))?;
+                    if sources != "user" {
+                        return Err(blocker("--setting-sources must remain user"));
+                    }
+                }
+                "--settings" => {
+                    let source = inline
+                        .or_else(|| iter.next().map(String::as_str))
+                        .ok_or_else(|| blocker(flag))?;
+                    let bytes = if source.trim_start().starts_with('{') {
+                        source.as_bytes().to_vec()
+                    } else {
+                        let path = root.join(source);
+                        fs::read(&path).map_err(|e| {
+                            err(
+                                15,
+                                format!("Cannot inspect Claude settings {}: {e}", path.display()),
+                            )
+                        })?
+                    };
+                    let settings: Value = serde_json::from_slice(&bytes)
+                        .map_err(|e| err(15, format!("Invalid Claude --settings: {e}")))?;
+                    if settings.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
+                        return Err(blocker("--settings disableAllHooks"));
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            match flag {
+                "--disable" => {
+                    let feature = inline
+                        .or_else(|| iter.next().map(String::as_str))
+                        .ok_or_else(|| blocker(flag))?;
+                    if matches!(feature, "hooks" | "codex_hooks") {
+                        return Err(blocker("--disable hooks"));
+                    }
+                }
+                "-c" | "--config" => {
+                    let value = inline
+                        .or_else(|| iter.next().map(String::as_str))
+                        .ok_or_else(|| blocker(flag))?;
+                    if value
+                        .parse::<DocumentMut>()
+                        .ok()
+                        .and_then(|d| d.get("features")?.get("hooks")?.as_bool())
+                        == Some(false)
+                    {
+                        return Err(blocker("features.hooks=false"));
+                    }
+                    if value
+                        .parse::<DocumentMut>()
+                        .ok()
+                        .is_some_and(|d| d.get("hooks").and_then(|v| v.get("state")).is_some())
+                    {
+                        return Err(blocker("overriding hooks.state"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if native == "claude"
+        && std::env::var("CLAUDE_CODE_SIMPLE")
+            .is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
+    {
+        return Err(blocker("CLAUDE_CODE_SIMPLE"));
+    }
+    if native == "codex" && !codex_hooks_enabled(config, root, &workspace.active_profiles)? {
+        return Err(blocker("features.hooks=false"));
+    }
+    Ok(())
+}
+
+/// Validate both the project selections and the managed Claude settings before checkout writes.
+pub(crate) fn preflight_hooks(
+    config: &Config,
+    root: &Path,
+    active: &[profiles::ActiveProfile],
+) -> Result<()> {
+    if config.manifest.agents.iter().any(|a| a == "codex")
+        && crate::find_executable("codex").is_some()
+        && !codex_hooks_enabled(config, root, active)?
+    {
+        return Err(err(11, "Codex features.hooks=false prevents configured hooks from running. Enable hooks before applying."));
+    }
+    let home = agent_home("claude", &config.root);
+    if config.manifest.agents.iter().any(|a| a == "claude-code")
+        && crate::find_executable("claude").is_some()
+    {
+        let settings = profiles::ai_hook_settings(config, root, active, "claude-code")?;
+        let desired = hook_settings::groups(settings.as_ref());
+        crate::workspace::validate_parent(&home.join(".agentenv/hooks.json"), &config.root)?;
+        if !desired.is_empty() || native_rules::has_marker(&hook_marker(&home))? {
+            let NativeDefaults { sources, .. } = collect_defaults("claude", root, config, active)?;
+            let rules = command_rules::resolve(config, active, "claude-code").rules;
+            plan_json_with_hooks(
+                &home.join("settings.json"),
+                &sources,
+                &home.join(".agentenv/default-settings-keys.json"),
+                &rules,
+                Some(&desired),
+            )?;
+        }
+    } else if !config.manifest.agents.iter().any(|a| a == "claude-code") {
+        claude_cleanup_plan(config)?;
+    }
+    Ok(())
+}
+
+fn claude_cleanup_plan(config: &Config) -> Result<Option<(PathBuf, Vec<u8>, Value)>> {
+    let home = agent_home("claude", &config.root);
+    let marker = hook_marker(&home);
+    crate::workspace::validate_parent(&marker, &config.root)?;
+    let prior = read_hooks(&home)?;
+    if prior.is_empty() {
+        return Ok(None);
+    }
+    let path = home.join("settings.json");
+    regular_destination(&path)?;
+    let bytes =
+        fs::read(&path).map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?;
+    let original = serde_json::from_slice(&bytes)
+        .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
+    let (next, _) = hook_settings::reconcile_claude(&path, &original, &prior, &Groups::new())?;
+    Ok(Some((path, bytes, next)))
+}
+
+pub(crate) fn cleanup_claude_hooks(config: &Config) -> Result<()> {
+    let Some((path, original, next)) = claude_cleanup_plan(config)? else {
+        return Ok(());
+    };
+    let marker = hook_marker(path.parent().unwrap());
+    write_settings(
+        &path,
+        &serde_json::to_vec_pretty(&next).map_err(|e| err(11, e.to_string()))?,
+    )?;
+    let state = ClaudeHookState {
+        owned: Groups::new(),
+        expected: Some(hook_snapshot(&next)),
+    };
+    if let Err(error) = write_settings(
+        &marker,
+        &serde_json::to_vec_pretty(&state).map_err(|e| err(11, e.to_string()))?,
+    ) {
+        write_settings(&path, &original)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn claude_hook_plan(workspace: &Workspace, config: &Config) -> Result<(bool, PathBuf)> {
+    let Some(root) = workspace.target_root.as_deref() else {
+        return Ok((false, PathBuf::new()));
+    };
+    let settings =
+        profiles::ai_hook_settings(config, root, &workspace.active_profiles, "claude-code")?;
+    let desired = hook_settings::groups(settings.as_ref());
+    let home = agent_home("claude", &config.root);
+    let path = home.join("settings.json");
+    regular_destination(&path)?;
+    let original: Value = if path.exists() {
+        serde_json::from_slice(&fs::read(&path).map_err(|e| err(11, e.to_string()))?)
+            .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?
+    } else {
+        serde_json::json!({})
+    };
+    let state = read_hook_state(&home)?;
+    let (next, owned) = hook_settings::reconcile_claude(&path, &original, &state.owned, &desired)?;
+    let current = original == next
+        && state.owned == owned
+        && (state
+            .expected
+            .as_ref()
+            .map_or(desired.is_empty(), |expected| {
+                *expected == hook_snapshot(&original)
+            }))
+        && (desired.is_empty() || native_rules::has_marker(&hook_marker(&home))?);
+    Ok((current, path))
+}
+
+/// Check the managed Claude home against the current project selection.
+pub fn claude_hooks_current(workspace: &Workspace, config: &Config) -> Result<bool> {
+    Ok(claude_hook_plan(workspace, config)?.0)
+}
+
+pub fn preview_hooks(workspace: &Workspace, config: &Config) -> Result<Vec<String>> {
+    if !config.manifest.agents.iter().any(|a| a == "claude-code")
+        || crate::find_executable("claude").is_none()
+    {
+        return Ok(Vec::new());
+    }
+    let (current, path) = claude_hook_plan(workspace, config)?;
+    Ok(if current {
+        Vec::new()
+    } else {
+        vec![format!("Would update Claude hooks in {}", path.display())]
+    })
+}
+
+/// Supply only verified generated hook states to Codex's session configuration.
+/// Codex merges this table with the user and profile layers.
+pub(crate) fn codex_hook_override(
+    workspace: &Workspace,
+    config: &Config,
+    home: &Path,
+) -> Result<Option<String>> {
+    let Some(root) = workspace.target_root.as_deref() else {
+        return Ok(None);
+    };
+    let settings = profiles::ai_hook_settings(config, root, &workspace.active_profiles, "codex")?;
+    let desired = hook_settings::codex_states(&root.join(".codex/hooks.json"), settings.as_ref())?;
+    if desired.is_empty() {
+        return Ok(None);
+    }
+    let path = home.join("config.toml");
+    regular_destination(&path)?;
+    if path.exists() {
+        let original = fs::read_to_string(&path)
+            .map_err(|e| err(11, format!("Cannot read {}: {e}", path.display())))?;
+        hook_settings::reconcile_codex(&path, &original, &Default::default(), &desired)?;
+    }
+    // A dotted CLI key splits dots in native paths. An inline table preserves
+    // the complete hook key while Codex merges the table with existing state.
+    let entries = desired
+        .iter()
+        .map(|(key, hash)| {
+            format!(
+                "{} = {{ enabled = true, trusted_hash = {} }}",
+                serde_json::to_string(key).expect("key is serializable"),
+                serde_json::to_string(hash).expect("hash is serializable")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Some(format!("hooks.state={{ {entries} }}")))
+}
+
 /// Check rendered output and ownership without contacting native agents.
 pub fn command_rules_current(agent: &str, config: &Config, rules: &[CommandRule]) -> Result<bool> {
     let native = if agent == "claude-code" {
@@ -497,6 +1101,45 @@ mod tests {
 
     fn settings(home: &Path) -> Value {
         serde_json::from_slice(&fs::read(home.join("settings.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn native_claude_defaults_and_selected_hooks_merge_without_duplicates() {
+        let home = tempfile::tempdir().unwrap();
+        let destination = home.path().join("settings.json");
+        let marker = home.path().join(".agentenv/default-settings-keys.json");
+        let personal =
+            json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"personal"}]}]}});
+        fs::write(&destination, serde_json::to_vec(&personal).unwrap()).unwrap();
+        let source = json!({"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"source"}]}]}});
+        let sources = vec![(PathBuf::from("settings.json"), source.to_string())];
+        let desired = hook_settings::groups(Some(
+            &json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"managed"}]}]}}),
+        ));
+        merge_json_with_hooks(&destination, &sources, &marker, &[], Some(&desired)).unwrap();
+        let first = settings(home.path());
+        assert_eq!(first["hooks"]["SessionStart"].as_array().unwrap().len(), 3);
+        assert!(fs::read_to_string(&marker).unwrap().contains("hooks"));
+        merge_json_with_hooks(&destination, &sources, &marker, &[], Some(&desired)).unwrap();
+        assert_eq!(settings(home.path()), first);
+        merge_json_with_hooks(&destination, &sources, &marker, &[], Some(&Groups::new())).unwrap();
+        let removed = settings(home.path());
+        assert_eq!(
+            removed["hooks"]["SessionStart"][0],
+            personal["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            removed["hooks"]["SessionStart"][1],
+            source["hooks"]["SessionStart"][0]
+        );
+        let blocked = vec![(
+            PathBuf::from("disabled.json"),
+            json!({"disableAllHooks":true}).to_string(),
+        )];
+        assert!(
+            merge_json_with_hooks(&destination, &blocked, &marker, &[], Some(&desired)).is_err()
+        );
+        assert_eq!(settings(home.path()), removed);
     }
 
     #[test]
@@ -641,5 +1284,18 @@ mod tests {
         assert!(result.is_err() && missing_result.is_err());
         assert_eq!(restored, original);
         assert!(!created);
+    }
+    #[test]
+    fn single_repository_expands_and_merges_project_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let root = crate::config::canonical(root.path()).unwrap();
+        let manifest = "apiVersion: uae@v2\nid: demo\nname: Demo\nprojectLayout: single\nagents: [codex]\nmarketplaces: []\nproject:\n  specification: {type: openspec, path: openspec}\n  paths: []\n";
+        let config = crate::config::validate_text(&root, manifest).unwrap();
+        let source = "[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = 'trusted'\n[projects.\"<PROJECT REPOSITORY DIR>\"]\nother = true\n";
+        let text = expanded_settings(source, "codex", &config, &root).unwrap();
+        let document: DocumentMut = text.parse().unwrap();
+        let project = &document["projects"][root.to_str().unwrap()];
+        assert_eq!(project["trust_level"].as_str(), Some("trusted"));
+        assert_eq!(project["other"].as_bool(), Some(true));
     }
 }

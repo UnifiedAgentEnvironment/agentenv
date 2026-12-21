@@ -10,9 +10,14 @@ Wrap native Codex and Claude CLI calls while selecting the code root, project-wi
 
 ### Requirement: Resolve project home and invocation path separately
 
-AgentEnv SHALL use the loaded or selected workspace's code checkout as the native process working directory. The canonical invocation directory SHALL select the nearest configured project path for environment variables and skills. Starts from the checkout root and from configured paths SHALL share one home per agent under the private configuration directory's `.agents/` tree. Apply and start SHALL add that directory to the configuration worktree's local Git `info/exclude` before using it.
+Managed agents SHALL run from the selected checkout root. The canonical invocation directory SHALL select the nearest configured path for environment and skills. Every path SHALL share its project’s managed agent home under the config directory’s `.agents/` tree. Apply and start SHALL add that directory to local Git `info/exclude` when the config directory is a Git worktree.
 
-A managed start SHALL validate the installed Marketplace revision and cached skill content without fetching a Git source. An unavailable remote SHALL not prevent starting a previously valid managed workspace. `apply` and `doctor` MAY fetch the declared ref to detect upstream changes; an edited or missing local cache SHALL still block start.
+#### Scenario: Start with previously resolved local sources
+
+- **WHEN** an agent starts in a previously configured workspace
+- **THEN** start validates the installed Marketplace revision and cached skill content without fetching Git sources
+- **AND** an unavailable remote does not prevent launch when local sources are valid, while an edited or missing local cache blocks launch
+- **AND** `apply` and `doctor` may fetch the declared ref to check for changes
 
 #### Scenario: Start from a monorepo project path
 
@@ -73,3 +78,18 @@ AgentEnv SHALL verify both effective manifest fields against the workspace regis
 
 - **WHEN** the specification location differs from the registration or a previous move requires recovery
 - **THEN** start reports the mismatch or recovery and returns before launching the agent
+
+### Requirement: Start with the project's configured native hooks
+
+Managed start SHALL verify enabled project hooks against the managed files before launching the selected agent. For Codex versions that load trust state from user or session layers, AgentEnv SHALL supply verified state for managed hooks as session overrides. The isolated Claude launch SHALL read verified hook entries from the managed Claude home. Native workspace trust and managed policy still apply to both harnesses.
+
+#### Scenario: Start with equivalent hook selections
+
+- **WHEN** the same selected hook applies to Codex and Claude Code and both support its native mapping
+- **THEN** each managed launch uses the native configuration derived from that selection
+- **AND** AgentEnv does not grant trust to unrelated hooks or write global agent settings
+
+#### Scenario: A managed hook is modified outside AgentEnv
+
+- **WHEN** generated hooks or owned approval entries no longer match their recorded state
+- **THEN** start reports the drift and does not launch with the changed hook configuration

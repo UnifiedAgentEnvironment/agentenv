@@ -125,14 +125,6 @@ pub(super) fn read_owned(path: &Path) -> Result<OwnedPermissions> {
     Ok(owned)
 }
 
-pub(super) fn write_owned(path: &Path, owned: &OwnedPermissions) -> Result<()> {
-    real_directory(path.parent().expect("state directory"), true)?;
-    write_settings(
-        path,
-        &serde_json::to_vec_pretty(owned).map_err(|e| err(11, e.to_string()))?,
-    )
-}
-
 fn permission_array<'a>(settings: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>> {
     let object = settings
         .as_object_mut()

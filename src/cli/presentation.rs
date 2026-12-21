@@ -276,9 +276,10 @@ fn doctor(data: &Value) {
             field(
                 "Checks",
                 format!(
-                    "{} passed · {failed} failed · {} skipped",
+                    "{} passed · {failed} failed · {} skipped · {} info",
                     count("PASS"),
-                    count("SKIP")
+                    count("SKIP"),
+                    count("INFO")
                 ),
             ),
         ],
@@ -311,27 +312,11 @@ pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
         _ => "AGENTENV",
     };
     let mut fields = vec![field("Reason", &error.message)];
-    if let Some(context) = &error.context {
-        if let Some(file) = &context.file {
-            fields.push(field(
-                "Location",
-                match context.line {
-                    Some(line) => format!("{}:{line}", file.display()),
-                    None => file.display().to_string(),
-                },
-            ));
-        }
-        for (label, value) in [
-            ("Field", &context.field),
-            ("Expected", &context.expected),
-            ("Found", &context.found),
-            ("Next", &context.help),
-        ] {
-            if let Some(value) = value {
-                fields.push(field(label, value));
-            }
-        }
-    }
+    fields.extend(
+        format::error_context_fields(error)
+            .into_iter()
+            .map(|(label, value)| field(label, value)),
+    );
     report(
         operation,
         &[("Operation failed", false)],

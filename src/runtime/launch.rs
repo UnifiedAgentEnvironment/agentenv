@@ -1,11 +1,11 @@
 use super::defaults::sync_defaults;
 use super::home::{claude_home_clean, ensure_home, lock_project_home};
-use super::marketplaces::sync_marketplaces;
+use super::marketplaces::sync_marketplaces_with_sources;
 use super::plugins::{path_for, sync_plugins};
 use crate::command_rules;
 use crate::config::{canonical, Config, SpecSystem};
 use crate::workspace::{self, Workspace};
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use std::path::Path;
 use std::process::Command;
 
@@ -13,6 +13,25 @@ pub fn prepare_workspace(
     workspace: &Workspace,
     config: &Config,
     refresh: bool,
+) -> Result<Vec<String>> {
+    prepare_workspace_with_sources(workspace, config, refresh, None)
+}
+
+pub fn prepare_workspace_with_sources(
+    workspace: &Workspace,
+    config: &Config,
+    refresh: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+) -> Result<Vec<String>> {
+    prepare_workspace_reporting(workspace, config, refresh, sources, &mut |_| Ok(()))
+}
+
+pub fn prepare_workspace_reporting(
+    workspace: &Workspace,
+    config: &Config,
+    refresh: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
 ) -> Result<Vec<String>> {
     let root = workspace.target_root.as_ref().ok_or_else(|| {
         err(
@@ -34,18 +53,46 @@ pub fn prepare_workspace(
             ));
             continue;
         }
+        progress(Update::task(
+            &format!("Prepare {agent}"),
+            &format!("Prepare the isolated {agent} home and verify its Marketplace registrations"),
+        ))?;
         ensure_home(native, &config.root)?;
-        let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
+        let (names, market_changes) =
+            sync_marketplaces_with_sources(native, root, config, refresh, sources, progress)?;
         changes.extend(market_changes);
+        progress(Update::task(
+            &format!("Plugins for {agent}"),
+            &format!("Verify and install configured project plugins for {agent}"),
+        ))?;
         changes.extend(sync_plugins(native, root, config, &names)?);
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
+        changes.extend(
+            resolution
+                .activated_at_root
+                .into_iter()
+                .map(|message| format!("Info: {agent}: {message}")),
+        );
         changes.extend(
             resolution
                 .skipped
                 .into_iter()
                 .map(|message| format!("Skipped {agent}: {message}")),
         );
-        changes.extend(sync_defaults(native, root, config, &resolution.rules)?);
+        progress(Update::task(
+            &format!("Configure {agent}"),
+            &format!("Apply settings, command rules and hooks for {agent}"),
+        ))?;
+        changes.extend(sync_defaults(
+            native,
+            root,
+            config,
+            &resolution.rules,
+            &workspace.active_profiles,
+        )?);
+    }
+    if !config.manifest.agents.iter().any(|a| a == "claude-code") {
+        super::defaults::cleanup_claude_hooks(config)?;
     }
     Ok(changes)
 }
@@ -122,6 +169,9 @@ pub fn launch_with_report(
             return Err(err(code, "Managed workspace has drift. Run 'agentenv doctor' for failing checks, then 'agentenv apply'."));
         }
     }
+    if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
+        super::defaults::validate_hook_launch(native, args, workspace, config)?;
+    }
     let managed_home = ensure_home(native, config_root)?;
     if native == "claude" && config.is_none() && managed_home.join("settings.json").exists() {
         return Err(err(15, format!("Unregistered Claude home {} contains settings.json. Remove it or register a private project that declares the required marketplace/plugins.", managed_home.display())));
@@ -147,6 +197,10 @@ pub fn launch_with_report(
     let launch_dir = root.clone();
     let mut command = Command::new(executable);
     command.current_dir(&launch_dir).env("PWD", &launch_dir);
+    command.env_remove("AGENTENV_HOOK_INVOCATION_DIR");
+    if invocation.starts_with(&root) {
+        command.env("AGENTENV_HOOK_INVOCATION_DIR", &invocation);
+    }
     if let Some(config) = &config {
         for var in &config.manifest.project.environment_variables {
             command.env(&var.key, var.string_value()?);
@@ -172,10 +226,19 @@ pub fn launch_with_report(
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR");
     if native == "codex" {
-        command
-            .env("CODEX_HOME", managed_home)
-            .args(["--no-daemon", "--disable", "daemon_auto_start"])
-            .args(args);
+        command.env("CODEX_HOME", &managed_home).args([
+            "--no-daemon",
+            "--disable",
+            "daemon_auto_start",
+        ]);
+        if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
+            if let Some(override_value) =
+                super::defaults::codex_hook_override(workspace, config, &managed_home)?
+            {
+                command.args(["-c", &override_value]);
+            }
+        }
+        command.args(args);
     } else {
         command
             .env("CLAUDE_CONFIG_DIR", managed_home)

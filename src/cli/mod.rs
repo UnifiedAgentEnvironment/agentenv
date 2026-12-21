@@ -31,6 +31,10 @@ fn print_help() {
         "Create or edit project configuration and optionally apply it",
     );
     command(
+        "config --marketplace DIR",
+        "Edit a local Marketplace and its profiles",
+    );
+    command(
         "apply [PROJECT_CONFIG_DIR] [--target DIR]",
         "Apply project configuration to a checkout",
     );

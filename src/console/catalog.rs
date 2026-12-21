@@ -1,13 +1,14 @@
 use crate::command_rules::CommandRule;
 use crate::config::git_source;
 use crate::{err, Result};
+use serde::{Deserialize, Serialize};
 use serde_yaml::Value as Yaml;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct MarketplaceInfo {
     pub signature: String,
     pub name: Option<String>,
@@ -17,6 +18,8 @@ pub struct MarketplaceInfo {
     pub profile_descriptions: BTreeMap<String, String>,
     pub plugin_details: BTreeMap<String, PluginDetails>,
     pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
+    pub profile_hook_details: BTreeMap<String, BTreeMap<String, crate::profiles::AiHook>>,
+    pub agents: Vec<String>,
     pub profile_rules: BTreeMap<String, Vec<CommandRule>>,
     pub skills: Vec<String>,
     pub artefacts: Vec<String>,
@@ -25,7 +28,7 @@ pub struct MarketplaceInfo {
     pub output: Vec<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PluginDetails {
     pub description: String,
     pub version: String,
@@ -184,7 +187,7 @@ fn plugin_details(root: &Path, entry: &serde_json::Value) -> PluginDetails {
     }
 }
 
-fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
+pub(super) fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
     // Compare canonical paths on both sides, including temporary directories
     // reached through aliases such as macOS /var -> /private/var.
     let root = match root.canonicalize() {
@@ -306,6 +309,18 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                                 }
                             }
                             info.profile_hooks.insert(id.into(), hooks);
+                            let details = profile
+                                .get("aiHooks")
+                                .and_then(Yaml::as_sequence)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|hook| {
+                                    serde_yaml::from_value::<crate::profiles::AiHook>(hook.clone())
+                                        .ok()
+                                })
+                                .map(|hook| (format!("ai:{}", hook.id), hook))
+                                .collect();
+                            info.profile_hook_details.insert(id.into(), details);
                             if let Some(rules) = profile.get("commandRules") {
                                 if let Ok(rules) =
                                     serde_yaml::from_value::<Vec<CommandRule>>(rules.clone())
@@ -413,6 +428,27 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
     info
 }
 
+pub(super) fn remote_location(
+    kind: &str,
+    source: &str,
+    reference: Option<&str>,
+) -> Result<(String, String)> {
+    let parsed = git_source(source)?;
+    let remote = if kind == "github" {
+        format!(
+            "https://github.com/{}.git",
+            parsed.source.trim_end_matches(".git")
+        )
+    } else {
+        parsed.source
+    };
+    let reference = reference
+        .map(str::to_owned)
+        .or(parsed.reference)
+        .unwrap_or_else(|| "HEAD".into());
+    Ok((remote, reference))
+}
+
 pub fn fetch(
     config_root: &Path,
     kind: &str,
@@ -452,15 +488,7 @@ pub fn fetch(
             fs::canonicalize(path)
                 .map_err(|e| err(11, format!("Cannot open local Marketplace: {e}")))?
         } else {
-            let parsed = git_source(source)?;
-            let remote = if kind == "github" {
-                format!(
-                    "https://github.com/{}.git",
-                    parsed.source.trim_end_matches(".git")
-                )
-            } else {
-                parsed.source
-            };
+            let (remote, reference) = remote_location(kind, source, reference)?;
             let temp = tempfile::tempdir().map_err(|e| err(11, e.to_string()))?;
             let root = temp.path().to_path_buf();
             let init = Command::new("git")
@@ -483,7 +511,7 @@ pub fn fetch(
                     "--no-tags",
                     "--",
                     &remote,
-                    reference.or(parsed.reference.as_deref()).unwrap_or("HEAD"),
+                    &reference,
                 ])
                 .output()
                 .map_err(|e| err(11, e.to_string()))?;

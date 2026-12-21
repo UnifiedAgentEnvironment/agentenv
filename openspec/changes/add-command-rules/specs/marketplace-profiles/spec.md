@@ -1,14 +1,14 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: Load profile command rules
 
-AgentEnv SHALL accept optional `commandRules` in Marketplace `profile.yaml` files using the same validation as project rules. It SHALL retain the rules and their source identity when resolving profiles. Forced profiles and optional profiles selected at root SHALL contribute rules globally. Rules from profiles selected only for a project path SHALL be skipped and reported.
+AgentEnv SHALL accept optional `commandRules` in Marketplace `profile.yaml` files using the same validation as project rules. It SHALL retain the rules and their source identity when resolving profiles. Forced profiles and optional profiles selected at root or for a project path SHALL contribute rules at project root. AgentEnv SHALL report rules promoted from path selections as INFO. Path-selected rules SHALL apply without separate approval.
 
 #### Scenario: Resolve profile scopes
 
 - **WHEN** a forced profile, a root-selected optional profile, and a path-only optional profile declare rules
-- **THEN** the forced and root-selected profiles contribute rules
-- **AND** AgentEnv reports the path-only rules as skipped
+- **THEN** all three profiles contribute eligible rules at project root
+- **AND** AgentEnv reports the path-selected rules as activated at root
 
 #### Scenario: Reject invalid profile rules
 
@@ -17,7 +17,7 @@ AgentEnv SHALL accept optional `commandRules` in Marketplace `profile.yaml` file
 
 ### Requirement: Record approval of optional profile allows
 
-AgentEnv SHALL store explicit per-rule approvals for optional root-selected profiles in `.agentenv/selections.yaml` as `commandRules` snapshots alongside hook selections. A snapshot SHALL match the current Marketplace source, profile, root scope, normalized command tokens, `allow` decision, agent set, and justification. Missing or changed approvals SHALL not authorize an `allow` rule. Project and forced-profile allows SHALL not require approval. Optional-profile `ask` and `deny` rules SHALL apply without approval.
+AgentEnv SHALL store root-selected optional profile `allow` approvals as snapshots in `.agentenv/selections.yaml`. A snapshot SHALL match the source, profile, scope, normalized command tokens, `allow` decision, agents, and justification. A missing or changed snapshot SHALL exclude the optional allow. Project and forced-profile rules, and optional `ask` and `deny` rules, require no approval.
 
 #### Scenario: Existing selections remain valid
 

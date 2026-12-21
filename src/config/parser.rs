@@ -619,7 +619,7 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
             .get("agents")
             .and_then(Value::as_sequence)
             .is_some_and(|agents| agents.iter().any(Value::is_mapping));
-    let manifest: Manifest = if public_layout {
+    let mut manifest: Manifest = if public_layout {
         serde_yaml::from_value(normalize_manifest(raw)).map_err(|e| diagnostic.syntax(e))?
     } else {
         direct.map_err(|e| diagnostic.syntax(e))?
@@ -656,13 +656,7 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
         ));
     }
     if manifest.name.trim().is_empty() {
-        return Err(diagnostic.issue(
-            "name",
-            "(empty)",
-            "a nonempty project name",
-            "project.yaml requires a nonempty name",
-            "Fill in name in project.yaml.",
-        ));
+        manifest.name = manifest.id.clone();
     }
     if manifest.version.starts_with('^') || !valid_constraint(&manifest.version) {
         return Err(diagnostic.issue(
@@ -1061,6 +1055,18 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
 #[cfg(test)]
 mod marketplace_migration_tests {
     use super::*;
+
+    #[test]
+    fn missing_or_blank_project_name_falls_back_to_id() {
+        let root = std::env::temp_dir();
+        for name in ["", "name: '  '\n"] {
+            let manifest = format!(
+                "apiVersion: uae@v2\nid: example\n{name}projectLayout: single\nagents: [codex]\nproject:\n  specification: {{type: openspec, path: openspec}}\n"
+            );
+            let config = validate_text(&root, &manifest).unwrap();
+            assert_eq!(config.manifest.name, "example");
+        }
+    }
 
     #[test]
     fn legacy_artefacts_are_converted_and_plugin_setting_is_preserved() {

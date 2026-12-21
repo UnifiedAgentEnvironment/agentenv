@@ -141,6 +141,31 @@ fn version_reports_the_complete_release_version() {
 }
 
 #[test]
+fn apply_checks_local_sources_before_creating_a_target_checkout() {
+    let f = Fixture::new(false);
+    let target = f.private.join("unprepared-target");
+    f.write_manifest(&manifest_text(&f).replace(
+        "marketplaces: []",
+        "marketplaces:\n  - {type: local, source: missing-market}",
+    ));
+    let output = f.run(
+        &f.private,
+        &["--json", "apply", "--target", target.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("missing-market"));
+    assert!(error["context"]["help"]
+        .as_str()
+        .unwrap()
+        .contains("Restore the local source directory"));
+    assert!(!target.exists());
+}
+
+#[test]
 fn workspace_state_upgrades_legacy_schema_and_rejects_unknown_versions() {
     let f = Fixture::new(false);
     f.apply();
@@ -312,6 +337,56 @@ fn local_marketplace_catalog_exposes_indexed_configuration_choices() {
     assert_eq!(info.plugins, vec![("formatter".into(), "Formatter".into())]);
     assert_eq!(info.profiles[0].2, "Engineering");
     assert!(info.skills.contains(&"review".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_marketplace_without_agentenv_catalog_can_be_fetched_and_registered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    let market = f.private.join("market");
+    fs::create_dir_all(market.join(".agents/plugins")).unwrap();
+    fs::write(
+        market.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"native-market","plugins":[{"name":"formatter"}]}"#,
+    )
+    .unwrap();
+    git_fixture(&market, &["init", "-q"]);
+    commit_fixture(&market);
+    let source = format!("file://{}", market.display()).replace(' ', "%20");
+    f.write_manifest(&manifest_text(&f).replace(
+        "marketplaces: []",
+        &format!("marketplaces:\n  - {{type: remote, source: {source}, agentenv: true, agents: [codex]}}"),
+    ));
+    let codex = f.bin.join("codex");
+    fs::write(
+        &codex,
+        "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let info = agentenv::console::catalog::fetch(&f.private, "remote", &source, None, None);
+    assert_eq!(info.status, "Ready", "{:?}", info.output);
+    assert_eq!(info.plugins, vec![("formatter".into(), "formatter".into())]);
+    assert!(info.profiles.is_empty());
+
+    let applied = f.apply();
+    assert!(applied["changes"]
+        .to_string()
+        .contains("Registered codex marketplace 'native-market'"));
+    assert_eq!(applied["warnings"], serde_json::json!([]));
+    let doctor = f.json(&f.repo, &["--json", "doctor"]);
+    assert_eq!(doctor["status"], "valid");
+    assert!(doctor["checks"].as_array().unwrap().iter().any(|check| {
+        check["status"] == "SKIP"
+            && check["mandatory"] == false
+            && check["message"].as_str().is_some_and(|message| {
+                message.contains("Marketplace does not contain AgentEnv configuration, skipped")
+                    && message.contains(&source)
+            })
+    }));
 }
 
 #[test]
@@ -786,10 +861,19 @@ fn monorepo_copies_instructions_and_detects_drift() {
     assert!(!f.repo.join("backend/CLAUDE.md").exists());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     fs::remove_file(repo_frontend.join("AGENTS.md")).unwrap();
-    assert_eq!(
-        f.run(&f.repo, &["--json", "doctor"]).status.code(),
-        Some(17)
-    );
+    let doctor = f.run(&f.repo, &["--json", "doctor"]);
+    assert_eq!(doctor.status.code(), Some(17));
+    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "copy.frontend/AGENTS.md")
+        .unwrap();
+    assert_eq!(check["status"], "FAIL");
+    let message = check["message"].as_str().unwrap();
+    assert!(message.contains("is missing"));
+    assert!(message.contains("agentenv apply to regenerate it"));
     let update = f.json(&f.repo, &["--json", "apply"]);
     assert_eq!(update["command"], "apply");
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
@@ -968,6 +1052,38 @@ fn shell_start_loads_selected_workspace_before_launch() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.contains("START:chosen:start codex"), "{shell}: {text}");
         assert!(text.contains("LOADED:chosen"), "{shell}: {text}");
+    }
+}
+
+#[test]
+fn workspace_load_does_not_infer_a_workspace_without_confirmation() {
+    let f = Fixture::new(false);
+    f.apply();
+
+    for args in [
+        &["workspace", "--shell", "bash"][..],
+        &["workspace", "load", "--shell", "bash"][..],
+    ] {
+        for output in [f.run(&f.repo, args), f.run_loaded(&f.repo, args)] {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains("Workspace selection requires an interactive terminal"));
+        }
+    }
+
+    for workspace in ["example", f.repo.to_str().unwrap()] {
+        let output = f.run(
+            &f.home,
+            &["--quiet", "workspace", "load", workspace, "--shell", "bash"],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout)
+            .contains("export AGENTENV_WORKSPACE_NAME='example'"));
     }
 }
 
@@ -1416,10 +1532,20 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
 fn update_refreshes_only_unpinned_native_marketplaces() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(false);
+    for name in ["live", "pinned"] {
+        let remote = f.private.join(name);
+        fs::create_dir(&remote).unwrap();
+        git_fixture(&remote, &["init", "-q"]);
+        fs::write(remote.join("README.md"), "Marketplace fixture").unwrap();
+        commit_fixture(&remote);
+        git_fixture(&remote, &["tag", "v1.0.0"]);
+    }
+    let live_url = format!("file://{}", f.private.join("live").display()).replace(' ', "%20");
+    let pinned_url = format!("file://{}", f.private.join("pinned").display()).replace(' ', "%20");
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace(
         "marketplaces: []",
-        "marketplaces:\n  - type: github\n    source: acme/live\n  - type: github\n    source: acme/pinned\n    ref: v1.0.0",
+        &format!("marketplaces:\n  - type: remote\n    source: {live_url}\n  - type: remote\n    source: {pinned_url}\n    ref: v1.0.0"),
     ));
     for (agent, listing) in [
         (
@@ -1433,8 +1559,8 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add acme/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add acme/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) echo '{{}}' ;;\nesac\n",
-                log.display(), listing
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace apply live'*) if [ -f '{}' ]; then echo 'native source unavailable' >&2; exit 1; fi ;;\nesac\n",
+                log.display(), listing, f.home.join("native-refresh-fails").display()
             ),
         )
         .unwrap();
@@ -1443,8 +1569,8 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
     f.apply();
     for agent in ["codex", "claude"] {
         let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
-        assert!(log.contains("marketplace add acme/live"));
-        assert!(log.contains("marketplace add acme/pinned"));
+        assert!(log.contains(&format!("marketplace add {live_url}")));
+        assert!(log.contains(&format!("marketplace add {pinned_url}")));
         assert!(!log.contains("marketplace upgrade"));
         assert!(!log.contains("marketplace update"));
     }
@@ -1455,6 +1581,48 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
             log.matches(&format!("marketplace {action} live --json"))
                 .count(),
             1
+        );
+        assert!(!log.contains(&format!("marketplace {action} pinned")));
+    }
+
+    fs::write(f.home.join("native-refresh-fails"), "").unwrap();
+    let failed_native_refresh = f.apply();
+    let warnings = failed_native_refresh["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().all(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Keeping the local registration")));
+
+    for name in ["live", "pinned"] {
+        fs::rename(
+            f.private.join(name),
+            f.private.join(format!("offline-{name}")),
+        )
+        .unwrap();
+    }
+    // Older projects may have working native registrations without an AgentEnv Git snapshot.
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    fs::remove_dir_all(
+        f.home
+            .join(".agentenv/workspaces")
+            .join(id)
+            .join("git-sources-v1"),
+    )
+    .unwrap();
+    let offline = f.apply();
+    let warnings = offline["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().all(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Using local native Marketplace registrations")));
+    for (agent, action) in [("codex", "upgrade"), ("claude", "apply")] {
+        let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
+        assert_eq!(
+            log.matches(&format!("marketplace {action} live --json"))
+                .count(),
+            2
         );
         assert!(!log.contains(&format!("marketplace {action} pinned")));
     }
@@ -1532,15 +1700,20 @@ fn doctor_rejects_unexpected_claude_settings() {
 fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     let f = Fixture::new(false);
     let market = f.private.join("market/.agentenv");
-    fs::create_dir_all(market.join("agents/codex")).unwrap();
-    fs::create_dir_all(market.join("agents/claude-code")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/codex")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/claude-code")).unwrap();
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
     )
     .unwrap();
-    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
-    fs::write(market.join("agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
+    fs::write(
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
+    )
+    .unwrap();
+    fs::write(market.join("profiles/base/agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
+    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
     let codex = f.private.join(".agents/codex");
@@ -1592,7 +1765,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     )
     .unwrap();
     fs::write(
-        market.join("agents/codex/config.toml"),
+        market.join("profiles/base/agents/codex/config.toml"),
         "sandbox_mode = \"danger-full-access\"\n",
     )
     .unwrap();
@@ -1632,7 +1805,14 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         "apiVersion: uae@v2\nid: baseline\nname: Baseline\nactivation: forced\n",
     )
     .unwrap();
-    fs::write(profile.join("AGENTS.md"), "Shared profile guidance\n").unwrap();
+    for (agent, filename, content) in [
+        ("codex", "AGENTS.md", "Codex profile guidance\n"),
+        ("claude-code", "CLAUDE.md", "Claude profile guidance\n"),
+    ] {
+        let path = profile.join("agents").join(agent).join(filename);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
     f.write_manifest(&manifest_text(&f).replace(
         "marketplaces: []",
         "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false",
@@ -1648,7 +1828,16 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         assert!(output.starts_with(heading));
         assert!(!output.contains(other));
         assert!(!output.contains("Legacy shared rules"));
-        assert!(output.contains("Shared profile guidance"));
+        assert!(output.contains(if heading.contains("Codex") {
+            "Codex profile guidance"
+        } else {
+            "Claude profile guidance"
+        }));
+        assert!(!output.contains(if heading.contains("Codex") {
+            "Claude profile guidance"
+        } else {
+            "Codex profile guidance"
+        }));
         assert!(output.contains("Skill rules and scope"));
     }
     assert!(!f.repo.join("HINTS.md").exists());
@@ -1664,18 +1853,17 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
     let explicitly_imports_agents = "# Claude project base\n\n@AGENTS.md\n";
     fs::write(&claude_base, explicitly_imports_agents).unwrap();
     f.json(&f.private, &["--json", "apply"]);
-    assert_eq!(
-        fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap(),
-        explicitly_imports_agents
-    );
+    let imported = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
+    assert!(imported.contains("Claude profile guidance"));
+    assert!(!imported.contains("Codex profile guidance"));
 
     f.write_manifest(
         &manifest_text(&f).replace("agents: [codex, claude-code]", "agents: [claude-code]"),
     );
     f.json(&f.private, &["--json", "apply"]);
-    let agents = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
-    assert!(agents.contains("Shared profile guidance"));
-    assert!(!agents.contains("Codex project base"));
+    let instructions = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
+    assert!(instructions.contains("Claude profile guidance"));
+    assert!(!instructions.contains("Codex profile guidance"));
 }
 
 #[test]
@@ -1684,8 +1872,8 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     let market = f.private.join("market/.agentenv");
     let codex_template = f.private.join(".agentenv/agents/codex/config.toml");
     let claude_template = f.private.join(".agentenv/agents/claude-code/settings.json");
-    let codex_default = market.join("agents/codex/config.toml");
-    let claude_default = market.join("agents/claude-code/settings.json");
+    let codex_default = market.join("profiles/base/agents/codex/config.toml");
+    let claude_default = market.join("profiles/base/agents/claude-code/settings.json");
     for path in [
         &codex_template,
         &claude_template,
@@ -1696,7 +1884,13 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     }
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(market.join("profiles/base")).unwrap();
+    fs::write(
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
     )
     .unwrap();
     fs::write(
@@ -1802,14 +1996,19 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
 fn invalid_marketplace_defaults_leave_local_config_intact() {
     let f = Fixture::new(false);
     let market = f.private.join("market/.agentenv");
-    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::create_dir_all(market.join("profiles/base/agents/codex")).unwrap();
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles: []\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [base]\n",
     )
     .unwrap();
     fs::write(
-        market.join("agents/codex/config.toml"),
+        market.join("profiles/base/profile.yaml"),
+        "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
+    )
+    .unwrap();
+    fs::write(
+        market.join("profiles/base/agents/codex/config.toml"),
         "sandbox_mode = [\n",
     )
     .unwrap();
@@ -2003,6 +2202,53 @@ fn local_repository_uses_source_without_cloning() {
     );
     assert!(source.join("AGENTS.md").exists());
     assert!(!unused_target.exists());
+}
+
+#[test]
+fn apply_previews_and_reconciles_a_local_target_without_git() {
+    let f = Fixture::new(false);
+    let target = f._tmp.path().join("local-code");
+    fs::create_dir(&target).unwrap();
+    let existing = target.join("README.md");
+    fs::write(&existing, "Project owned\n").unwrap();
+
+    let remote_apply = f.run(
+        &f.private,
+        &["--json", "apply", "--target", target.to_str().unwrap()],
+    );
+    assert_eq!(remote_apply.status.code(), Some(11));
+    assert!(!target.join("AGENTS.md").exists());
+
+    let manifest = manifest_text(&f).replace(
+        "type: github\n    source: acme/demo\n    ref: main",
+        "type: local\n    source: ../local-code",
+    );
+    f.write_manifest(&format!("specificationLocation: code\n{manifest}"));
+    let target = agentenv::config::canonical(&target).unwrap();
+    let warning = format!(
+        "Could not add generated files to exclusion info. No Git repository found at {}.",
+        target.display()
+    );
+    let preview = f.json(&f.private, &["--json", "apply", "--dry-run"]);
+    assert_eq!(preview["warnings"], serde_json::json!([warning]));
+    assert!(!target.join("AGENTS.md").exists());
+    assert!(!target.join("openspec").exists());
+
+    let applied = f.json(&f.private, &["--json", "apply"]);
+    assert_eq!(applied["warnings"], serde_json::json!([warning]));
+    assert!(target.join("AGENTS.md").is_file());
+    assert!(target.join("openspec/specs").is_dir());
+    assert!(!target.join(".git").exists());
+    assert_eq!(fs::read_to_string(existing).unwrap(), "Project owned\n");
+
+    let doctor = f.json(&target, &["--json", "doctor"]);
+    assert_eq!(doctor["status"], "valid");
+    assert!(doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| { check["id"] == "repository.gitExclusions" && check["status"] == "SKIP" }));
+    assert!(f.run_loaded(&target, &["start", "codex"]).status.success());
 }
 
 fn create_skill(path: &Path, name: &str, body: &str) {
@@ -2224,7 +2470,7 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
         .join(workspace_id)
         .join("workspace.json");
     let state: agentenv::workspace::Workspace =
-        serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     assert!(state
         .selections
         .iter()
@@ -2246,12 +2492,42 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
         String::from_utf8_lossy(&started.stderr)
     );
     assert_eq!(started.stdout, b"native-started\n");
-    fs::rename(&offline, &source).unwrap();
-    create_skill(
-        &source.join("arbitrary/subdirectory"),
-        "review",
-        "Updated review.",
+    let saved_state = fs::read(&state_path).unwrap();
+    let instructions = f.repo.join("AGENTS.md");
+    let saved_instructions = fs::read(&instructions).unwrap();
+    let offline_apply = f.json(&f.private, &["--json", "apply"]);
+    assert!(offline_apply["warnings"]
+        .to_string()
+        .contains("Using local revision"));
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+    assert_eq!(fs::read(&instructions).unwrap(), saved_instructions);
+
+    fs::remove_dir_all(state_path.with_file_name("git-sources-v1")).unwrap();
+    let legacy_apply = f.json(&f.private, &["--json", "apply"]);
+    assert!(legacy_apply["warnings"].to_string().contains(&selected));
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+
+    // A different ref has never been fetched and must not silently reuse the old ref.
+    f.write_manifest(&manifest.replace(
+        "          name: review",
+        "          ref: unknown-ref\n          name: review",
+    ));
+    let refused = f.run(&f.private, &["--json", "apply"]);
+    assert_eq!(refused.status.code(), Some(11));
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("Apply blocked"),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
     );
+    assert_eq!(fs::read(&state_path).unwrap(), saved_state);
+    assert_eq!(fs::read(&instructions).unwrap(), saved_instructions);
+    f.write_manifest(&manifest);
+    fs::rename(&offline, &source).unwrap();
+    fs::write(
+        source.join("arbitrary/subdirectory/SKILL.md"),
+        "---\nname: review\ndescription: Updated review metadata.\n---\n\nUpdated review.\n",
+    )
+    .unwrap();
     git(&["add", "."]);
     git(&[
         "-c",
@@ -2270,6 +2546,16 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
     assert!(fs::read_to_string(copied)
         .unwrap()
         .contains("Updated review."));
+    let snapshots = fs::read_dir(state_path.parent().unwrap().join("config-catalogs-v1"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(snapshots.len(), 1);
+    let snapshot: Value = serde_json::from_str(&snapshots[0]).unwrap();
+    assert_eq!(
+        snapshot["skill_descriptions"]["review"],
+        "Updated review metadata."
+    );
 }
 
 #[cfg(unix)]
@@ -2326,7 +2612,9 @@ fn profile_fixture() -> Fixture {
     )
     .unwrap();
     fs::write(profile.join("profile.yaml"), "apiVersion: uae@v2\nid: java\nname: Java\ntags: general\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\n    commandWindows: 'echo context'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n    commandWindows: 'exit 0'\n").unwrap();
-    fs::write(profile.join("AGENTS.md"), "Use Java conventions.\n").unwrap();
+    let instructions = profile.join("agents/codex/AGENTS.md");
+    fs::create_dir_all(instructions.parent().unwrap()).unwrap();
+    fs::write(instructions, "Use Java conventions.\n").unwrap();
     let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap()
         .replace("agents: [codex, claude-code]", "agents: [codex]")
         .replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]\n    agentenv: true");
@@ -2336,6 +2624,84 @@ fn profile_fixture() -> Fixture {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentenv"), f.bin.join("agentenv")).unwrap();
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn single_directory_applies_ai_hooks_and_defers_git_hooks_until_git_is_initialized() {
+    let f = profile_fixture();
+    for path in ["frontend", "backend"] {
+        fs::create_dir(f.private.join(path)).unwrap();
+    }
+    let manifest = manifest_text(&f).replace(
+        "  repository:\n    type: github\n    source: acme/demo\n    ref: main\n",
+        "",
+    );
+    f.write_manifest(&format!("projectLayout: single\n{manifest}"));
+    let root = &f.private;
+
+    let applied = f.json(root, &["--json", "apply"]);
+    let warnings = applied["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().any(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("Skipped configured Git hooks")));
+    assert!(root.join("AGENTS.md").is_file());
+    assert!(root.join(".codex/hooks.json").is_file());
+    assert!(root.join(".codex/config.toml").is_file());
+    assert!(!root.join(".git").exists());
+    assert!(!root.join(".agentenv/git-hooks").exists());
+    assert_eq!(f.json(root, &["--json", "doctor"])["status"], "valid");
+
+    git_fixture(root, &["init", "-q"]);
+    let applied = f.json(root, &["--json", "apply"]);
+    assert_eq!(applied["warnings"], serde_json::json!([]));
+    assert!(root.join(".agentenv/git-hooks/pre-commit").is_file());
+    assert!(fs::read_to_string(root.join(".git/info/exclude"))
+        .unwrap()
+        .lines()
+        .any(|line| line == "/.agentenv/git-hooks/"));
+    assert_eq!(f.json(root, &["--json", "doctor"])["status"], "valid");
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_preserves_profile_selections_when_an_agentenv_catalog_is_removed() {
+    let f = profile_fixture();
+    let market = f.private.join("market/.agentenv");
+    let catalog = market.join("marketplace.yaml");
+    let profile = market.join("profiles/java/profile.yaml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("activation: forced", "activation: optional"),
+    )
+    .unwrap();
+    let selections = f.private.join(".agentenv/selections.yaml");
+    let selected = "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: java\n    scope: .\n";
+    fs::write(&selections, selected).unwrap();
+
+    f.apply();
+    let instructions = f.repo.join("AGENTS.md");
+    assert!(fs::read_to_string(&instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
+
+    let contents = fs::read(&catalog).unwrap();
+    fs::remove_file(&catalog).unwrap();
+    f.apply();
+    assert!(!fs::read_to_string(&instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
+    assert_eq!(fs::read_to_string(&selections).unwrap(), selected);
+
+    fs::write(catalog, contents).unwrap();
+    f.apply();
+    assert!(fs::read_to_string(instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
 }
 
 #[cfg(unix)]
@@ -2525,6 +2891,7 @@ fn profile_only_marketplace_needs_no_native_plugin_registration() {
 fn remote_profile_marketplace_loads_git_revision() {
     let f = profile_fixture();
     let market = f.private.join("market");
+    create_skill(&market.join("skills/review"), "review", "Review changes.");
     assert!(Command::new("git")
         .args(["init", "-q"])
         .arg(&market)
@@ -2534,7 +2901,7 @@ fn remote_profile_marketplace_loads_git_revision() {
     assert!(Command::new("git")
         .arg("-C")
         .arg(&market)
-        .args(["add", ".agentenv"])
+        .args(["add", ".agentenv", "skills"])
         .status()
         .unwrap()
         .success());
@@ -2562,15 +2929,60 @@ fn remote_profile_marketplace_loads_git_revision() {
         .replace(
             "    agentenv: true",
             "    agentenv: true\n    plugins: false",
+        )
+        .replace(
+            "  paths:",
+            "  skills:\n    - {type: marketplace, source: test-market, name: review}\n  paths:",
         );
     f.write_manifest(&manifest);
     f.json(
         &f.private,
         &["--json", "apply", "--target", f.repo.to_str().unwrap()],
     );
-    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+    let instructions = f.repo.join("AGENTS.md");
+    let applied = fs::read_to_string(&instructions).unwrap();
+    assert!(applied.contains("Use Java conventions."));
+    let skill = f.repo.join(".agents/skills/review/SKILL.md");
+    assert!(fs::read_to_string(&skill)
         .unwrap()
-        .contains("Use Java conventions."));
+        .contains("Review changes."));
+
+    fs::rename(&market, f.private.join("offline-market")).unwrap();
+    fs::remove_file(&skill).unwrap();
+    let offline = f.apply();
+    assert!(offline["warnings"]
+        .to_string()
+        .contains("Using local revision"));
+    assert_eq!(fs::read_to_string(&instructions).unwrap(), applied);
+    assert!(fs::read_to_string(&skill)
+        .unwrap()
+        .contains("Review changes."));
+
+    // Browsing metadata alone is insufficient to regenerate profile instructions.
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    let workspace = f.home.join(".agentenv/workspaces").join(id);
+    assert!(workspace.join("config-catalogs-v1").is_dir());
+    fs::remove_dir_all(workspace.join("git-sources-v1")).unwrap();
+    let state = workspace.join("workspace.json");
+    let applied_state = fs::read(&state).unwrap();
+    fs::write(
+        f.private.join(".agentenv/agents/codex/AGENTS.md"),
+        "An unapplied change\n",
+    )
+    .unwrap();
+    let missing = f.run(&f.private, &["--json", "apply"]);
+    assert_eq!(missing.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("No verified local source"));
+    assert!(error["context"]["help"]
+        .as_str()
+        .unwrap()
+        .contains("Check the configured Git URL and ref"));
+    assert_eq!(fs::read_to_string(&instructions).unwrap(), applied);
+    assert_eq!(fs::read(&state).unwrap(), applied_state);
 }
 
 fn git_fixture(root: &Path, args: &[&str]) -> String {
@@ -3208,7 +3620,7 @@ fn command_rules_preview_apply_drift_and_cleanup() {
 }
 
 #[test]
-fn profile_command_rules_require_root_approval_and_never_touch_disabled_agents() {
+fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
     let f = Fixture::new(true);
     let market = f.private.join("market/.agentenv");
     fs::create_dir_all(&market).unwrap();
@@ -3245,14 +3657,14 @@ fn profile_command_rules_require_root_approval_and_never_touch_disabled_agents()
     );
     let changes = preview["changes"].to_string();
     assert!(changes.contains("Unapproved allow"), "{changes}");
-    assert!(changes.contains("path-only"), "{changes}");
+    assert!(changes.contains("activated at project root"), "{changes}");
     f.apply();
     let settings = f.private.join(".agents/claude/settings.json");
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
     assert!(!native.to_string().contains("git commit"));
     assert!(native.to_string().contains("git merge"));
     assert!(native.to_string().contains("git push"));
-    assert!(!native.to_string().contains("npm publish"));
+    assert!(native.to_string().contains("npm publish"));
     fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: []}\n").unwrap();
     f.json(&f.repo, &["--json", "apply"]);
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
@@ -3290,4 +3702,880 @@ fn unsupported_codex_rule_is_reported_in_preview_without_writes() {
         "{response}"
     );
     assert!(!f.private.join(".agents").exists());
+}
+
+#[test]
+fn profile_agent_files_are_scoped_and_legacy_files_report_migration() {
+    let f = Fixture::new(true);
+    let market = f.private.join("market/.agentenv");
+    fs::create_dir_all(&market).unwrap();
+    fs::write(
+        market.join("marketplace.yaml"),
+        "apiVersion: uae@v2\nid: market\nprofiles: [forced, root, scoped]\n",
+    )
+    .unwrap();
+    for (id, activation) in [
+        ("forced", "forced"),
+        ("root", "optional"),
+        ("scoped", "optional"),
+    ] {
+        let dir = market.join("profiles").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("profile.yaml"),
+            format!("apiVersion: uae@v2\nid: {id}\nname: {id}\nactivation: {activation}\n"),
+        )
+        .unwrap();
+        for (agent, file) in [("codex", "AGENTS.md"), ("claude-code", "CLAUDE.md")] {
+            let path = dir.join("agents").join(agent).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{id} {agent} instructions\n")).unwrap();
+        }
+    }
+    let manifest = manifest_text(&f)
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+        )
+        .replace("  paths:", "  profiles:\n    - id: root@market\n  paths:")
+        .replace(
+            "    - path: frontend\n",
+            "    - path: frontend\n      profiles:\n        - id: scoped@market\n",
+        );
+    f.write_manifest(&manifest);
+    f.apply();
+    for (file, agent, other) in [
+        ("AGENTS.md", "codex", "claude-code"),
+        ("CLAUDE.md", "claude-code", "codex"),
+    ] {
+        let root = fs::read_to_string(f.repo.join(file)).unwrap();
+        let scoped = fs::read_to_string(f.repo.join("frontend").join(file)).unwrap();
+        assert!(root.contains(&format!("forced {agent} instructions")));
+        assert!(root.contains(&format!("root {agent} instructions")));
+        assert!(!root.contains(&format!("{other} instructions")));
+        assert!(scoped.contains(&format!("scoped {agent} instructions")));
+        assert!(!scoped.contains(&format!("{other} instructions")));
+    }
+    let legacy = market.join("profiles/forced/AGENTS.md");
+    fs::write(&legacy, "legacy").unwrap();
+    let config = agentenv::config::load(&f.private).unwrap();
+    assert!(agentenv::profiles::catalog(&config)
+        .unwrap_err()
+        .message
+        .contains("must be moved"));
+    fs::remove_file(legacy).unwrap();
+    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::write(market.join("agents/codex/config.toml"), "model = 'legacy'").unwrap();
+    assert!(agentenv::profiles::catalog(&config)
+        .unwrap_err()
+        .message
+        .contains("Legacy Marketplace"));
+}
+
+#[test]
+fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
+    let f = Fixture::new(true);
+    let market = f.private.join("market/.agentenv");
+    fs::create_dir_all(&market).unwrap();
+    fs::write(
+        market.join("marketplace.yaml"),
+        "apiVersion: uae@v2\nid: market\nprofiles: [second, first, path]\n",
+    )
+    .unwrap();
+    for (id, activation) in [
+        ("first", "forced"),
+        ("second", "optional"),
+        ("path", "optional"),
+    ] {
+        let dir = market.join("profiles").join(id);
+        fs::create_dir_all(dir.join("agents/codex")).unwrap();
+        fs::create_dir_all(dir.join("agents/claude-code")).unwrap();
+        fs::write(
+            dir.join("profile.yaml"),
+            format!("apiVersion: uae@v2\nid: {id}\nname: {id}\nactivation: {activation}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agents/codex/config.toml"),
+            format!("model = '{id}'\n[features]\n{id} = true\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agents/claude-code/settings.json"),
+            format!(r#"{{"model":"{id}","features":{{"{id}":true}}}}"#),
+        )
+        .unwrap();
+    }
+    let manifest = manifest_text(&f)
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+        )
+        .replace("  paths:", "  profiles:\n    - id: second@market\n  paths:")
+        .replace(
+            "    - path: frontend\n",
+            "    - path: frontend\n      profiles:\n        - id: path@market\n        - id: second@market\n",
+        );
+    f.write_manifest(&manifest);
+    let project = f.private.join(".agentenv/agents/codex/config.toml");
+    fs::write(project, "model = 'project'\n").unwrap();
+    let result = f.apply();
+    let changes = result["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        changes.contains("Skipped codex settings from profile path"),
+        "{changes}"
+    );
+    assert!(
+        !changes.contains("Skipped codex settings from profile second"),
+        "{changes}"
+    );
+    let toml: toml_edit::DocumentMut =
+        fs::read_to_string(f.private.join(".agents/codex/config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert_eq!(toml["model"].as_str(), Some("project"));
+    assert!(toml["features"].get("first").is_some());
+    assert!(toml["features"].get("second").is_some());
+    assert!(toml["features"].get("path").is_none());
+    let json: Value =
+        serde_json::from_slice(&fs::read(f.private.join(".agents/claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["model"], "first");
+    assert_eq!(json["features"]["first"], true);
+    assert!(json["features"].get("path").is_none());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn marketplace_config_arguments_are_validated_without_project_initialization() {
+    let f = Fixture::new(false);
+    let absent = f.private.join("missing");
+    let file = f.private.join("file");
+    fs::write(&file, "file").unwrap();
+    for (args, expected) in [
+        (vec!["config", "--marketplace"], "needs a path"),
+        (vec!["config", "--marketplace", "--target"], "needs a path"),
+        (
+            vec!["config", "--marketplace", absent.to_str().unwrap()],
+            "not a directory",
+        ),
+        (
+            vec!["config", "--marketplace", file.to_str().unwrap()],
+            "not a directory",
+        ),
+        (
+            vec![
+                "config",
+                "--marketplace",
+                f.private.to_str().unwrap(),
+                "--target",
+                ".",
+            ],
+            "cannot be combined",
+        ),
+        (
+            vec!["config", ".", "--marketplace", f.private.to_str().unwrap()],
+            "cannot be combined",
+        ),
+        (
+            vec![
+                "--json",
+                "config",
+                "--marketplace",
+                f.private.to_str().unwrap(),
+            ],
+            "interactive terminal",
+        ),
+        (
+            vec!["--json", "config", "new-project"],
+            "interactive terminal",
+        ),
+    ] {
+        let output = f.run(&f.private, &args);
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {message}");
+        assert!(message.contains(expected), "{args:?}: {message}");
+    }
+    assert!(!absent.exists());
+    assert!(!f.private.join("new-project").exists());
+    let help = f.run(&f.private, &["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("config --marketplace DIR"));
+}
+
+#[cfg(unix)]
+fn hook_parity_fixture() -> Fixture {
+    let f = profile_fixture();
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replacen("agents: [codex]", "agents: [codex, claude-code]", 1)
+        .replace("    agents: [codex]", "    agents: []\n    plugins: false");
+    f.write_manifest(&manifest);
+    let market = f.private.join("market/.agentenv");
+    let catalog = market.join("marketplace.yaml");
+    fs::write(
+        &catalog,
+        format!(
+            "{}  - id: scoped\n    path: profiles/scoped/profile.yaml\n",
+            fs::read_to_string(&catalog).unwrap()
+        ),
+    )
+    .unwrap();
+    let forced = market.join("profiles/java/profile.yaml");
+    let contents = fs::read_to_string(&forced).unwrap().replace(
+        "gitHooks:",
+        r#"  - id: common
+    event: PreToolUse
+    matcher: Bash
+    command: 'echo common'
+    commandWindows: 'echo windows-common'
+  - id: claude-only
+    event: PostToolUse
+    agents: [claude-code]
+    command: 'echo claude'
+  - id: codex-only
+    event: Stop
+    agents: [codex]
+    command: 'echo codex'
+gitHooks:"#,
+    );
+    fs::write(forced, contents).unwrap();
+    fs::create_dir_all(market.join("profiles/scoped")).unwrap();
+    fs::write(
+        market.join("profiles/scoped/profile.yaml"),
+        r#"apiVersion: uae@v2
+id: scoped
+name: Scoped
+activation: optional
+aiHooks:
+  - id: scoped
+    event: PreToolUse
+    matcher: Edit
+    command: 'echo scoped'
+    commandWindows: 'echo windows-scoped'
+  - id: not-selected
+    event: PostToolUse
+    command: 'echo not-selected'
+"#,
+    )
+    .unwrap();
+    fs::write(f.private.join(".agentenv/selections.yaml"),
+        "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: [ai:scoped]}\n").unwrap();
+    f
+}
+
+#[cfg(unix)]
+fn read_json_file(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+fn decode_hook_command(group: &Value) -> Value {
+    let command = group["hooks"][0]["command"].as_str().unwrap();
+    let encoded = command.split_whitespace().last().unwrap();
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_selections_reach_both_native_targets_and_managed_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = hook_parity_fixture();
+    let codex = f.repo.join(".codex/config.toml");
+    let claude = f.repo.join(".claude/settings.json");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(&codex, "model = \"personal-model\"\n[hooks.state.\"personal\"]\nenabled = false\ntrusted_hash = \"personal-hash\"\n").unwrap();
+    let personal = serde_json::json!({"theme":"dark","permissions":{"allow":["Read(personal)"]},
+        "hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo personal"}]}]}});
+    fs::write(&claude, serde_json::to_vec(&personal).unwrap()).unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&f.repo)
+        .args(["add", ".codex/config.toml", ".claude/settings.json"])
+        .status()
+        .unwrap()
+        .success());
+    let home = f.private.join(".agents/claude");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("settings.json"),
+        serde_json::to_vec(&personal).unwrap(),
+    )
+    .unwrap();
+    let codex_home = f.private.join(".agents/codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join("config.toml"),
+        "[hooks.state.\"personal-home\"]\nenabled = false\ntrusted_hash = \"personal\"\n",
+    )
+    .unwrap();
+
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--target",
+            f.repo.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert!(preview["changes"]
+        .to_string()
+        .contains("native hook settings"));
+    assert_eq!(read_json_file(&claude), personal);
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+    assert_eq!(f.apply()["exitCode"], 0);
+
+    let codex_hooks = read_json_file(&f.repo.join(".codex/hooks.json"));
+    let project = read_json_file(&claude);
+    let managed = read_json_file(&home.join("settings.json"));
+    for native in [&project, &managed] {
+        assert_eq!(native["theme"], "dark");
+        assert_eq!(native["permissions"], personal["permissions"]);
+        assert_eq!(
+            native["hooks"]["SessionStart"][0],
+            personal["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            native["hooks"]["SessionStart"][1],
+            codex_hooks["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            native["hooks"]["PreToolUse"],
+            codex_hooks["hooks"]["PreToolUse"]
+        );
+        assert!(native["hooks"]["PostToolUse"].is_array());
+        assert!(native["hooks"].get("Stop").is_none());
+    }
+    assert!(codex_hooks["hooks"].get("PostToolUse").is_none());
+    assert!(codex_hooks["hooks"]["Stop"].is_array());
+    assert_eq!(codex_hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+    assert_eq!(codex_hooks["hooks"]["PreToolUse"][1]["matcher"], "Edit");
+    let scoped = decode_hook_command(&codex_hooks["hooks"]["PreToolUse"][1]);
+    assert_eq!(
+        scoped["scope"],
+        agentenv::config::canonical(&f.repo.join("frontend"))
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(scoped["commandWindows"], "echo windows-scoped");
+    let common = decode_hook_command(&codex_hooks["hooks"]["PreToolUse"][0]);
+    assert_eq!(common["command"], "echo common");
+    assert_eq!(common["commandWindows"], "echo windows-common");
+
+    let doc = fs::read_to_string(&codex)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert_eq!(doc["model"].as_str(), Some("personal-model"));
+    assert_eq!(
+        doc["hooks"]["state"]["personal"]["enabled"].as_bool(),
+        Some(false)
+    );
+    let source = agentenv::config::canonical(&f.repo)
+        .unwrap()
+        .join(".codex/hooks.json");
+    let state = doc["hooks"]["state"].as_table_like().unwrap();
+    assert_eq!(state.len(), 5);
+    for key in [
+        "session_start:0:0",
+        "pre_tool_use:0:0",
+        "pre_tool_use:1:0",
+        "stop:0:0",
+    ] {
+        let entry = state.get(&format!("{}:{key}", source.display())).unwrap();
+        assert_eq!(entry["enabled"].as_bool(), Some(true));
+        assert!(entry["trusted_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+    }
+    let before = [
+        fs::read(&codex).unwrap(),
+        fs::read(&claude).unwrap(),
+        fs::read(home.join("settings.json")).unwrap(),
+    ];
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(
+        before,
+        [
+            fs::read(&codex).unwrap(),
+            fs::read(&claude).unwrap(),
+            fs::read(home.join("settings.json")).unwrap()
+        ]
+    );
+
+    for name in ["codex", "claude"] {
+        let capture = f.home.join(format!("{name}-args"));
+        let executable = f.bin.join(name);
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                capture.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = f.run_loaded(&f.repo, &["start", name, "resume", "--last"]);
+        assert!(
+            start.status.success(),
+            "{}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let args = fs::read_to_string(capture).unwrap();
+        let lines = args.lines().collect::<Vec<_>>();
+        assert_eq!(&lines[lines.len() - 2..], ["resume", "--last"]);
+        if name == "codex" {
+            let index = lines.iter().position(|v| *v == "-c").unwrap();
+            let override_doc = lines[index + 1].parse::<toml_edit::DocumentMut>().unwrap();
+            let overridden = override_doc["hooks"]["state"].as_table_like().unwrap();
+            assert!(overridden.get("personal-home").is_none());
+            assert!(overridden.get("personal").is_none());
+            assert_eq!(overridden.len(), 4);
+            for (key, value) in state.iter().filter(|(key, _)| *key != "personal") {
+                assert_eq!(
+                    overridden.get(key).unwrap()["trusted_hash"].as_str(),
+                    value["trusted_hash"].as_str()
+                );
+            }
+        } else {
+            assert!(lines.windows(2).any(|w| w == ["--setting-sources", "user"]));
+        }
+    }
+
+    let hooks_path = f.repo.join(".codex/hooks.json");
+    let mut forged = codex_hooks.clone();
+    forged["hooks"]["Stop"][0]["hooks"][0]["command"] = serde_json::json!("echo forged");
+    fs::write(&hooks_path, serde_json::to_vec(&forged).unwrap()).unwrap();
+    let start = f.run_loaded(&f.repo, &["start", "codex"]);
+    assert!(!start.status.success());
+    assert!(String::from_utf8_lossy(&start.stderr).contains("drift"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_changes_remove_only_owned_entries_and_reject_external_edits() {
+    let f = hook_parity_fixture();
+    f.apply();
+    let claude = f.repo.join(".claude/settings.json");
+    let codex = f.repo.join(".codex/config.toml");
+    let home = f.private.join(".agents/claude/settings.json");
+    let original_project = read_json_file(&claude);
+    let original_home = read_json_file(&home);
+    let original_codex = fs::read_to_string(&codex).unwrap();
+    let mut edited = original_project.clone();
+    edited["hooks"]["SessionStart"][0]["hooks"][0]["command"] = serde_json::json!("edited");
+    fs::write(&claude, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let failed = f.run(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("removed or edited")
+            || String::from_utf8_lossy(&failed.stderr).contains("removed or edited")
+    );
+    assert_eq!(read_json_file(&claude), edited);
+    fs::write(&claude, serde_json::to_vec(&original_project).unwrap()).unwrap();
+    let modified = original_codex.replace("sha256:", "modified:");
+    fs::write(&codex, &modified).unwrap();
+    assert!(!f.run(&f.repo, &["--json", "apply"]).status.success());
+    assert_eq!(fs::read_to_string(&codex).unwrap(), modified);
+    fs::write(&codex, original_codex).unwrap();
+
+    let forced = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let contents = fs::read_to_string(&forced)
+        .unwrap()
+        .replace("command: 'echo common'", "command: 'echo changed'");
+    fs::write(&forced, contents).unwrap();
+    let selection = f.private.join(".agentenv/selections.yaml");
+    fs::write(&selection, "apiVersion: uae@v2\nselections: []\n").unwrap();
+    f.json(&f.repo, &["--json", "apply"]);
+    let next = read_json_file(&claude);
+    assert_eq!(next["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        next["hooks"]["PreToolUse"][0],
+        original_project["hooks"]["PreToolUse"][0]
+    );
+    assert_eq!(
+        read_json_file(&home)["hooks"]["PreToolUse"],
+        next["hooks"]["PreToolUse"]
+    );
+    assert_ne!(original_home, read_json_file(&home));
+    let next_codex = fs::read_to_string(&codex).unwrap();
+    let old_doc = fs::read_to_string(f.repo.join(".codex/hooks.json")).unwrap();
+    assert!(!old_doc.contains("echo scoped"));
+    assert!(next_codex.contains("trusted_hash"));
+
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replace("agents: [codex, claude-code]", "agents: [codex]");
+    f.write_manifest(&manifest);
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(!claude.exists());
+    assert!(!home.exists() || read_json_file(&home)["hooks"].is_null());
+    assert!(f.repo.join(".codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_blockers_are_reported_before_writes_and_at_start() {
+    let f = hook_parity_fixture();
+    let settings = f.private.join(".agentenv/agents/claude-code/settings.json");
+    fs::write(&settings, r#"{"disableAllHooks":true}"#).unwrap();
+    let failed = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("disableAllHooks")
+            || String::from_utf8_lossy(&failed.stderr).contains("disableAllHooks")
+    );
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+    assert!(!f.repo.join(".claude/settings.json").exists());
+    fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
+    f.apply();
+    for args in [
+        vec!["start", "claude", "--bare"],
+        vec!["start", "claude", "--safe-mode"],
+        vec![
+            "start",
+            "claude",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ],
+        vec!["start", "claude", "--setting-sources", "project"],
+        vec!["start", "codex", "--disable", "hooks"],
+        vec!["start", "codex", "-c", "features.hooks=false"],
+    ] {
+        let start = f.run_loaded(&f.repo, &args);
+        assert!(!start.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&start.stderr).contains("prevents configured"),
+            "{args:?}"
+        );
+    }
+    let codex = f.repo.join(".codex/config.toml");
+    let original = fs::read_to_string(&codex).unwrap();
+    fs::write(&codex, format!("[features]\nhooks = false\n{original}")).unwrap();
+    let failed = f.run(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("features.hooks=false")
+            || String::from_utf8_lossy(&failed.stderr).contains("features.hooks=false")
+    );
+    fs::write(&codex, "invalid = [").unwrap();
+    assert!(!f
+        .run(&f.repo, &["--json", "apply", "--dry-run"])
+        .status
+        .success());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native Claude Code on PATH"]
+fn native_claude_runs_managed_session_start_hook() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let native = agentenv::find_executable("claude").expect("native Claude Code");
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let mut definition = fs::read_to_string(&profile).unwrap();
+    let mut extra = String::new();
+    for event in [
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ] {
+        extra.push_str(&format!(
+            "  - id: event-{event}\n    event: {event}\n    command: 'true'\n"
+        ));
+    }
+    definition = definition.replace("gitHooks:", &format!("{extra}gitHooks:"));
+    fs::write(&profile, definition).unwrap();
+    let marker = f.home.join("hook-executed");
+    fs::write(
+        f.private
+            .join("market/.agentenv/profiles/java/scripts/context.sh"),
+        format!("#!/bin/sh\nprintf success > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    f.apply();
+    let paths = std::env::join_paths(std::iter::once(f.bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let mut child = Command::new(native)
+        .args([
+            "--strict-mcp-config",
+            "--setting-sources",
+            "user",
+            "--print",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-hook-events",
+            "--max-turns",
+            "1",
+            "hello",
+        ])
+        .current_dir(&f.repo)
+        .env("HOME", &f.home)
+        .env("AGENTENV_USER_HOME", &f.home)
+        .env("PATH", paths)
+        .env("CLAUDE_CONFIG_DIR", f.private.join(".agents/claude"))
+        .env("ANTHROPIC_API_KEY", "isolated-test-key")
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.exists() && Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        marker.exists(),
+        "Claude did not execute the configured SessionStart hook"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_start_runs_scoped_hooks_in_the_selected_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/scoped/profile.yaml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("event: PreToolUse", "event: SessionStart")
+            .replace("    matcher: Edit\n", "")
+            .replace("command: 'echo scoped'", "command: 'pwd'"),
+    )
+    .unwrap();
+    f.apply();
+    let hooks = read_json_file(&f.repo.join(".claude/settings.json"));
+    let command = hooks["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let script = f.bin.join("claude");
+    fs::write(&script, format!("#!/bin/sh\n{command}\n")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let root = f.run_loaded(&f.repo, &["start", "claude"]);
+    assert!(root.status.success());
+    assert!(root.stdout.is_empty());
+    let selected = f.run_loaded(&f.repo.join("frontend"), &["start", "claude"]);
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&selected.stdout).trim(),
+        agentenv::config::canonical(&f.repo.join("frontend"))
+            .unwrap()
+            .to_string_lossy()
+    );
+    let other = f.run_loaded(&f.repo.join("backend"), &["start", "claude"]);
+    assert!(other.status.success());
+    assert!(other.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_hook_matcher_is_reported_for_the_affected_agent() {
+    let f = hook_parity_fixture();
+    let profile = f
+        .private
+        .join("market/.agentenv/profiles/java/profile.yaml");
+    let text = fs::read_to_string(&profile).unwrap().replace(
+        "event: Stop\n    agents: [codex]",
+        "event: Stop\n    matcher: Bash\n    agents: [codex]",
+    );
+    fs::write(&profile, text).unwrap();
+    let failed = f.run(
+        &f.private,
+        &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(!failed.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        message.contains("codex hook codex-only") && message.contains("does not support a matcher"),
+        "{message}"
+    );
+    assert!(!f.repo.join(".codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native Codex with hooks/list support"]
+fn native_codex_trusts_only_managed_generated_hooks() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    let native = agentenv::find_executable("codex").expect("native Codex");
+    let f = hook_parity_fixture();
+    f.apply();
+    let home = f.private.join(".agents/codex");
+    let repo = agentenv::config::canonical(&f.repo).unwrap();
+    let config = home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str(&format!(
+        "\n[projects.{}]\ntrust_level = \"trusted\"\n",
+        serde_json::to_string(repo.to_str().unwrap()).unwrap()
+    ));
+    let user_hooks = agentenv::config::canonical(&home)
+        .unwrap()
+        .join("hooks.json");
+    let user_key = format!("{}:session_start:1:0", user_hooks.display());
+    text.push_str(&format!("\n[hooks.state.{}]\nenabled = true\ntrusted_hash = \"sha256:a245b9b8493f2be82aea06c373ef42709b417c1b701a54e5ab76ab728777f4ad\"\n",
+        serde_json::to_string(&user_key).unwrap()));
+    fs::write(&config, text).unwrap();
+    fs::write(
+        &user_hooks,
+        serde_json::to_vec(&serde_json::json!({
+            "hooks":{"SessionStart":[
+                {"hooks":[{"type":"command","command":"echo unrelated"}]},
+                {"hooks":[{"type":"command","command":"echo hi"}]}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let capture = f.home.join("override");
+    let fake = f.bin.join("codex");
+    fs::write(&fake, format!("#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n if [ \"$1\" = '-c' ]; then printf '%s' \"$2\" > '{}'; exit 0; fi\n shift\ndone\nexit 1\n", capture.display())).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(f.run_loaded(&f.repo, &["start", "codex"]).status.success());
+    let override_value = fs::read_to_string(capture).unwrap();
+    let mut child = Command::new(native)
+        .args(["-c", &override_value, "app-server"])
+        .current_dir(&repo)
+        .env("CODEX_HOME", &home)
+        .env("HOME", &f.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for message in [
+        serde_json::json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentenv-test","version":"1"},"capabilities":{}}}),
+        serde_json::json!({"method":"initialized","params":{}}),
+        serde_json::json!({"id":2,"method":"hooks/list","params":{"cwds":[repo]}}),
+    ] {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        if let Some(id) = message["id"].as_i64() {
+            let response = loop {
+                let mut line = String::new();
+                assert_ne!(output.read_line(&mut line).unwrap(), 0);
+                let response: Value = serde_json::from_str(&line).unwrap();
+                if response["id"].as_i64() == Some(id) {
+                    break response;
+                }
+            };
+            if id == 2 {
+                let hooks = response["result"]["data"][0]["hooks"].as_array().unwrap();
+                let mut managed = 0;
+                let mut unrelated = 0;
+                let mut previously_trusted = 0;
+                for hook in hooks {
+                    if hook["sourcePath"].as_str()
+                        == Some(repo.join(".codex/hooks.json").to_str().unwrap())
+                    {
+                        assert_eq!(hook["trustStatus"], "trusted");
+                        managed += 1;
+                    } else if hook["command"] == "echo unrelated" {
+                        assert_eq!(hook["trustStatus"], "untrusted");
+                        unrelated += 1;
+                    } else if hook["command"] == "echo hi" {
+                        assert_eq!(hook["trustStatus"], "trusted");
+                        previously_trusted += 1;
+                    }
+                }
+                assert_eq!(managed, 4);
+                assert_eq!(unrelated, 1);
+                assert_eq!(previously_trusted, 1);
+            }
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_claude_rejects_unreviewed_hook_drift_until_apply() {
+    let f = hook_parity_fixture();
+    f.apply();
+    let path = f.private.join(".agents/claude/settings.json");
+    let mut settings = read_json_file(&path);
+    settings["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            serde_json::json!({"hooks":[{"type":"command","command":"echo external"}]}),
+        );
+    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let doctor = f.run(&f.repo, &["--json", "doctor"]);
+    assert!(!doctor.status.success());
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == "hooks.claude" && c["status"] == "FAIL"));
+    assert!(!f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert_eq!(
+        read_json_file(&path)["hooks"]["SessionStart"][0],
+        settings["hooks"]["SessionStart"][0]
+    );
+    assert!(f.run_loaded(&f.repo, &["start", "claude"]).status.success());
 }

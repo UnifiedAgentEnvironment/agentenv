@@ -144,6 +144,15 @@ pub fn marketplaces_current(agent: &str, directory: &Path, config: &Config) -> b
     if !applied.iter().map(|m| &m.key).eq(expected.iter()) {
         return false;
     }
+    registrations_present(agent, directory, config, &applied)
+}
+
+fn registrations_present(
+    agent: &str,
+    directory: &Path,
+    config: &Config,
+    applied: &[AppliedMarketplace],
+) -> bool {
     if applied.is_empty() {
         return true;
     }
@@ -191,11 +200,106 @@ pub fn marketplaces_current(agent: &str, directory: &Path, config: &Config) -> b
     })
 }
 
+pub(crate) fn cached_native_source(config: &Config, key: &crate::sources::SourceKey) -> bool {
+    let mut found = false;
+    for (agent, id) in [("codex", "codex"), ("claude", "claude-code")] {
+        if !config.manifest.agents.iter().any(|enabled| enabled == id)
+            || crate::find_executable(agent).is_none()
+        {
+            continue;
+        }
+        let entries = marketplaces(config, agent);
+        let mut required = entries
+            .iter()
+            .filter(|entry| {
+                crate::sources::SourceKey::new(
+                    &entry.source_type,
+                    &entry.source,
+                    entry.reference.as_deref(),
+                )
+                .is_ok_and(|candidate| candidate == *key)
+            })
+            .peekable();
+        if required.peek().is_none() {
+            continue;
+        }
+        let Ok(applied) = read_marketplace_marker(&marketplace_marker(agent, &config.root)) else {
+            return false;
+        };
+        let Some(items) = required
+            .map(|entry| {
+                applied
+                    .iter()
+                    .find(|item| item.key == marketplace_key(entry))
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if !registrations_present(agent, &config.root, config, &items) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+pub fn preflight_marketplace_sources(
+    config: &Config,
+    sources: &crate::sources::PreparedSources,
+) -> Result<()> {
+    for agent in ["codex", "claude"] {
+        let enabled = if agent == "claude" {
+            "claude-code"
+        } else {
+            agent
+        };
+        if !config.manifest.agents.iter().any(|id| id == enabled)
+            || crate::find_executable(agent).is_none()
+        {
+            continue;
+        }
+        let mut offline = Vec::new();
+        for entry in marketplaces(config, agent) {
+            if !sources.marketplace_refreshed(entry)? {
+                offline.push(entry);
+            }
+        }
+        if offline.is_empty() {
+            continue;
+        }
+        let applied = read_marketplace_marker(&marketplace_marker(agent, &config.root))?;
+        let mut required = Vec::new();
+        for entry in offline {
+            let item = applied.iter().find(|item| item.key == marketplace_key(entry)).ok_or_else(|| {
+                err(12, format!("Apply blocked. The offline Marketplace '{}' has no local {agent} registration. Restore access to its repository and rerun agentenv apply to register it.", entry.source))
+            })?;
+            required.push(item.clone());
+        }
+        if !registrations_present(agent, &config.root, config, &required) {
+            return Err(err(12, format!("Apply blocked. A required offline Marketplace is missing from the local {agent} home at {}. Check the Marketplace list in that home, restore access to the source, then rerun agentenv apply.", agent_home(agent, &config.root).display())));
+        }
+    }
+    Ok(())
+}
+
 pub fn sync_marketplaces(
     agent: &str,
     directory: &Path,
     config: &Config,
     refresh: bool,
+) -> Result<(BTreeSet<String>, Vec<String>)> {
+    sync_marketplaces_with_sources(agent, directory, config, refresh, None, &mut |_| Ok(()))
+}
+
+pub(super) fn sync_marketplaces_with_sources(
+    agent: &str,
+    directory: &Path,
+    config: &Config,
+    refresh: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
 ) -> Result<(BTreeSet<String>, Vec<String>)> {
     let entries = marketplaces(config, agent);
     let marker = marketplace_marker(agent, &config.root);
@@ -214,6 +318,11 @@ pub fn sync_marketplaces(
         for (entry, item) in entries.iter().zip(applied.iter()).take(existing) {
             if !refreshable(entry) {
                 continue;
+            }
+            if let Some(sources) = sources {
+                if !sources.marketplace_refreshed(entry)? {
+                    continue;
+                }
             }
             let agent_path = agent_home(agent, &config.root);
             let executable = crate::find_executable(agent).ok_or_else(|| {
@@ -244,24 +353,22 @@ pub fn sync_marketplaces(
                     .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             }
-            let output = command.output().map_err(|e| {
-                err(
-                    12,
-                    format!(
-                        "Cannot refresh {agent} marketplace '{}': {e}",
-                        item.native_name
-                    ),
-                )
-            })?;
-            if !output.status.success() {
-                return Err(err(
-                    12,
-                    format!(
-                        "{agent} marketplace refresh failed for '{}': {}",
-                        item.native_name,
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ),
-                ));
+            let subject = format!("marketplace {}", item.native_name);
+            progress(crate::progress::Update::task(
+                &subject,
+                &format!("Fetch remote repository for {subject} using {agent}..."),
+            ))?;
+            let failed = match command.output() {
+                Ok(output) if output.status.success() => None,
+                Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = failed {
+                if !registrations_present(agent, directory, config, std::slice::from_ref(item)) {
+                    return Err(err(12, format!("{agent} Marketplace '{}' refresh failed and the local registration is missing. {error}", item.native_name)));
+                }
+                changes.push(format!("Warning: Could not refresh {agent} Marketplace '{}'. Keeping the local registration. {error}", item.native_name));
+                continue;
             }
             changes.push(format!(
                 "Refreshed {agent} marketplace '{}' for {}",
@@ -295,6 +402,16 @@ pub fn sync_marketplaces(
                     .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             }
+            let subject = format!(
+                "marketplace {}",
+                crate::sources::marketplace_name(&entry.source, &entry.source_type)
+            );
+            let message = if entry.source_type == MarketplaceType::Local {
+                format!("Register local {subject} with {agent}...")
+            } else {
+                format!("Fetch remote repository for {subject} and register it with {agent}...")
+            };
+            progress(crate::progress::Update::task(&subject, &message))?;
             let output = command.output().map_err(|e| {
                 err(
                     12,

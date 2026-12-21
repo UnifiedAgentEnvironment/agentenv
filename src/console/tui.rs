@@ -1,5 +1,15 @@
 //! Shared terminal surface for interactive AgentEnv commands.
-use super::table_layout::{aligned_rows, column_widths, key_column_width, pad_label};
+use super::directory_browser;
+use super::selection::{self, checkbox, ChoiceAction};
+use super::table_layout::{aligned_rows, key_column_width, pad_label};
+pub use super::tables::{
+    config_activation_table, config_grid_table, config_key_value_table, config_profile_table,
+    config_readonly_hooks, config_scrolling_grid_table, config_settings_table, config_table,
+    ActivationTableRow,
+};
+use super::text_input::TextBuffer;
+use super::tree::TreeRow;
+use crate::progress::Update;
 use crate::ui::theme;
 use crate::{err, Result};
 use crossterm::event::{
@@ -15,15 +25,16 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
-    Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
+    Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Padding, Paragraph,
+    Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_diagnostic(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut result = Vec::new();
     for line in text.split('\n') {
@@ -71,8 +82,6 @@ pub const CHROME: Color = Color::Rgb(18, 50, 60);
 
 type Backend = CrosstermBackend<io::Stderr>;
 
-pub type ActivationTableRow = (bool, bool, String, String);
-
 pub fn available() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
@@ -91,7 +100,15 @@ pub(super) enum Input {
 // A resize wakes the caller's render loop without changing its input state.
 fn actionable_key(event: Event) -> Option<KeyEvent> {
     match event {
-        Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+        Event::Key(mut key) if key.kind == KeyEventKind::Press => {
+            if matches!(key.code, KeyCode::Char('s' | 'S'))
+                && key.modifiers == KeyModifiers::CONTROL
+            {
+                key.code = KeyCode::F(2);
+                key.modifiers = KeyModifiers::NONE;
+            }
+            Some(key)
+        }
         Event::Resize(_, _) => Some(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)),
         _ => None,
     }
@@ -173,13 +190,10 @@ impl Tui {
         selected: usize,
         initial: &str,
     ) -> Result<Option<String>> {
-        let mut value = initial.chars().collect::<Vec<_>>();
-        let mut cursor = value.len();
+        let mut buffer = TextBuffer::new(initial);
         let pinned = self.pinned_navigation.clone();
         loop {
-            let mut shown = value.clone();
-            shown.insert(cursor, '▌');
-            let row = shown.iter().collect::<String>();
+            let row = buffer.shown();
             self.draw(|frame| {
                 let body = shell(
                     frame,
@@ -204,36 +218,15 @@ impl Tui {
                     list_focus(frame, right, "VALUE", &[row], 0, ACCENT, true);
                 }
             })?;
-            let key = self.key()?;
-            match key.code {
-                KeyCode::Enter => {
-                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+            match self.input()? {
+                Input::Key(key) if key.code == KeyCode::Enter => {
+                    return Ok(Some(buffer.value().trim().to_owned()));
                 }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left if cursor == 0 => return Ok(None),
-                KeyCode::Left => cursor -= 1,
-                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
-                KeyCode::Home => cursor = 0,
-                KeyCode::End => cursor = value.len(),
-                KeyCode::Backspace if cursor > 0 => {
-                    value.remove(cursor - 1);
-                    cursor -= 1;
+                Input::Key(key) if key.code == KeyCode::Esc => return Ok(None),
+                Input::Key(key) if key.code == KeyCode::Left && buffer.at_start() => {
+                    return Ok(None)
                 }
-                KeyCode::Delete if cursor < value.len() => {
-                    value.remove(cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear();
-                    cursor = 0;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    value.insert(cursor, c);
-                    cursor += 1;
-                }
-                _ => {}
+                input => buffer.input(input),
             }
         }
     }
@@ -299,20 +292,16 @@ impl Tui {
                     list_focus(frame, right, "OPTIONS", &rows, cursor, ACCENT, true);
                 }
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(choices.len().saturating_sub(1)),
-                KeyCode::Char(' ') if multi => {
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Toggle if multi => {
                     if active.contains(&cursor) {
                         active.retain(|i| *i != cursor);
                     } else {
                         active.push(cursor);
                     }
                 }
-                KeyCode::Enter | KeyCode::Right => {
-                    return Ok(Some(if multi { active } else { vec![cursor] }))
-                }
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+                ChoiceAction::Accept => return Ok(Some(if multi { active } else { vec![cursor] })),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -324,28 +313,22 @@ impl Tui {
         question: &str,
         choices: &[&str],
     ) -> Result<Option<usize>> {
-        let options = choices.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let mut cursor = 0;
         loop {
             self.draw(|frame| {
-                let body = shell(
+                let body = config_shell(
                     frame,
+                    "config",
+                    "Enter Select  ·  Esc Back",
                     section,
-                    "CONFIRM",
-                    question,
-                    "↑↓ Move  ·  Enter Confirm  ·  ← / Esc Back",
-                    "Project configuration",
+                    "",
                     "Review",
                 );
-                let [left, right] = columns(body);
-                details(frame, left, "SUMMARY", &[question.to_owned()]);
-                list(frame, right, "CHOOSE AN ACTION", &options, cursor, ACCENT);
+                choice_dialog(frame, body, " CONFIRM ", question, choices, cursor);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Accept => return Ok(Some(cursor)),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -362,28 +345,14 @@ impl Tui {
         config_dir: &str,
     ) -> Result<()> {
         let mut lines = vec![error.message.clone()];
-        if let Some(context) = &error.context {
+        let fields = super::format::error_context_fields(error);
+        if !fields.is_empty() {
             lines.push(String::new());
-            if let Some(file) = &context.file {
-                let location = match context.line {
-                    Some(line) => format!("{} · line {line}", file.display()),
-                    None => file.display().to_string(),
-                };
-                lines.push(format!("File: {location}"));
-            }
-            if let Some(field) = &context.field {
-                lines.push(format!("Field: {field}"));
-            }
-            if let Some(expected) = &context.expected {
-                lines.push(format!("Expected: {expected}"));
-            }
-            if let Some(found) = &context.found {
-                lines.push(format!("Found: {found}"));
-            }
-            if let Some(help) = &context.help {
-                lines.push(String::new());
-                lines.push(format!("How to fix: {help}"));
-            }
+            lines.extend(
+                fields
+                    .into_iter()
+                    .map(|(label, value)| format!("{label}: {value}")),
+            );
         }
         let text = lines.join("\n");
         let mut scroll = 0u16;
@@ -418,11 +387,12 @@ impl Tui {
                 let height = regions[1].height as usize;
                 let wrapped = wrap_diagnostic(&text, width);
                 max_scroll = wrapped.len().saturating_sub(height).min(u16::MAX as usize) as u16;
-                frame.render_widget(
-                    Paragraph::new(wrapped.join("\n"))
-                        .scroll((scroll.min(max_scroll), 0))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                render_text_viewport(
+                    frame,
+                    content,
                     regions[1],
+                    wrapped.into_iter().map(Line::raw).collect(),
+                    usize::from(scroll),
                 );
             })?;
             match self.key()?.code {
@@ -461,6 +431,17 @@ impl Tui {
         lines: &[String],
         controls: &str,
     ) -> Result<bool> {
+        self.config_preview_with_accent(title, context, lines, controls, TEAL)
+    }
+
+    pub(super) fn config_preview_with_accent(
+        &mut self,
+        title: &str,
+        context: &str,
+        lines: &[String],
+        controls: &str,
+        accent: Color,
+    ) -> Result<bool> {
         let text = lines.join("\n");
         let controls = format!("↑/↓ Scroll  ·  PgUp/PgDn Page  ·  {controls}");
         let mut scroll = 0u16;
@@ -468,7 +449,7 @@ impl Tui {
             let mut max_scroll = 0u16;
             self.draw(|frame| {
                 let body = config_shell(frame, "CONFIG", &controls, context, "", title);
-                let block = theme::config_panel(TEAL);
+                let block = theme::config_panel(accent);
                 let inner = block.inner(body);
                 frame.render_widget(block, body);
                 let regions = Layout::default()
@@ -481,11 +462,12 @@ impl Tui {
                     .len()
                     .saturating_sub(regions[1].height as usize)
                     .min(u16::MAX as usize) as u16;
-                frame.render_widget(
-                    Paragraph::new(lines.join("\n"))
-                        .scroll((scroll.min(max_scroll), 0))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                render_text_viewport(
+                    frame,
+                    body,
                     regions[1],
+                    lines.into_iter().map(Line::raw).collect(),
+                    usize::from(scroll),
                 );
             })?;
             match self.key()?.code {
@@ -511,10 +493,6 @@ impl Tui {
         config_dir: &str,
         status: &str,
     ) -> Result<Option<usize>> {
-        let options = choices
-            .iter()
-            .map(|choice| (*choice).to_owned())
-            .collect::<Vec<_>>();
         let mut cursor = 0;
         loop {
             self.draw(|frame| {
@@ -527,75 +505,19 @@ impl Tui {
                     status,
                 );
                 let content = config_tabs(frame, body, tabs, active_tab);
-                frame.render_widget(Clear, content);
-                frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
-
-                let width = 72.min(content.width.saturating_sub(4)).max(1);
-                let height = (options.len() as u16 + 7)
-                    .min(content.height.saturating_sub(2))
-                    .max(1);
-                let dialog = Rect::new(
-                    content.x + content.width.saturating_sub(width) / 2,
-                    content.y + content.height.saturating_sub(height) / 2,
-                    width,
-                    height,
-                );
-                let block = Block::default()
-                    .title(" EXIT ")
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(TEAL))
-                    .padding(Padding::new(1, 1, 1, 1))
-                    .style(Style::default().fg(TEXT).bg(PANEL));
-                let inner = block.inner(dialog);
-                frame.render_widget(block, dialog);
-                let content_rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(2),
-                        Constraint::Length(1),
-                        Constraint::Min(1),
-                    ])
-                    .split(inner);
-                frame.render_widget(
-                    Paragraph::new("Exit options")
-                        .wrap(Wrap { trim: true })
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
-                    content_rows[0],
-                );
-                let items = options
-                    .iter()
-                    .cloned()
-                    .map(ListItem::new)
-                    .collect::<Vec<_>>();
-                let mut state = ListState::default();
-                state.select(Some(cursor));
-                frame.render_stateful_widget(
-                    List::new(items)
-                        .highlight_symbol("▸ ")
-                        .highlight_style(Style::default().fg(LIME).add_modifier(Modifier::BOLD))
-                        .style(Style::default().fg(TEXT).bg(PANEL)),
-                    content_rows[2],
-                    &mut state,
-                );
+                choice_dialog(frame, content, " EXIT ", "Exit options", choices, cursor);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
-                KeyCode::Enter | KeyCode::Right => return Ok(Some(cursor)),
-                KeyCode::Left | KeyCode::Esc => return Ok(None),
+            match selection::choice(self.key()?.code, &mut cursor, choices.len()) {
+                ChoiceAction::Accept => return Ok(Some(cursor)),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
     }
 
     pub fn prompt(&mut self, label: &str, initial: &str) -> Result<Option<String>> {
-        let mut value = initial.chars().collect::<Vec<_>>();
-        let mut cursor = value.len();
+        let mut buffer = TextBuffer::new(initial);
         loop {
-            let mut shown = value.clone();
-            shown.insert(cursor, '▌');
-            let shown = shown.iter().collect::<String>();
             self.draw(|frame| {
                 let body = shell(
                     frame,
@@ -608,37 +530,15 @@ impl Tui {
                 );
                 let [left, right] = columns(body);
                 list(frame, left, "FIELD", &[label.to_owned()], 0, TEAL);
-                details(frame, right, "VALUE", &[shown]);
+                let value = config_panel_body(frame, right, "VALUE", TEAL);
+                super::field_panel::render_input(frame, value, &buffer);
             })?;
-            let key = self.key()?;
-            match key.code {
-                KeyCode::Enter => {
-                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+            match self.input()? {
+                Input::Key(key) if key.code == KeyCode::Enter => {
+                    return Ok(Some(buffer.value().trim().to_owned()));
                 }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left => cursor = cursor.saturating_sub(1),
-                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
-                KeyCode::Home => cursor = 0,
-                KeyCode::End => cursor = value.len(),
-                KeyCode::Backspace if cursor > 0 => {
-                    value.remove(cursor - 1);
-                    cursor -= 1;
-                }
-                KeyCode::Delete if cursor < value.len() => {
-                    value.remove(cursor);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear();
-                    cursor = 0;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    value.insert(cursor, c);
-                    cursor += 1;
-                }
-                _ => {}
+                Input::Key(key) if key.code == KeyCode::Esc => return Ok(None),
+                input => buffer.input(input),
             }
         }
     }
@@ -648,22 +548,10 @@ impl Tui {
         let mut cursor = 0usize;
         let mut notice: Option<String> = None;
         loop {
-            let mut dirs = std::fs::read_dir(&current)
-                .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
-                .filter_map(|entry| entry.ok().map(|e| e.path()))
-                .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
-                .collect::<Vec<_>>();
-            dirs.sort();
+            let dirs = directory_browser::directories(&current, None, true)
+                .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?;
             let parent_allowed = current.parent().is_some();
-            let mut rows = vec!["Use this directory".to_owned()];
-            if parent_allowed {
-                rows.push("..  Parent directory".to_owned());
-            }
-            rows.extend(
-                dirs.iter()
-                    .map(|p| format!("{}/", p.file_name().unwrap_or_default().to_string_lossy())),
-            );
-            rows.push("+ New Directory".to_owned());
+            let rows = directory_browser::rows(&dirs, parent_allowed, None);
             cursor = cursor.min(rows.len() - 1);
             let selected_path = match cursor {
                 1 if parent_allowed => current.parent().unwrap_or(&current).to_path_buf(),
@@ -707,49 +595,26 @@ impl Tui {
                 details(frame, right, "DIRECTORY DETAILS", &lines);
             })?;
             let key = self.key()?.code;
-            match key {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Left => {
-                    current.pop();
-                    cursor = 0;
-                }
-                KeyCode::Char('n') | KeyCode::Enter | KeyCode::Right
-                    if key == KeyCode::Char('n') || cursor == rows.len() - 1 =>
-                {
-                    if let Some(name) = self.prompt("New directory name", "")? {
-                        let relative = crate::config::safe_relative(&name, "directory name");
-                        if relative
-                            .as_ref()
-                            .map_or(true, |p| p.components().count() != 1)
-                            || name == "."
-                        {
-                            notice = Some("Enter one valid directory name.".into());
-                            continue;
+            match directory_browser::navigate(key, &mut current, &mut cursor, &dirs, parent_allowed)
+            {
+                directory_browser::Action::Cancel => return Ok(None),
+                directory_browser::Action::Select => return Ok(Some(current)),
+                directory_browser::Action::Create => {
+                    self.bracketed_paste(true)?;
+                    let name = self.prompt("New directory name", "");
+                    self.bracketed_paste(false)?;
+                    if let Some(name) = name? {
+                        match directory_browser::create(&current, None, &name) {
+                            Ok(path) => {
+                                current = path;
+                                cursor = 0;
+                                notice = None;
+                            }
+                            Err(error) => notice = Some(error),
                         }
-                        let new_path = current.join(name);
-                        if let Err(e) = std::fs::create_dir(&new_path) {
-                            notice = Some(format!("Cannot create directory: {e}"));
-                            continue;
-                        }
-                        current = new_path;
-                        cursor = 0;
-                        notice = None;
                     }
                 }
-                KeyCode::Enter | KeyCode::Right => match cursor {
-                    0 => return Ok(Some(current)),
-                    1 if parent_allowed => {
-                        current.pop();
-                        cursor = 0;
-                    }
-                    i => {
-                        current = dirs[i - 1 - usize::from(parent_allowed)].clone();
-                        cursor = 0;
-                    }
-                },
-                _ => {}
+                directory_browser::Action::Stay => {}
             }
         }
     }
@@ -774,7 +639,7 @@ impl Tui {
                 .enumerate()
                 .map(|(i, row)| {
                     if multi {
-                        format!("{} {row}", if selected[i] { "[✓]" } else { "[ ]" })
+                        format!("{} {row}", checkbox(selected[i]))
                     } else {
                         row.clone()
                     }
@@ -798,11 +663,9 @@ impl Tui {
                 list(frame, left, "OPTIONS", &display, cursor, TEAL);
                 details(frame, right, "SELECTED", &[rows[cursor].clone()]);
             })?;
-            match self.key()?.code {
-                KeyCode::Up => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
-                KeyCode::Char(' ') if multi => selected[cursor] = !selected[cursor],
-                KeyCode::Enter | KeyCode::Right => {
+            match selection::choice(self.key()?.code, &mut cursor, rows.len()) {
+                ChoiceAction::Toggle if multi => selected[cursor] = !selected[cursor],
+                ChoiceAction::Accept => {
                     return Ok(Some(if multi {
                         selected
                             .iter()
@@ -813,7 +676,7 @@ impl Tui {
                         vec![cursor]
                     }))
                 }
-                KeyCode::Esc => return Ok(None),
+                ChoiceAction::Cancel => return Ok(None),
                 _ => {}
             }
         }
@@ -835,10 +698,282 @@ pub struct Progress {
     section: String,
     workspace: String,
     config_dir: Option<String>,
-    steps: Vec<String>,
+    steps: Vec<ProgressPhase>,
     current: usize,
-    activity: Vec<String>,
+    inspected: Option<usize>,
+    activity: ProgressActivity,
     finished: Option<String>,
+    failed: bool,
+    markers: std::collections::BTreeMap<usize, (usize, Option<usize>)>,
+    inspected_task: Option<usize>,
+}
+
+pub const FINISHED_PROMPT: &str = "Finished. Press Enter to close.";
+
+struct ProgressPhase {
+    label: String,
+    tasks: Vec<String>,
+}
+
+fn progress_rows(
+    steps: &[ProgressPhase],
+    current: usize,
+    inspected: Option<usize>,
+    failed: bool,
+) -> (Vec<TreeRow>, usize) {
+    let expanded = inspected.unwrap_or_else(|| current.min(steps.len().saturating_sub(1)));
+    let mut rows = Vec::new();
+    let mut selected = 0;
+    for (index, phase) in steps.iter().enumerate() {
+        let label = format!(
+            "{} {}",
+            if index < current {
+                "✓"
+            } else if index == current {
+                if failed {
+                    "✗"
+                } else {
+                    "●"
+                }
+            } else {
+                "○"
+            },
+            phase.label
+        );
+        if index != expanded {
+            rows.push(TreeRow::Root(label));
+            continue;
+        }
+        selected = rows.len();
+        if phase.tasks.is_empty() {
+            rows.push(TreeRow::Root(label));
+            continue;
+        }
+        rows.push(TreeRow::Expanded(label));
+        for (task, name) in phase.tasks.iter().enumerate() {
+            let last = task + 1 == phase.tasks.len();
+            let active = index == current && last;
+            if active {
+                selected = rows.len();
+            }
+            let marker = if active {
+                if failed {
+                    "✗"
+                } else {
+                    "●"
+                }
+            } else {
+                "✓"
+            };
+            rows.push(TreeRow::branch(&format!("{marker} {name}"), &[], last));
+        }
+    }
+    (rows, selected)
+}
+
+#[derive(Default)]
+struct ProgressActivity {
+    messages: Vec<(ActivityLevel, String)>,
+    rows: Vec<ActivityRow>,
+    width: usize,
+    offset: Option<usize>,
+    last_offset: usize,
+    phase: Option<usize>,
+    task: Option<usize>,
+    phase_warned: bool,
+    jump_to: Option<usize>,
+}
+
+struct ActivityRow {
+    message_index: usize,
+    first: bool,
+    text: String,
+}
+
+const ACTIVITY_STATUS_WIDTH: usize = 8; // [ERROR] and one space
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityLevel {
+    Plain,
+    Info,
+    Work,
+    Done,
+    Warning,
+    Error,
+}
+
+impl ActivityLevel {
+    fn status(self) -> (&'static str, Style) {
+        let (label, color) = match self {
+            Self::Plain => ("", TEXT),
+            Self::Info => ("INFO", DIM),
+            Self::Work => ("WORK", TEAL),
+            Self::Done => ("DONE", LIME),
+            Self::Warning => ("WARN", theme::STATUS_YELLOW),
+            Self::Error => ("ERROR", RED),
+        };
+        (
+            label,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )
+    }
+
+    fn message_style(self) -> Style {
+        match self {
+            Self::Warning | Self::Error => self.status().1,
+            _ => Style::default().fg(TEXT),
+        }
+    }
+}
+
+fn activity_rows(
+    index: usize,
+    level: ActivityLevel,
+    message: &str,
+    width: usize,
+) -> impl Iterator<Item = ActivityRow> {
+    let indent = activity_indent(level, width);
+    wrap_diagnostic(message, width - indent)
+        .into_iter()
+        .enumerate()
+        .map(move |(row, text)| ActivityRow {
+            message_index: index,
+            first: row == 0,
+            text,
+        })
+}
+
+fn activity_indent(level: ActivityLevel, width: usize) -> usize {
+    if level != ActivityLevel::Plain && width > ACTIVITY_STATUS_WIDTH {
+        ACTIVITY_STATUS_WIDTH
+    } else {
+        0
+    }
+}
+
+impl ProgressActivity {
+    fn push(&mut self, message: impl Into<String>) {
+        self.push_with_level(ActivityLevel::Info, message);
+    }
+
+    fn push_with_level(&mut self, level: ActivityLevel, message: impl Into<String>) -> usize {
+        let index = self.messages.len();
+        let message = message.into();
+        if self.width > 0 {
+            self.rows
+                .extend(activity_rows(index, level, &message, self.width));
+        }
+        self.messages.push((level, message));
+        index
+    }
+
+    fn start_phase(&mut self, label: &str) {
+        self.finish_phase(ActivityLevel::Done);
+        self.phase = Some(self.push_with_level(ActivityLevel::Work, label));
+    }
+
+    fn start_task(&mut self, message: &str) {
+        self.finish_task(ActivityLevel::Done);
+        self.task = Some(self.push_with_level(ActivityLevel::Work, message));
+    }
+
+    fn finish_task(&mut self, level: ActivityLevel) {
+        if let Some(task) = self.task.take() {
+            self.messages[task].0 = level;
+        }
+    }
+
+    fn finish_phase(&mut self, level: ActivityLevel) {
+        self.finish_task(level);
+        if let Some(phase) = self.phase.take() {
+            self.messages[phase].0 = if self.phase_warned && level == ActivityLevel::Done {
+                ActivityLevel::Warning
+            } else {
+                level
+            };
+        }
+        self.phase_warned = false;
+    }
+
+    fn warning(&mut self, message: &str) {
+        self.phase_warned = true;
+        self.push_with_level(ActivityLevel::Warning, message);
+    }
+
+    fn scroll(&mut self, key: KeyEvent) -> bool {
+        if key.kind == KeyEventKind::Release {
+            return false;
+        }
+        let current = self.offset.unwrap_or(self.last_offset);
+        let next = match key.code {
+            KeyCode::Up => current.saturating_sub(1),
+            KeyCode::Down => current.saturating_add(1),
+            _ => return false,
+        };
+        self.offset = (next < self.last_offset).then_some(next);
+        self.jump_to = None;
+        true
+    }
+
+    fn jump_to_message(&mut self, index: usize) {
+        self.jump_to = Some(index);
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, panel: Rect, content: Rect) {
+        if content.width == 0 || content.height == 0 {
+            return;
+        }
+        let width = usize::from(content.width);
+        if width != self.width {
+            self.width = width;
+            self.rows = self
+                .messages
+                .iter()
+                .enumerate()
+                .flat_map(|(index, (level, message))| activity_rows(index, *level, message, width))
+                .collect();
+        }
+        let height = usize::from(content.height);
+        self.last_offset = self.rows.len().saturating_sub(height);
+        if let Some(index) = self.jump_to.take() {
+            if let Some(row) = self.rows.iter().position(|row| row.message_index == index) {
+                self.offset = Some(row.min(self.last_offset));
+            }
+        }
+        let offset = self
+            .offset
+            .unwrap_or(self.last_offset)
+            .min(self.last_offset);
+        self.offset = (offset < self.last_offset).then_some(offset);
+        let lines: Vec<_> = self
+            .rows
+            .iter()
+            .skip(offset)
+            .take(height)
+            .map(|row| {
+                let level = self.messages[row.message_index].0;
+                let indent = activity_indent(level, width);
+                let message = Span::styled(row.text.as_str(), level.message_style());
+                if indent == 0 {
+                    return Line::from(message);
+                }
+                let (label, style) = level.status();
+                let status = if row.first {
+                    format!("[{label:<5}] ")
+                } else {
+                    " ".repeat(indent)
+                };
+                Line::from(vec![Span::styled(status, style), message])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().fg(TEXT)),
+            content,
+        );
+        if self.last_offset > 0 {
+            config_scrollbar(frame, panel, content, self.rows.len(), offset, height);
+        }
+    }
 }
 
 impl Progress {
@@ -869,51 +1004,91 @@ impl Progress {
             section: section.to_owned(),
             workspace: workspace.to_owned(),
             config_dir: config_dir.map(str::to_owned),
-            steps: steps.iter().map(|s| (*s).to_owned()).collect(),
+            steps: steps
+                .iter()
+                .map(|label| ProgressPhase {
+                    label: (*label).into(),
+                    tasks: Vec::new(),
+                })
+                .collect(),
             current: 0,
-            activity: Vec::new(),
+            inspected: None,
+            activity: ProgressActivity::default(),
             finished: None,
+            failed: false,
+            markers: Default::default(),
+            inspected_task: None,
         };
+        if let Some(phase) = progress.steps.first() {
+            progress.activity.start_phase(&phase.label);
+            if let Some(marker) = progress.activity.phase {
+                progress.markers.insert(marker, (0, None));
+            }
+        }
         progress.draw()?;
         Ok(Some(progress))
     }
 
     fn draw(&mut self) -> Result<()> {
+        if self.finished.is_none() {
+            // Process scrolling at each live progress update without blocking the command.
+            while event::poll(Duration::ZERO)
+                .map_err(|error| err(2, format!("Cannot poll terminal input: {error}")))?
+            {
+                if let Event::Key(key) = event::read()
+                    .map_err(|error| err(2, format!("Cannot read terminal key: {error}")))?
+                {
+                    if self.activity.scroll(key) {
+                        self.follow_log_position();
+                    }
+                }
+            }
+            if self.activity.offset.is_none() {
+                self.inspected = None;
+                self.inspected_task = None;
+            }
+        }
         let section = self.section.clone();
         let workspace = self.workspace.clone();
         let config_dir = self.config_dir.clone();
-        let steps = self.steps.clone();
+        let total = self.steps.len();
+        let (rows, mut selected) =
+            progress_rows(&self.steps, self.current, self.inspected, self.failed);
+        if let (Some(phase), Some(task)) = (self.inspected, self.inspected_task) {
+            selected = self.steps[..phase].iter().map(|_| 1usize).sum::<usize>() + 1 + task;
+        }
         let current = self.current;
-        let activity = self.activity.clone();
+        let activity = &mut self.activity;
         let finished = self.finished.clone();
+        let keys = if finished.is_some() {
+            "↑/↓ Scroll  ·  Enter Close"
+        } else {
+            "↑/↓ Scroll"
+        };
+        let failed = self.failed;
         self.tui.draw(|frame| {
             if let Some(config_dir) = config_dir {
                 let status = finished
                     .as_deref()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{} / {} complete", current, steps.len()));
-                let body = config_shell(
+                    .unwrap_or_else(|| format!("{current} / {total} complete"));
+                let body = config_shell(frame, &section, keys, &workspace, &config_dir, &status);
+                render_progress_columns(
                     frame,
-                    &section,
-                    if finished.is_some() {
-                        "F10 Exit"
-                    } else {
-                        "Progress updates automatically"
-                    },
-                    &workspace,
-                    &config_dir,
-                    &status,
+                    progress_body(body),
+                    &rows,
+                    selected,
+                    total,
+                    current,
+                    activity,
+                    failed,
                 );
-                render_config_progress(frame, body, &steps, current, &activity);
                 return;
             }
-            let needs_attention = finished
-                .as_deref()
-                .is_some_and(|status| status.contains("failed") || status.contains("failure"));
             let body = shell(
                 frame,
                 &section,
-                if needs_attention {
+                if failed {
                     "ATTENTION"
                 } else if finished.is_some() {
                     "COMPLETE"
@@ -929,126 +1104,197 @@ impl Progress {
                         " in progress"
                     }
                 ),
-                if finished.is_some() {
-                    "F10 Exit"
-                } else {
-                    "Progress updates automatically"
-                },
+                keys,
                 &workspace,
                 finished
                     .as_deref()
-                    .unwrap_or(&format!("{} / {} complete", current, steps.len())),
+                    .unwrap_or(&format!("{current} / {total} complete")),
             );
-            let panes = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(30),
-                    Constraint::Length(1),
-                    Constraint::Min(1),
-                ])
-                .split(body);
-            let [left, right] = [panes[0], panes[2]];
-            let rows = steps
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    format!(
-                        "{} {s}",
-                        if i < current {
-                            "✓"
-                        } else if i == current {
-                            "●"
-                        } else {
-                            "○"
-                        }
-                    )
-                })
-                .collect::<Vec<_>>();
-            list_focus(
-                frame,
-                left,
-                "STEPS",
-                &rows,
-                current.min(rows.len().saturating_sub(1)),
-                TEAL,
-                false,
+            render_progress_columns(
+                frame, body, &rows, selected, total, current, activity, failed,
             );
-            let right_rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(5), Constraint::Min(1)])
-                .split(right);
-            frame.render_widget(
-                Gauge::default()
-                    .block(theme::panel("PROGRESS", false))
-                    .gauge_style(Style::default().fg(LIME).bg(FOCUS))
-                    .percent(if steps.is_empty() {
-                        100
-                    } else {
-                        (current * 100 / steps.len()) as u16
-                    }),
-                right_rows[0],
-            );
-            details(frame, right_rows[1], "ACTIVITY", &activity);
         })
     }
 
     pub fn note(&mut self, message: impl Into<String>) -> Result<()> {
-        self.activity.push(message.into());
-        if self.activity.len() > 18 {
-            self.activity.remove(0);
+        self.activity.push(message);
+        self.draw()
+    }
+
+    pub fn warning(&mut self, message: &str) -> Result<()> {
+        self.activity.warning(message);
+        self.draw()
+    }
+
+    pub fn failed_check(&mut self, check: &crate::Check) {
+        let marker = self.activity.push_with_level(
+            ActivityLevel::Error,
+            format!("[{}] {}", check.id, check.message),
+        );
+        if let Some(phase) = check
+            .phase
+            .and_then(|label| self.steps.iter().position(|step| step.label == label))
+        {
+            let task = check.task.as_ref().and_then(|label| {
+                self.steps[phase]
+                    .tasks
+                    .iter()
+                    .position(|task| task == label)
+            });
+            self.markers.insert(marker, (phase, task));
+        }
+    }
+
+    pub fn show_error<T>(view: Option<&mut Self>, result: Result<T>) -> Result<T> {
+        if let (Some(view), Err(error)) = (view, &result) {
+            view.activity.push_with_level(
+                ActivityLevel::Error,
+                match &error.title {
+                    Some(title) => format!("{title}\n{}", error.message),
+                    None => error.message.clone(),
+                },
+            );
+            for (label, value) in super::format::error_context_fields(error) {
+                view.activity
+                    .push_with_level(ActivityLevel::Error, format!("{label}: {value}"));
+            }
+            // Preserve the command error even if the terminal can no longer display it.
+            let _ = view.fail_and_wait(format!("{} failed", view.section));
+        }
+        result
+    }
+
+    pub fn report(&mut self, update: Update<'_>) -> Result<()> {
+        match update {
+            Update::Phase(label) => {
+                if let Some(index) = self.steps.iter().position(|phase| phase.label == label) {
+                    self.select_phase(index);
+                } else {
+                    self.activity.push(label);
+                }
+            }
+            Update::Task { label, message } => {
+                if let Some(phase) = self.steps.get_mut(self.current) {
+                    if phase.tasks.last().is_none_or(|last| last != label) {
+                        phase.tasks.push(label.into());
+                    }
+                }
+                self.activity.start_task(message);
+                if let (Some(phase), Some(marker)) =
+                    (self.steps.get(self.current), self.activity.task)
+                {
+                    if let Some(task) = phase.tasks.len().checked_sub(1) {
+                        self.markers.insert(marker, (self.current, Some(task)));
+                    }
+                }
+            }
+            Update::TaskFinished {
+                warning: Some(message),
+            } => {
+                self.activity.finish_task(ActivityLevel::Warning);
+                self.activity.warning(message);
+            }
+            Update::TaskFinished { warning: None } => {
+                self.activity.finish_task(ActivityLevel::Done);
+            }
+            Update::Warning(message) => self.activity.warning(message),
+            Update::Detail(message) => self.activity.push(message),
         }
         self.draw()
     }
 
     pub fn advance(&mut self) -> Result<()> {
-        self.current = (self.current + 1).min(self.steps.len());
+        self.select_phase((self.current + 1).min(self.steps.len()));
         self.draw()
     }
 
-    pub fn complete(&mut self) -> Result<()> {
-        self.current = self.steps.len();
-        self.draw()
+    fn select_phase(&mut self, index: usize) {
+        if self.current == index {
+            return;
+        }
+        self.current = index;
+        if let Some(phase) = self.steps.get(index) {
+            self.activity.start_phase(&phase.label);
+            if let Some(marker) = self.activity.phase {
+                self.markers.insert(marker, (index, None));
+            }
+        } else {
+            self.activity.finish_phase(ActivityLevel::Done);
+        }
     }
 
     pub fn finish_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
-        self.current = self.steps.len();
+        self.select_phase(self.steps.len());
+        self.wait_for_close(status)
+    }
+
+    pub fn fail_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
+        self.failed = true;
+        if let Some(marker) = self
+            .activity
+            .messages
+            .iter()
+            .position(|(level, _)| *level == ActivityLevel::Error)
+        {
+            self.activity.jump_to_message(marker);
+            if let Some(&(phase, task)) = self.markers.get(&marker) {
+                self.inspected = Some(phase);
+                self.inspected_task = task;
+            }
+        }
+        self.activity.finish_phase(ActivityLevel::Error);
+        self.wait_for_close(status)
+    }
+
+    fn wait_for_close(&mut self, status: impl Into<String>) -> Result<()> {
         self.finished = Some(status.into());
+        self.activity.push_with_level(ActivityLevel::Plain, "");
+        self.activity
+            .push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
         self.draw()?;
         loop {
-            match self.tui.key()?.code {
-                KeyCode::F(10) => return Ok(()),
-                KeyCode::Null => self.draw()?,
+            match event::read()
+                .map_err(|error| err(2, format!("Cannot read terminal key: {error}")))?
+            {
+                Event::Key(key)
+                    if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press =>
+                {
+                    return Ok(())
+                }
+                Event::Key(key) if self.activity.scroll(key) => {
+                    self.follow_log_position();
+                    self.draw()?;
+                }
+                Event::Resize(_, _) => self.draw()?,
                 _ => {}
             }
         }
     }
+
+    fn follow_log_position(&mut self) {
+        let offset = self.activity.offset.unwrap_or(self.activity.last_offset);
+        let Some(row) = self.activity.rows.get(offset) else {
+            return;
+        };
+        if let Some((_, &(phase, task))) = self.markers.range(..=row.message_index).next_back() {
+            self.inspected = Some(phase);
+            self.inspected_task = task;
+        }
+    }
 }
 
-fn config_progress_panel(frame: &mut Frame<'_>, area: Rect, title: &str, accent: Color) -> Rect {
-    let panel = theme::config_panel(accent);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two progress panel regions");
-    frame.render_widget(
-        Paragraph::new(title).style(Style::default().fg(TEAL).add_modifier(Modifier::BOLD)),
-        heading,
-    );
-    content
-}
-
-fn render_config_progress(
+#[allow(clippy::too_many_arguments)]
+fn render_progress_columns(
     frame: &mut Frame<'_>,
     area: Rect,
-    steps: &[String],
+    rows: &[TreeRow],
+    selected: usize,
+    total: usize,
     current: usize,
-    activity: &[String],
+    activity: &mut ProgressActivity,
+    failed: bool,
 ) {
+    let [panels, _, indicator, _] = progress_regions(area);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -1056,56 +1302,195 @@ fn render_config_progress(
             Constraint::Length(2),
             Constraint::Min(1),
         ])
-        .split(area);
-    let left = config_progress_panel(frame, columns[0], "STEPS", TEAL);
-    let rows = steps
-        .iter()
-        .enumerate()
-        .map(|(index, step)| {
-            theme::item(
-                format!(
-                    "{} {step}",
-                    if index < current {
-                        "✓"
-                    } else if index == current {
-                        "●"
-                    } else {
-                        "○"
-                    }
-                ),
-                false,
-            )
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(List::new(rows), left);
+        .split(panels);
+    config_tree_list(
+        frame,
+        columns[0],
+        "STEPS",
+        rows,
+        selected,
+        true,
+        if failed { RED } else { TEAL },
+    );
+    render_activity_panel(frame, columns[2], activity, failed);
+    render_progress_indicator(frame, indicator, total, current, failed);
+}
 
-    let right_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(5),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(columns[2]);
-    let progress_area = config_progress_panel(frame, right_rows[0], "PROGRESS", TEAL);
+pub(super) fn render_source_progress(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    current: usize,
+    subjects: &[Vec<String>],
+    messages: &[String],
+) {
+    let total = subjects.len();
+    let mut rows = Vec::new();
+    let mut selected = None;
+    for (heading, prefix) in [
+        ("Marketplaces", "marketplace "),
+        ("Skills", "skill "),
+        ("Other sources", ""),
+    ] {
+        let mut entries = Vec::new();
+        for (index, labels) in subjects.iter().enumerate() {
+            for label in labels {
+                let name = if prefix.is_empty() {
+                    if label.starts_with("marketplace ") || label.starts_with("skill ") {
+                        None
+                    } else {
+                        Some(label.as_str())
+                    }
+                } else {
+                    label.strip_prefix(prefix)
+                };
+                if let Some(name) = name {
+                    entries.push((index, name));
+                }
+            }
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        rows.push(TreeRow::Expanded(heading.into()));
+        for (position, (index, name)) in entries.iter().enumerate() {
+            let marker = if index + 1 < current {
+                "✓"
+            } else if index + 1 == current {
+                "●"
+            } else {
+                "○"
+            };
+            if index + 1 == current && selected.is_none() {
+                selected = Some(rows.len());
+            }
+            rows.push(TreeRow::branch(
+                &format!("{marker} {name}"),
+                &[],
+                position + 1 == entries.len(),
+            ));
+        }
+    }
+    let mut activity = ProgressActivity::default();
+    for (heading, prefix) in [
+        ("Marketplaces", "marketplace "),
+        ("Skills", "skill "),
+        ("Other sources", ""),
+    ] {
+        let indices: Vec<_> = subjects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, labels)| {
+                labels
+                    .iter()
+                    .any(|label| {
+                        if prefix.is_empty() {
+                            !label.starts_with("marketplace ") && !label.starts_with("skill ")
+                        } else {
+                            label.starts_with(prefix)
+                        }
+                    })
+                    .then_some(index)
+            })
+            .collect();
+        if indices.is_empty() {
+            continue;
+        }
+        let level = if indices.iter().all(|index| index + 1 < current) {
+            ActivityLevel::Done
+        } else if indices.iter().any(|index| *index < current) {
+            ActivityLevel::Work
+        } else {
+            ActivityLevel::Info
+        };
+        activity.push_with_level(level, format!("Refresh {heading}"));
+    }
+    for (index, message) in messages.iter().enumerate() {
+        activity.push_with_level(
+            if index + 1 == current {
+                ActivityLevel::Work
+            } else {
+                ActivityLevel::Done
+            },
+            message,
+        );
+    }
+    render_progress_columns(
+        frame,
+        area,
+        &rows,
+        selected.unwrap_or(0),
+        total,
+        current.saturating_sub(1),
+        &mut activity,
+        false,
+    );
+}
+
+fn progress_regions(area: Rect) -> [Rect; 4] {
+    Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area)
+}
+
+// The progress layout includes the separator immediately above the footer.
+pub(super) fn progress_body(area: Rect) -> Rect {
+    Rect::new(area.x, area.y, area.width, area.height.saturating_add(1))
+}
+
+fn render_progress_indicator(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    steps: usize,
+    current: usize,
+    failed: bool,
+) {
+    let percent = (current.saturating_mul(100))
+        .checked_div(steps)
+        .unwrap_or(100)
+        .min(100) as u16;
     frame.render_widget(
         Gauge::default()
-            .gauge_style(Style::default().fg(LIME).bg(FOCUS))
-            .percent(if steps.is_empty() {
-                100
-            } else {
-                (current * 100 / steps.len()) as u16
-            }),
-        progress_area,
+            .gauge_style(
+                Style::default()
+                    .fg(if failed { RED } else { LIME })
+                    .bg(FOCUS),
+            )
+            .percent(percent),
+        area,
     );
-    let activity_area =
-        config_progress_panel(frame, right_rows[2], "ACTIVITY", theme::FOCUSED_BORDER);
-    frame.render_widget(
-        Paragraph::new(activity.join("\n"))
-            .style(Style::default().fg(TEXT))
-            .wrap(Wrap { trim: false }),
-        activity_area,
-    );
+}
+
+fn render_activity_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    activity: &mut ProgressActivity,
+    failed: bool,
+) {
+    let panel = theme::config_panel(if failed { RED } else { theme::FOCUSED_BORDER });
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let [heading, content] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+    config_heading(frame, heading, "ACTIVITY");
+    activity.render(frame, area, content);
+}
+
+#[cfg(test)]
+fn render_progress_output(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    steps: usize,
+    current: usize,
+    activity: &mut ProgressActivity,
+    failed: bool,
+) {
+    let [panels, _, indicator, _] = progress_regions(area);
+    render_activity_panel(frame, panels, activity, failed);
+    render_progress_indicator(frame, indicator, steps, current, failed);
 }
 
 fn rule_text(character: char, width: u16) -> String {
@@ -1161,7 +1546,7 @@ pub fn shell(
             Constraint::Length(3),
             Constraint::Length(2),
             Constraint::Min(5),
-            Constraint::Length(3),
+            Constraint::Length(4),
         ])
         .split(area);
     let inner = vertical[0];
@@ -1191,6 +1576,7 @@ pub fn shell(
                 concat!("·  version: ", env!("CARGO_PKG_VERSION"), "  "),
                 Style::default().fg(DIM),
             ),
+            Span::styled(format!("·  ● {status}  "), Style::default().fg(TEAL)),
             theme::badge(section.to_uppercase()),
         ]))
         .style(Style::default().bg(HEADER)),
@@ -1219,19 +1605,20 @@ pub fn shell(
     );
     let footer_inner = below_top_edge(vertical[3]);
     chrome_background(frame, vertical[3], FOOTER, false);
-    let foot_row = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(70), Constraint::Min(1)])
-        .split(footer_inner);
+    let [context, legend, _] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(footer_inner);
     frame.render_widget(
-        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
-        foot_row[0],
+        Paragraph::new(format!("Workspace  {workspace}"))
+            .style(Style::default().fg(TEXT).bg(FOOTER)),
+        context,
     );
     frame.render_widget(
-        Paragraph::new(format!("● {workspace}  ·  {status}"))
-            .alignment(ratatui::layout::Alignment::Right)
-            .style(Style::default().fg(TEAL).bg(FOOTER)),
-        foot_row[1],
+        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
+        legend,
     );
     vertical[2]
 }
@@ -1249,7 +1636,21 @@ fn footer_legend(keys: &str) -> Line<'_> {
         }
         let (key, action) = hint.split_once(' ').unwrap_or((hint, ""));
         hints.push(Span::styled(key, Style::default().fg(TEXT)));
-        hints.push(Span::styled(format!(" {action}"), Style::default().fg(DIM)));
+        let underline = (key == "F2" && action == "Save")
+            || (key == "F11" && action == "Refresh Metadata")
+            || (key == "F7" && action == "Add")
+            || (key == "F8" && action == "Delete");
+        hints.push(Span::styled(" ", Style::default().fg(DIM)));
+        if underline {
+            let (initial, rest) = action.split_at(1);
+            hints.push(Span::styled(
+                initial,
+                Style::default().fg(DIM).add_modifier(Modifier::UNDERLINED),
+            ));
+            hints.push(Span::styled(rest, Style::default().fg(DIM)));
+        } else {
+            hints.push(Span::styled(action, Style::default().fg(DIM)));
+        }
     }
     Line::from(hints)
 }
@@ -1271,6 +1672,23 @@ pub fn config_shell(
     workspace: &str,
     config_id: &str,
     status: &str,
+) -> Rect {
+    config_shell_with_metadata(frame, tool, keys, workspace, config_id, status, None)
+}
+
+pub(super) struct MetadataFooter<'a> {
+    pub updated: &'a str,
+    pub can_refresh: bool,
+}
+
+pub(super) fn config_shell_with_metadata(
+    frame: &mut Frame<'_>,
+    tool: &str,
+    keys: &str,
+    workspace: &str,
+    config_id: &str,
+    status: &str,
+    metadata: Option<MetadataFooter<'_>>,
 ) -> Rect {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
@@ -1298,27 +1716,52 @@ pub fn config_shell(
         .constraints([
             Constraint::Min(1),
             Constraint::Length(2),
-            Constraint::Length(14),
+            Constraint::Length(
+                (tool
+                    .chars()
+                    .count()
+                    .saturating_add(4)
+                    .max(if header_inner.width < 72 { 8 } else { 14 }) as u16)
+                    .min(header_inner.width.saturating_sub(3)),
+            ),
         ])
         .split(header_inner);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    let compact_header = header_parts[0].width < 45;
+    let mut branding = Vec::new();
+    if !compact_header {
+        branding.extend([
             Span::styled(
                 ">_ ",
                 Style::default().fg(LIME).add_modifier(Modifier::BOLD),
             ),
             Span::styled("│", Style::default().fg(LINE)),
             Span::raw("  "),
-            Span::styled(
-                "agentenv",
-                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                concat!("  ·  version: ", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(DIM),
-            ),
-        ]))
-        .style(Style::default().bg(CHROME)),
+        ]);
+    }
+    branding.extend([
+        Span::styled(
+            "agentenv",
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            if compact_header {
+                concat!(" · version: ", env!("CARGO_PKG_VERSION"))
+            } else {
+                concat!("  ·  version: ", env!("CARGO_PKG_VERSION"))
+            },
+            Style::default().fg(DIM),
+        ),
+        Span::styled(
+            if compact_header {
+                format!(" · ● {status}")
+            } else {
+                format!("  ·  ● {status}")
+            },
+            Style::default().fg(TEAL),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(Line::from(branding)).style(Style::default().bg(CHROME)),
         Rect::new(
             header_parts[0].x,
             header_parts[0].y.saturating_add(1),
@@ -1346,46 +1789,76 @@ pub fn config_shell(
 
     let footer_inner = below_top_edge(regions[4]).inner(ratatui::layout::Margin::new(1, 0));
     chrome_background(frame, regions[4], CHROME, false);
-    let footer_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(footer_inner);
+    let footer_rows: [Rect; 3] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(footer_inner);
+    let mut context = Vec::new();
+    if !workspace.is_empty() {
+        context.push(Span::styled("Workspace  ", Style::default().fg(DIM)));
+        context.push(Span::styled(
+            workspace.to_owned(),
+            Style::default().fg(TEXT),
+        ));
+    }
+    if !config_id.is_empty() {
+        if !context.is_empty() {
+            context.push(Span::styled("  ·  ", Style::default().fg(DIM)));
+        }
+        context.push(Span::styled("Config  ", Style::default().fg(DIM)));
+        context.push(Span::styled(
+            config_id.to_owned(),
+            Style::default().fg(TEXT),
+        ));
+    }
+    let mut context_area = footer_rows[0];
+    let mut legend_area = footer_rows[2];
+    if let Some(metadata) = metadata {
+        let updated = Line::styled(metadata.updated, Style::default().fg(DIM));
+        let width = (updated.width() as u16).min(context_area.width);
+        let updated_area = Rect::new(
+            context_area.right().saturating_sub(width),
+            context_area.y,
+            width,
+            context_area.height,
+        );
+        context_area.width = context_area.width.saturating_sub(width + 1);
+        frame.render_widget(
+            Paragraph::new(updated)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME)),
+            updated_area,
+        );
+        let refresh_label = "F11 Refresh Metadata";
+        let shortcut = if metadata.can_refresh {
+            footer_legend(refresh_label)
+        } else {
+            Line::styled(refresh_label, Style::default().fg(DIM))
+        };
+        let width = (shortcut.width() as u16).min(legend_area.width);
+        let shortcut_area = Rect::new(
+            legend_area.right().saturating_sub(width),
+            legend_area.y,
+            width,
+            legend_area.height,
+        );
+        legend_area.width = legend_area.width.saturating_sub(width + 1);
+        frame.render_widget(
+            Paragraph::new(shortcut)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(Style::default().bg(CHROME)),
+            shortcut_area,
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(context)).style(Style::default().bg(CHROME)),
+        context_area,
+    );
     frame.render_widget(
         Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
-        footer_rows[0],
-    );
-    let footer_parts = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(
-                (status.chars().count().saturating_add(3).min(48) as u16)
-                    .min(footer_inner.width / 2),
-            ),
-        ])
-        .split(footer_rows[2]);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Workspace  ", Style::default().fg(DIM)),
-            Span::styled(workspace.to_owned(), Style::default().fg(TEXT)),
-            Span::styled("  ·  Config  ", Style::default().fg(DIM)),
-            Span::styled(config_id.to_owned(), Style::default().fg(TEXT)),
-        ]))
-        .style(Style::default().bg(CHROME)),
-        footer_parts[0],
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("● ", Style::default().fg(TEAL)),
-            Span::styled(status.to_owned(), Style::default().fg(TEAL)),
-        ]))
-        .alignment(ratatui::layout::Alignment::Right)
-        .style(Style::default().bg(CHROME)),
-        footer_parts[1],
+        legend_area,
     );
     regions[2]
 }
@@ -1479,6 +1952,86 @@ pub(super) fn config_heading(frame: &mut Frame<'_>, area: Rect, title: &str) {
     );
 }
 
+fn choice_dialog(
+    frame: &mut Frame<'_>,
+    content: Rect,
+    title: &str,
+    question: &str,
+    choices: &[&str],
+    cursor: usize,
+) {
+    frame.render_widget(Clear, content);
+    frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
+    let width = 72.min(content.width.saturating_sub(4)).min(content.width);
+    let question_rows = wrap_diagnostic(question, usize::from(width.saturating_sub(4)))
+        .len()
+        .min(u16::MAX as usize) as u16;
+    let height = (u16::try_from(choices.len().saturating_add(5))
+        .unwrap_or(u16::MAX)
+        .saturating_add(question_rows))
+    .min(content.height.saturating_sub(2))
+    .min(content.height);
+    let dialog = Rect::new(
+        content.x + content.width.saturating_sub(width) / 2,
+        content.y + content.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(TEAL))
+        .padding(Padding::new(1, 1, 1, 1))
+        .style(Style::default().fg(TEXT).bg(PANEL));
+    let inner = block.inner(dialog);
+    frame.render_widget(block, dialog);
+    let content_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(question_rows.max(2)),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(inner);
+    frame.render_widget(
+        Paragraph::new(question)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(TEXT).bg(PANEL)),
+        content_rows[0],
+    );
+    let items = choices
+        .iter()
+        .copied()
+        .map(ListItem::new)
+        .collect::<Vec<_>>();
+    let mut state = ListState::default();
+    state.select(Some(cursor));
+    frame.render_stateful_widget(
+        List::new(items)
+            .highlight_symbol("▸ ")
+            .highlight_style(Style::default().fg(LIME).add_modifier(Modifier::BOLD))
+            .style(Style::default().fg(TEXT).bg(PANEL)),
+        content_rows[2],
+        &mut state,
+    );
+}
+
+pub(super) fn config_panel_body(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    accent: Color,
+) -> Rect {
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+    config_heading(frame, heading, title);
+    content
+}
+
 pub fn config_list(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1488,47 +2041,133 @@ pub fn config_list(
     focused: bool,
     accent: Color,
 ) {
-    config_list_with_tree(frame, area, title, items, selected, focused, accent, false);
+    render_config_list(
+        frame,
+        area,
+        title,
+        items
+            .iter()
+            .map(|item| (item.as_str(), String::new(), true)),
+        selected,
+        focused,
+        accent,
+    );
 }
 
-pub fn config_tree_list(
+pub fn config_workspace_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    entries: &[(String, String, bool)],
+    selected: usize,
+) {
+    let mut rows = Vec::new();
+    let mut selected_row = usize::MAX;
+    for (index, (name, id, active)) in entries.iter().enumerate() {
+        if index == selected {
+            selected_row = rows.len();
+        }
+        rows.push((name.clone(), true));
+        rows.push((format!("  ({id})"), false));
+        if *active && index + 1 < entries.len() {
+            rows.push((String::new(), false));
+        }
+    }
+    render_config_list(
+        frame,
+        area,
+        "WORKSPACES",
+        rows.iter()
+            .map(|(label, marker)| (label.as_str(), String::new(), *marker)),
+        selected_row,
+        true,
+        TEAL,
+    );
+}
+
+pub fn config_scrolled_details(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
-    items: &[String],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    config_list_with_tree(frame, area, title, items, selected, focused, accent, true);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn config_list_with_tree(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    items: &[String],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-    tree: bool,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let rows = items
+    fields: &[(String, String)],
+    offset: usize,
+) -> usize {
+    let content = config_panel_body(frame, area, title, theme::INSPECTOR_ACCENT);
+    let width = usize::from(content.width.saturating_sub(1)).max(1);
+    let lines = fields
         .iter()
+        .flat_map(|(label, value)| {
+            if label.is_empty() {
+                vec![Line::default()]
+            } else {
+                let label_width = key_column_width(fields).min(width / 2);
+                let prefix = format!("{} ", pad_label(label, label_width));
+                let value_width = width
+                    .saturating_sub(Span::raw(prefix.as_str()).width())
+                    .max(1);
+                wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, part)| {
+                        Line::from(vec![
+                            Span::styled(
+                                if index == 0 {
+                                    prefix.clone()
+                                } else {
+                                    " ".repeat(Span::raw(prefix.as_str()).width())
+                                },
+                                Style::default().fg(DIM),
+                            ),
+                            Span::styled(part, Style::default().fg(TEXT)),
+                        ])
+                    })
+                    .collect()
+            }
+        })
+        .collect::<Vec<_>>();
+    let max_offset = lines.len().saturating_sub(usize::from(content.height));
+    super::tui::render_text_viewport(frame, area, content, lines, offset);
+    max_offset
+}
+
+pub(super) fn config_tree_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: &[TreeRow],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    render_config_list(
+        frame,
+        area,
+        title,
+        items.iter().map(|item| {
+            (
+                item.label(),
+                item.prefix(),
+                !matches!(item, TreeRow::Expanded(_) | TreeRow::Separator),
+            )
+        }),
+        selected,
+        focused,
+        accent,
+    );
+}
+
+fn render_config_list<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: impl Iterator<Item = (&'a str, String, bool)>,
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    let content = config_panel_body(frame, area, title, accent);
+    let rows = items
         .enumerate()
-        .map(|(index, item)| {
+        .map(|(index, (item, prefix, show_marker))| {
             let selected_row = index == selected;
             let active = focused && selected_row;
             let color = if selected_row {
@@ -1536,32 +2175,22 @@ fn config_list_with_tree(
             } else {
                 theme::CONFIG_MUTED
             };
-            let branch = tree
-                .then(|| {
-                    ["  ├─ ", "  └─ "]
-                        .iter()
-                        .find_map(|prefix| item.strip_prefix(prefix).map(|name| (*prefix, name)))
-                })
-                .flatten();
-            let mut spans = vec![Span::styled(
-                if tree && item.starts_with("▾ ") {
-                    ""
-                } else if active {
-                    "▸ "
-                } else {
-                    "  "
-                },
-                Style::default().fg(if active { LIME } else { PANEL }),
-            )];
             let text_style = Style::default().fg(color).add_modifier(if selected_row {
                 Modifier::BOLD
             } else {
                 Modifier::empty()
             });
-            if let Some((prefix, name)) = branch {
-                spans.push(Span::styled(prefix.trim_start(), text_style));
-                spans.push(Span::styled(name, text_style));
-            } else if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
+            let mut spans = Vec::new();
+            if !prefix.is_empty() {
+                spans.push(Span::styled(prefix, text_style));
+            }
+            if show_marker {
+                spans.push(Span::styled(
+                    if active { "▸ " } else { "  " },
+                    Style::default().fg(if active { LIME } else { PANEL }),
+                ));
+            }
+            if let Some((prefix, marker, suffix)) = ["[✓]", "[ ]"]
                 .iter()
                 .find_map(|marker| item.split_once(marker).map(|(a, b)| (a, *marker, b)))
             {
@@ -1576,7 +2205,7 @@ fn config_list_with_tree(
                 ));
                 spans.push(Span::styled(suffix, text_style));
             } else {
-                spans.push(Span::styled(item.as_str(), text_style));
+                spans.push(Span::styled(item, text_style));
             }
             ListItem::new(Line::from(spans)).style(if selected_row {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -1587,321 +2216,22 @@ fn config_list_with_tree(
         .collect::<Vec<_>>();
     let mut state =
         ListState::default().with_selected((selected != usize::MAX).then_some(selected));
+    let count = rows.len();
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
         &mut state,
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 3],
-    rows: &[(String, String, String)],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-
-    let widths = column_widths(
-        &headers,
-        rows.iter().map(|(name, category, activation)| {
-            [name.as_str(), category.as_str(), activation.as_str()]
-        }),
-    );
-    let row_count = rows.len();
-    let rows = rows
-        .iter()
-        .map(|(name, category, activation)| {
-            Row::new([
-                Cell::from(name.as_str()),
-                Cell::from(category.as_str()),
-                Cell::from(activation.as_str()),
-            ])
-            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-    let viewport = content.height.saturating_sub(2) as usize;
-    config_scrollbar(
-        frame,
-        area,
-        content,
-        row_count.saturating_sub(viewport) + 1,
-        state.offset(),
-        viewport,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_activation_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 3],
-    rows: &[ActivationTableRow],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-
-    let widths = column_widths(
-        &headers,
-        rows.iter().map(|(active, _, second, third)| {
-            [
-                if *active { "[✓]" } else { "[ ]" },
-                second.as_str(),
-                third.as_str(),
-            ]
-        }),
-    );
-    let rows = rows
-        .iter()
-        .enumerate()
-        .map(|(index, (active, locked, second, third))| {
-            let status = if *active { "[✓]" } else { "[ ]" };
-            let status_color = if *active && *locked {
-                theme::ERROR
-            } else if *active {
-                LIME
-            } else {
-                theme::CONFIG_MUTED
-            };
-            Row::new([
-                Cell::from(status).style(Style::default().fg(status_color).bg(PANEL)),
-                Cell::from(second.as_str()),
-                Cell::from(third.as_str()),
-            ])
-            .style(
-                Style::default()
-                    .fg(if index == selected {
-                        TEXT
-                    } else {
-                        theme::CONFIG_MUTED
-                    })
-                    .bg(PANEL),
-            )
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn config_grid_table<const N: usize>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; N],
-    rows: &[[String; N]],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let mut headers = headers.map(str::to_owned);
-    headers[0] = format!("  {}", headers[0]);
-    let cells = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let mut cells = row.clone();
-            cells[0] = format!(
-                "{}{}",
-                if focused && index == selected {
-                    "▸ "
-                } else {
-                    "  "
-                },
-                cells[0]
-            );
-            cells
-        })
-        .collect::<Vec<_>>();
-    let widths = column_widths(
-        &headers.each_ref().map(String::as_str),
-        cells.iter().map(|row| row.each_ref().map(String::as_str)),
-    );
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let rows = cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, cells)| {
-            let row = Row::new(cells);
-            if focused && index == selected {
-                row.style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-            } else {
-                row
-            }
-        })
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let visible = content.height.saturating_sub(2) as usize;
-    let offset = if selected == usize::MAX {
-        0
-    } else {
-        selected.saturating_add(1).saturating_sub(visible.max(1))
-    };
-    let mut state = TableState::default().with_offset(offset);
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
-pub fn config_profile_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    rows: &[ActivationTableRow],
-    selected: usize,
-    focused: bool,
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let widths = column_widths(
-        &["STATUS", "MARKETPLACE", "NAME"],
-        rows.iter().map(|(active, _, market, name)| {
-            [
-                if *active { "[✓]" } else { "[ ]" },
-                market.as_str(),
-                name.as_str(),
-            ]
-        }),
-    );
-    let header = Row::new(["STATUS", "MARKETPLACE", "NAME"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let rows = rows
-        .iter()
-        .enumerate()
-        .map(|(index, (active, locked, market, name))| {
-            let status = if *active { "[✓]" } else { "[ ]" };
-            let color = if *active && *locked {
-                theme::ERROR
-            } else if *active {
-                LIME
-            } else {
-                theme::CONFIG_MUTED
-            };
-            Row::new([
-                Cell::from(status).style(Style::default().fg(color).bg(PANEL)),
-                Cell::from(market.as_str()),
-                Cell::from(name.as_str()),
-            ])
-            .style(
-                Style::default()
-                    .fg(if index == selected {
-                        TEXT
-                    } else {
-                        theme::CONFIG_MUTED
-                    })
-                    .bg(PANEL),
-            )
-        })
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(1)
-        .highlight_symbol(if focused { "▸ " } else { "  " })
-        .row_highlight_style(Style::default().add_modifier(Modifier::BOLD))
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
-fn detail_label_width(rows: &[(String, String)], width: usize) -> usize {
-    key_column_width(rows).min(width.saturating_sub(2))
+    if count > usize::from(content.height) {
+        config_scrollbar(
+            frame,
+            area,
+            content,
+            count,
+            state.offset(),
+            usize::from(content.height),
+        );
+    }
 }
 
 pub fn config_skill_details(
@@ -1918,14 +2248,7 @@ pub fn config_skill_details(
     } else {
         theme::INSPECTOR_ACCENT
     };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(0)])
-        .areas(inner);
-    config_heading(frame, heading, title);
+    let content = config_panel_body(frame, area, title, accent);
     let mut lines = fields
         .iter()
         .enumerate()
@@ -1967,260 +2290,15 @@ pub fn config_skill_details(
     );
 }
 
-pub fn config_readonly_hooks(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    rows: &[(String, String)],
-    selected: usize,
-    focused: bool,
-) {
-    let accent = if focused {
-        TEAL
-    } else {
-        theme::INSPECTOR_ACCENT
-    };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, "PLUGIN HOOKS");
-    let widths = column_widths(
-        &["EVENT", "HOOK"],
-        rows.iter()
-            .map(|(event, hook)| [event.as_str(), hook.as_str()]),
-    );
-    let header = Row::new(["EVENT", "HOOK"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(
-        rows.iter()
-            .map(|(event, hook)| Row::new([event.as_str(), hook.as_str()])),
-        widths,
-    )
-    .header(header)
-    .column_spacing(2)
-    .highlight_symbol(if focused { "▸ " } else { "  " })
-    .row_highlight_style(Style::default().fg(TEXT).add_modifier(Modifier::BOLD))
-    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let mut state =
-        TableState::default().with_selected((selected != usize::MAX).then_some(selected));
-    frame.render_stateful_widget(table, content, &mut state);
-}
-
 pub fn config_detail_table(
     frame: &mut Frame<'_>,
     area: Rect,
     title: &str,
     rows: &[(String, String)],
 ) {
-    let block = theme::config_panel(theme::INSPECTOR_ACCENT);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let label_width = detail_label_width(rows, content.width as usize);
-    let value_width = (content.width as usize)
-        .saturating_sub(label_width + 1)
-        .max(1);
-    let mut lines = Vec::new();
-    for (key, value) in rows {
-        let wrapped = wrap_diagnostic(if value.is_empty() { "—" } else { value }, value_width);
-        for (index, line) in wrapped.into_iter().enumerate() {
-            let label = if index == 0 { key.as_str() } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("{} ", pad_label(label, label_width)),
-                    Style::default().fg(theme::TEXT),
-                ),
-                Span::raw(line),
-            ]));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)),
-        content,
-    );
-}
-
-pub fn config_key_value_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    rows: &[(String, String)],
-    accent: Color,
-) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
-    let widths = column_widths(
-        &["SETTING", "VALUE"],
-        rows.iter()
-            .map(|(key, value)| [key.as_str(), value.as_str()]),
-    );
-    let header = Row::new(["SETTING", "VALUE"])
-        .style(
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let rows = rows
-        .iter()
-        .map(|(key, value)| Row::new([key.as_str(), value.as_str()]))
-        .collect::<Vec<_>>();
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    frame.render_widget(table, content);
-}
-
-/// Render a settings form with an optional leading setting and an add action.
-#[allow(clippy::too_many_arguments)]
-pub fn config_settings_table(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    headers: [&str; 2],
-    rows: &[[String; 2]],
-    leading: Option<(&str, &str)>,
-    add_action: Option<&str>,
-    selected: usize,
-    focused: bool,
-) {
-    let accent = if focused {
-        TEAL
-    } else {
-        theme::INSPECTOR_ACCENT
-    };
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(0)])
-        .areas(inner);
-    config_heading(frame, heading, title);
-    let leading_count = usize::from(leading.is_some());
-    let leading_height = if leading.is_some() { 2 } else { 0 };
-    let action_height = if add_action.is_some() { 2 } else { 0 };
-    let table_height = (rows.len() + 2).min(u16::MAX as usize) as u16;
-    let available = content
-        .height
-        .saturating_sub(leading_height + action_height);
-    let [lead, table_area, action_area] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(leading_height),
-            Constraint::Length(table_height.min(available)),
-            Constraint::Min(0),
-        ])
-        .areas(content);
-    let selected_style = theme::selected_style();
-    if let Some((label, value)) = leading {
-        let active = focused && selected == 0;
-        let line = Line::from(vec![
-            Span::raw(if active { "▸ " } else { "  " }),
-            Span::raw(aligned_rows(&[(label, value)]).remove(0)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(if active {
-                selected_style
-            } else {
-                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-            }),
-            lead,
-        );
-    }
-    let row_index = selected.checked_sub(leading_count);
-    let cells = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let active = focused && row_index == Some(index);
-            [
-                format!("{}{}", if active { "▸ " } else { "  " }, row[0]),
-                row[1].clone(),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let headers = [format!("  {}", headers[0]), headers[1].to_owned()];
-    let widths = column_widths(
-        &headers.each_ref().map(String::as_str),
-        cells.iter().map(|row| row.each_ref().map(String::as_str)),
-    );
-    let table_rows = cells
-        .into_iter()
-        .enumerate()
-        .map(|(index, cells)| {
-            Row::new(cells).style(if focused && row_index == Some(index) {
-                selected_style
-            } else {
-                Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-            })
-        })
-        .collect::<Vec<_>>();
-    let header = Row::new(headers)
-        .style(
-            Style::default()
-                .fg(TEXT)
-                .bg(PANEL)
-                .add_modifier(Modifier::BOLD),
-        )
-        .bottom_margin(1);
-    let table = Table::new(table_rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
-    let visible = table_area.height.saturating_sub(2) as usize;
-    let offset = row_index.map_or(0, |index| {
-        index
-            .saturating_add(1)
-            .saturating_sub(visible.max(1))
-            .min(rows.len().saturating_sub(visible))
-    });
-    let mut state = TableState::default().with_offset(offset);
-    frame.render_stateful_widget(table, table_area, &mut state);
-    if let Some(action) = add_action {
-        if action_area.height > 1 {
-            let active = focused && selected == rows.len() + leading_count;
-            let line = format!("{}{}", if active { "▸ " } else { "  " }, action);
-            let line_area = Rect::new(action_area.x, action_area.y + 1, action_area.width, 1);
-            frame.render_widget(
-                Paragraph::new(line).style(if active {
-                    selected_style
-                } else {
-                    Style::default().fg(theme::CONFIG_MUTED).bg(PANEL)
-                }),
-                line_area,
-            );
-        }
-    }
+    let width = usize::from(area.width.saturating_sub(2));
+    super::field_panel::DetailFields::new(rows, width, false, None)
+        .render(frame, area, title, None);
 }
 
 /// Draw the scrollbar in the panel's right padding.
@@ -2247,10 +2325,37 @@ pub fn config_scrollbar(
         .thumb_style(thumb_style)
         .begin_style(thumb_style)
         .end_style(thumb_style);
-    let mut state = ScrollbarState::new(length.max(1))
-        .position(position.min(length.saturating_sub(1)))
+    let positions = length.saturating_sub(viewport) + 1;
+    let mut state = ScrollbarState::new(positions)
+        .position(position.min(positions - 1))
         .viewport_content_length(viewport.max(1));
     frame.render_stateful_widget(scrollbar, area, &mut state);
+}
+
+pub(super) fn render_text_viewport(
+    frame: &mut Frame<'_>,
+    panel: Rect,
+    content: Rect,
+    lines: Vec<Line<'_>>,
+    offset: usize,
+) {
+    let count = lines.len();
+    let height = usize::from(content.height);
+    let offset = offset.min(count.saturating_sub(height));
+    frame.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(offset)
+                .take(height)
+                .collect::<Vec<_>>(),
+        )
+        .style(Style::default().fg(TEXT).bg(PANEL)),
+        content,
+    );
+    if count > height {
+        config_scrollbar(frame, panel, content, count, offset, height);
+    }
 }
 
 pub fn config_path_settings(frame: &mut Frame<'_>, area: Rect, relative: &str, resolved: &str) {
@@ -2286,17 +2391,7 @@ pub fn config_text(
     lines: &[String],
     accent: Color,
 ) {
-    let block = theme::config_panel(accent);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [heading, content] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner)
-        .as_ref()
-        .try_into()
-        .expect("two regions");
-    config_heading(frame, heading, title);
+    let content = config_panel_body(frame, area, title, accent);
     frame.render_widget(
         Paragraph::new(lines.join("\n"))
             .wrap(ratatui::widgets::Wrap { trim: false })
@@ -2375,11 +2470,22 @@ pub fn config_browser(
         );
     }
     let mut state = ListState::default().with_selected(focused.then_some(selected_row));
+    let count = rows.len();
     frame.render_stateful_widget(
         List::new(rows).style(Style::default().bg(PANEL)),
         content,
         &mut state,
     );
+    if count > usize::from(content.height) {
+        config_scrollbar(
+            frame,
+            area,
+            content,
+            count,
+            state.offset(),
+            usize::from(content.height),
+        );
+    }
 }
 
 pub fn config_information(
@@ -2741,6 +2847,27 @@ mod terminal_event_tests {
             Some(KeyCode::Enter)
         );
     }
+
+    #[test]
+    fn save_shortcut_and_legend_use_the_same_action() {
+        let key = actionable_key(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )))
+        .unwrap();
+        assert_eq!(key.code, KeyCode::F(2));
+        assert_eq!(key.modifiers, KeyModifiers::NONE);
+        for (hint, initial) in [
+            ("F2 Save", "S"),
+            ("F11 Refresh Metadata", "R"),
+            ("F7 Add", "A"),
+            ("F8 Delete", "D"),
+        ] {
+            let legend = footer_legend(hint);
+            assert!(legend.spans.iter().any(|span| span.content == initial
+                && span.style.add_modifier.contains(Modifier::UNDERLINED)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2761,6 +2888,211 @@ mod settings_layout_tests {
 
     fn row_with(lines: &[String], text: &str) -> usize {
         lines.iter().position(|line| line.contains(text)).unwrap()
+    }
+
+    #[test]
+    fn progress_expands_the_active_phase_and_keeps_its_current_task_selected() {
+        let steps = [
+            ProgressPhase {
+                label: "Refresh sources".into(),
+                tasks: vec!["marketplace Team Tools".into(), "skill review".into()],
+            },
+            ProgressPhase {
+                label: "Configure agents".into(),
+                tasks: vec!["Prepare Codex".into()],
+            },
+        ];
+        let (rows, selected) = progress_rows(&steps, 0, None, false);
+        assert_eq!(selected, 2);
+        assert!(matches!(&rows[0], TreeRow::Expanded(label) if label == "● Refresh sources"));
+        assert_eq!(
+            rows[1],
+            TreeRow::branch("✓ marketplace Team Tools", &[], false)
+        );
+        assert_eq!(rows[selected], TreeRow::branch("● skill review", &[], true));
+        assert_eq!(rows[3].label(), "○ Configure agents");
+
+        let (rows, selected) = progress_rows(&steps, steps.len(), Some(0), false);
+        assert_eq!(selected, 0);
+        assert_eq!(rows[2].label(), "✓ skill review");
+        assert_eq!(rows[3].label(), "✓ Configure agents");
+
+        let (rows, selected) = progress_rows(&steps, 0, None, true);
+        assert_eq!(rows[0].label(), "✗ Refresh sources");
+        assert_eq!(rows[selected].label(), "✗ skill review");
+        assert_eq!(rows[3].label(), "○ Configure agents");
+    }
+
+    #[test]
+    fn progress_indicator_spans_both_panels_with_one_row_of_padding() {
+        let [panels, above, indicator, below] = progress_regions(Rect::new(2, 4, 100, 20));
+        assert_eq!(panels, Rect::new(2, 4, 100, 17));
+        assert_eq!(above, Rect::new(2, 21, 100, 1));
+        assert_eq!(indicator, Rect::new(2, 22, 100, 1));
+        assert_eq!(below, Rect::new(2, 23, 100, 1));
+    }
+
+    #[test]
+    fn progress_scrolls_logs_with_or_without_shift() {
+        let mut activity = ProgressActivity::default();
+        for i in 0..20 {
+            activity.push(format!("Activity {i}"));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
+            .unwrap();
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        let first = activity.offset;
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
+        assert_eq!(activity.offset, first.map(|offset| offset - 1));
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert!(!activity.scroll(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn progress_jumps_to_message_after_wrapping() {
+        let mut activity = ProgressActivity::default();
+        for i in 0..15 {
+            activity.push(format!("Activity {i}"));
+        }
+        let error = activity.push_with_level(ActivityLevel::Error, "Codex failure");
+        for i in 0..15 {
+            activity.push(format!("Later {i}"));
+        }
+        activity.jump_to_message(error);
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, true))
+            .unwrap();
+        assert!(lines(&terminal)[3].contains("Codex failure"));
+    }
+
+    #[test]
+    fn progress_renders_errors_and_warnings_with_distinct_severity() {
+        let mut activity = ProgressActivity::default();
+        activity.warning("Cached source used");
+        activity.push_with_level(ActivityLevel::Error, "Source unavailable");
+        activity.push_with_level(ActivityLevel::Error, "Next: Verify the configured source");
+        let mut terminal = Terminal::new(TestBackend::new(50, 11)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 2, 1, &mut activity, true))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 3)].fg, theme::STATUS_YELLOW);
+        assert_eq!(buffer[(2, 4)].fg, RED);
+        assert!(buffer[(2, 5)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn progress_updates_status_in_place_and_aligns_wrapped_messages() {
+        let mut activity = ProgressActivity::default();
+        let mut terminal = Terminal::new(TestBackend::new(50, 16)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, activity: &mut ProgressActivity| {
+            terminal
+                .draw(|frame| render_progress_output(frame, frame.area(), 2, 0, activity, false))
+                .unwrap();
+            lines(terminal)
+        };
+        activity.start_phase("Refresh sources");
+        activity.start_task("Fetch marketplace");
+        let working = render(&mut terminal, &mut activity);
+        assert_eq!(
+            working[3].trim_matches([' ', '│']),
+            "[WORK ] Refresh sources"
+        );
+        assert_eq!(
+            working[4].trim_matches([' ', '│']),
+            "[WORK ] Fetch marketplace"
+        );
+
+        activity.finish_task(ActivityLevel::Done);
+        activity.start_task("Fetch skill");
+        activity.finish_task(ActivityLevel::Warning);
+        activity.warning("Cached source used\nNext: Check the configured Git reference.");
+        activity.start_phase("Verify workspace");
+        activity.start_task("Check generated settings");
+        activity.finish_phase(ActivityLevel::Error);
+        let finished = render(&mut terminal, &mut activity);
+        assert!(finished[3].contains("[WARN ] Refresh sources"));
+        assert!(finished[4].contains("[DONE ] Fetch marketplace"));
+        assert!(finished[5].contains("[WARN ] Fetch skill"));
+        assert!(finished[6].contains("[WARN ] Cached source used"));
+        assert_eq!(finished[6].find("Cached"), finished[7].find("Next:"));
+        assert!(!finished[7].contains("[WARN ]"));
+        assert!(finished
+            .iter()
+            .any(|row| row.contains("[ERROR] Verify workspace")));
+        assert!(finished
+            .iter()
+            .any(|row| row.contains("[ERROR] Check generated settings")));
+        assert!(finished.iter().all(|row| !row.contains("[WORK ]")));
+    }
+
+    #[test]
+    fn finished_progress_scrolls_through_all_activity_and_back_to_the_prompt() {
+        let mut activity = ProgressActivity::default();
+        for i in 1..=24 {
+            activity.push(format!("Activity {i}"));
+        }
+        activity.push_with_level(ActivityLevel::Plain, "");
+        activity.push_with_level(ActivityLevel::Plain, FINISHED_PROMPT);
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(39, 3)].symbol(), "↑");
+        assert_eq!(buffer[(39, 6)].symbol(), "↓");
+        let rows = lines(&terminal);
+        assert!(rows[4].contains("Activity 24"));
+        assert!(rows[5][..39].trim().is_empty());
+        assert!(rows[6].contains(FINISHED_PROMPT));
+
+        assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        for _ in 0..24 {
+            assert!(activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
+        }
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
+            .unwrap();
+        let rows = lines(&terminal);
+        assert!(rows[3].contains("Activity 1"));
+        assert!(rows[6].contains("Activity 4"));
+
+        for _ in 0..24 {
+            assert!(activity.scroll(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)));
+        }
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 1, &mut activity, false))
+            .unwrap();
+        assert!(lines(&terminal)[6].contains(FINISHED_PROMPT));
+    }
+
+    #[test]
+    fn progress_output_uses_the_inner_width_and_keeps_a_scrolled_view_on_new_output() {
+        let mut activity = ProgressActivity::default();
+        activity.push("x".repeat(37 - ACTIVITY_STATUS_WIDTH));
+        for i in 2..=6 {
+            activity.push(format!("Activity {i}"));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(40, 11)).unwrap();
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
+            .unwrap();
+        assert!(lines(&terminal)[6].contains("Activity 6"));
+
+        for _ in 0..2 {
+            activity.scroll(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        }
+        activity.push("New output");
+        terminal
+            .draw(|frame| render_progress_output(frame, frame.area(), 1, 0, &mut activity, false))
+            .unwrap();
+        let rows = lines(&terminal);
+        assert_eq!(rows[3].matches('x').count(), 37 - ACTIVITY_STATUS_WIDTH);
+        assert!(rows[4].contains("Activity 2"));
+        assert!(rows[6].contains("Activity 4"));
     }
 
     fn assert_compact_table(
@@ -2801,7 +3133,10 @@ mod settings_layout_tests {
                 );
             }
             for (index, expected) in column_widths.iter().enumerate() {
-                assert_eq!(positions[index + 1] - positions[index], expected + spacing);
+                assert_eq!(
+                    positions[index + 1] - positions[index],
+                    expected + 1 + spacing
+                );
             }
         }
     }
@@ -3096,9 +3431,9 @@ mod chrome_border_tests {
                     frame.area(),
                     "PROJECT PATHS",
                     &[
-                        "▾ frontend/".into(),
-                        "  ├─ Profiles".into(),
-                        "  └─ Skills".into(),
+                        TreeRow::Expanded("frontend/".into()),
+                        TreeRow::branch("Profiles", &[], false),
+                        TreeRow::branch("Skills", &[], true),
                     ],
                     1,
                     true,
@@ -3108,9 +3443,9 @@ mod chrome_border_tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 3)].symbol(), "▾");
-        assert_eq!(buffer[(2, 4)].symbol(), "▸");
-        assert_eq!(buffer[(4, 4)].symbol(), "├");
-        assert_eq!(buffer[(4, 5)].symbol(), "└");
+        assert_eq!(buffer[(2, 4)].symbol(), "├");
+        assert_eq!(buffer[(4, 4)].symbol(), "▸");
+        assert_eq!(buffer[(2, 5)].symbol(), "└");
     }
 
     #[test]
@@ -3195,6 +3530,110 @@ mod chrome_border_tests {
         assert_eq!(buffer[(0, 2)].bg, FOCUS);
         assert_eq!(buffer[(39, 7)].bg, FOCUS);
         assert_eq!(buffer[(0, 0)].bg, FOCUS);
+    }
+
+    #[test]
+    fn refresh_and_updated_timestamp_share_the_right_edge_of_the_footer() {
+        let updated = "Updated: 2024-01-02 03:04:05 UTC";
+        let shortcut = "F11 Refresh Metadata";
+        for (width, can_refresh) in [(100, true), (50, false)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            terminal
+                .draw(|frame| {
+                    config_shell_with_metadata(
+                        frame,
+                        "config",
+                        "Tab Pages  ·  Enter Select  ·  F2 Save  ·  F10 Exit",
+                        "Workspace",
+                        "sample",
+                        "Ready",
+                        Some(MetadataFooter {
+                            updated,
+                            can_refresh,
+                        }),
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            for (y, label) in [(27, shortcut), (25, updated)] {
+                let rendered = row(y);
+                let position = rendered
+                    .find(label)
+                    .map(|offset| rendered[..offset].chars().count());
+                assert_eq!(position, Some(usize::from(width) - 2 - label.len()));
+                assert!(rendered.trim_end().ends_with(label));
+            }
+            assert!(row(27).trim_start().starts_with("Tab Pages"));
+            assert!(row(25).contains("Workspace"));
+            assert!(row(2).contains("version:"), "{}", row(2));
+            if width >= 100 {
+                assert!(row(2).contains("● Ready"), "{}", row(2));
+            }
+        }
+    }
+
+    #[test]
+    fn source_refresh_shows_all_planned_sources_and_current_step() {
+        let subjects = vec![
+            vec!["marketplace tools".into()],
+            vec!["skill review".into()],
+            vec!["skill testing".into()],
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_source_progress(
+                    frame,
+                    frame.area(),
+                    2,
+                    &subjects,
+                    &[
+                        "Inspect marketplace tools".into(),
+                        "Fetch skill review".into(),
+                    ],
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..20)
+            .flat_map(|y| (0..120).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol())
+            .collect();
+        assert!(screen.contains("Marketplaces"));
+        assert!(screen.contains("Skills"));
+        assert!(screen.contains("[DONE ] Refresh Marketplaces"));
+        assert!(screen.contains("[WORK ] Refresh Skills"));
+        assert!(screen.contains("✓ tools"));
+        assert!(screen.contains("● review"));
+        assert!(screen.contains("○ testing"));
+        assert!(screen.contains("Inspect marketplace tools"));
+        assert!(screen.contains("Fetch skill review"));
+        assert!(!screen.contains("Source 2 of 3"));
+    }
+
+    #[test]
+    fn workspace_load_header_is_boxed_at_right_without_footer_context() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                config_shell(frame, "WORKSPACE LOAD", "Esc Exit", "", "", "2 workspaces");
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..30)
+            .map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        assert!(rows.iter().any(
+            |row| row.find("WORKSPACE LOAD").is_some_and(|index| index > 75) && row.contains('│')
+        ));
+        assert!(!rows
+            .iter()
+            .any(|row| row.contains("Workspace  ") || row.contains("Config  ")));
     }
 
     #[test]

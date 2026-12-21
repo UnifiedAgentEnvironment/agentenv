@@ -1,10 +1,12 @@
-use super::table_layout::aligned_rows;
+use super::field_panel::agent_controls;
+use super::selection::checkbox;
 use super::text_editor::{render_text_panel, TextEditor};
+use super::tree::TreeRow;
 use super::tui;
 use crate::config::{agent_directory, read_agent_file};
 use crate::{err, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::Frame;
 use serde_yaml::Value;
 use std::path::{Path, PathBuf};
@@ -25,9 +27,7 @@ impl AgentHandler for Codex {
     const SETTINGS: &'static str = "config.toml";
 
     fn validate_settings(text: &str) -> std::result::Result<(), String> {
-        text.parse::<toml_edit::DocumentMut>()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        crate::profiles::validate_native_settings(Self::ID, text)
     }
 }
 
@@ -39,13 +39,7 @@ impl AgentHandler for ClaudeCode {
     const SETTINGS: &'static str = "settings.json";
 
     fn validate_settings(text: &str) -> std::result::Result<(), String> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if value.is_object() {
-            Ok(())
-        } else {
-            Err("Claude Code settings must contain a JSON object".into())
-        }
+        crate::profiles::validate_native_settings(Self::ID, text)
     }
 }
 
@@ -201,12 +195,7 @@ impl AgentSettings {
     pub fn table_rows(&self, yaml: &Value) -> Vec<[String; 2]> {
         self.drafts
             .iter()
-            .map(|draft| {
-                [
-                    draft.label.to_owned(),
-                    if draft.active(yaml) { "[✓]" } else { "[ ]" }.into(),
-                ]
-            })
+            .map(|draft| [draft.label.to_owned(), checkbox(draft.active(yaml)).into()])
             .collect()
     }
 
@@ -335,22 +324,17 @@ impl AgentSettings {
         let [navigation, detail] = areas;
         let mut rows: Vec<_> = sections
             .iter()
-            .map(|section| (*section).to_owned())
+            .map(|section| TreeRow::Root((*section).to_owned()))
             .collect();
         let agents_row = sections
             .iter()
             .position(|label| *label == "Agents")
             .expect("Agents section");
-        rows[agents_row] = "▾ Agents".into();
+        rows[agents_row] = TreeRow::Expanded("Agents".into());
         for (index, agent) in self.drafts.iter().enumerate() {
-            let branch = if index + 1 == self.drafts.len() {
-                "└─"
-            } else {
-                "├─"
-            };
             rows.insert(
                 agents_row + 1 + index,
-                format!("  {branch} {}", agent.label),
+                TreeRow::branch(agent.label, &[], index + 1 == self.drafts.len()),
             );
         }
         tui::config_tree_list(
@@ -367,45 +351,22 @@ impl AgentSettings {
             },
         );
         let agent = &self.drafts[menu.selected];
-        let fields = aligned_rows(&[
-            (
-                "Activate",
-                if agent.active(yaml) { "[✓]" } else { "[ ]" }.to_owned(),
-            ),
-            ("Instructions", agent.documents[0].filename.to_string()),
-            ("Settings", agent.documents[1].filename.to_string()),
-        ]);
-        let rows = [
-            fields[0].clone(),
-            String::new(),
-            fields[1].clone(),
-            fields[2].clone(),
-        ];
-        let areas = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(10),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .split(detail);
-        tui::config_list(
+        let preview = agent_controls(
             frame,
-            areas[0],
+            detail,
             agent.label,
-            &rows,
-            menu.field + usize::from(menu.field > 0),
+            &[
+                ("Activate", checkbox(agent.active(yaml))),
+                ("Instructions", agent.documents[0].filename),
+                ("Settings", agent.documents[1].filename),
+            ],
+            menu.field,
             menu.fields_focused && menu.editor.is_none(),
-            if menu.fields_focused && menu.editor.is_none() {
-                tui::TEAL
-            } else {
-                crate::ui::theme::INSPECTOR_ACCENT
-            },
         );
         let document = &agent.documents[menu.document];
         render_text_panel(
             frame,
-            areas[2],
+            preview,
             document.filename,
             &document.text,
             &mut menu.offset,

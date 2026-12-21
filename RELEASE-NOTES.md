@@ -1,5 +1,51 @@
 # AgentEnv – Release Notes
 
+## 2.1 – AgentEnv release
+
+The 2.1 release ships AgentEnv 2.1.0. It continues to use the `uae@v2` configuration contract and JSON and workspace schema version `2.0.0`. V1 configurations still require migration as described in the 2.0 notes below.
+
+### Marketplace configuration
+
+- Run `agentenv config --marketplace DIR` to edit `.agentenv/marketplace.yaml` and its profiles in a dedicated two-tab editor. Configure profile paths, information, agent files, command rules, and AI and Git hooks.
+- Move Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared profile `AGENTS.md` snippets to `agents/<agent-id>/` beside the relevant `profile.yaml`. Use a forced profile for shared defaults. Apply merges settings from forced and root-selected profiles before project settings, and reports skipped path-only settings.
+- Edit catalog and profile values inline, use a multiline editor for the profile description, and reorder profiles, command rules, and hooks. The editor keeps changes in a draft, detects external edits before saving, and preserves files when a profile declaration is removed.
+- Skip AgentEnv profile discovery when a Marketplace contains no `.agentenv/marketplace.yaml`. Doctor reports the omission, and native plugin integration can continue.
+
+### Native hooks and command rules
+
+- Configure selected Codex and Claude Code hooks from the same project selections. Apply writes Codex hook definitions and matching trust state to `.codex/` and merges Claude hook groups into both the target `.claude/settings.json` and the managed Claude home. Native workspace trust and managed policy still apply.
+- Validate managed hook configuration before launch, reconcile only owned entries, and surface unsupported mappings or drift in Apply and Doctor.
+- Wrap long command rules and hook commands while editing a single logical line. Manage Marketplace profile rules in the Marketplace editor and keep optional-rule approval in the project editor.
+
+### Workspace and progress
+
+- Open the full workspace selector from `agentenv workspace` and `agentenv workspace load` even when only one workspace is available. The active workspace appears above a blank separator and the remaining workspaces. Enter confirms loading. Scripts can load directly by supplying a directory or ID.
+- Show process phases and substeps for Apply, Doctor, Workspace Load, and Workspace Cleanup. The activity log uses an aligned status column and updates running rows in place to show success, warnings or errors. Up/Down scrolls the log, and completed process views and reports for Workspace Unload and Upgrade close on Enter.
+- Apply Single Repository and local Dual Repository projects without Git. Git exclusions and hooks are skipped with a warning while other files and agent settings are configured.
+
+### Source refresh and TUI
+
+- Browse cached Marketplace and skill metadata in the project editor. Refresh on demand with F11 or Ctrl+R and see the last successful refresh time in the footer.
+- Refresh configured sources before Apply. Use a verified local source or an existing native Marketplace registration where applicable if a fetch fails. Apply stops before modifying the checkout if a required source is missing.
+- Share navigation, browsers, and input controls across the project and Marketplace editors. Keep an extra space in content-sized table columns and let the last column fill the available width.
+
+### TUI refinements
+
+- Use the same header and footer across views. Show operation status beside the version, workspace and config IDs in the footer, and mark modified configs explicitly.
+- Show the metadata refresh time as `Updated:` and place `F11 Refresh Metadata` at the right edge. Ctrl+R remains available without appearing in the legend.
+- Save with F2 or Ctrl+S without leaving the editor. Show Add and Delete only when available, support Ctrl+A and Ctrl+D, and underline the shortcut letters in the legend. F10 and Ctrl+C remain available for exit.
+- Prepopulate refresh phases, separate Marketplace and skill updates, and log each source by name. Keep the progress indicator on its own full-width row with spacing below the panels.
+- Show workspace names with IDs below in the selector. Display layout, resolved paths, repository details, documentation settings, agents and configured paths in the scrollable details panel. Exit the selector with Esc.
+- Add the `git-commit` and `security-review` development skills and document build, verification, design and commit practices in `AGENTS.md`.
+
+### Fixes
+
+- Keep process-log scrolling independent of menu navigation. Follow log markers to highlight the corresponding phase and substep, including diagnostic failures.
+- Use the project name in Apply, falling back to the ID when the name is missing or blank.
+- Apply command rules from path-selected profiles at project root and report the activation as INFO. Optional root-selected allows still require explicit approval.
+- Preserve the Marketplace editor draft after saving so further edits can be saved without reopening it.
+- Render progress below the activity and navigation panels in both process views and metadata refresh.
+
 ## 2.0 – AgentEnv release
 
 AgentEnv 2.0 introduces the `uae@v2` project contract, flexible repository layouts, and portable command rules for Codex and Claude Code.
@@ -36,7 +82,7 @@ Back up the configuration and selections first. Review the [V2 configuration gui
 - Declare `project.commandRules` in the project manifest or `commandRules` in a Marketplace profile. Rules support `allow`, `ask`, and `deny`, optional agent filters, and an optional justification. Omitting the filter applies a rule to all configured agents.
 - Rules use literal command prefixes with an optional trailing `*`. Validation rejects unsupported shell syntax and `project.paths[].commandRules`.
 - Edit project rules in **Path Configuration → / (global) → Command Rules**. Add, edit, or remove rules and configure their decisions and agents. Profile rules appear under **Profiles → Hooks / Command Rules**.
-- Forced and root-selected profiles contribute rules. Optional-profile `allow` rules require explicit per-rule approval in the configuration editor. Changed rules require new approval. Optional `ask` and `deny` rules apply without approval. Path-only rules are skipped and reported.
+- Forced and selected profiles contribute rules. Root-selected optional-profile `allow` rules require explicit per-rule approval in the configuration editor. Changed approved rules require new approval. Optional `ask` and `deny` rules apply without approval. Path-selected rules apply at root without separate approval and are reported as INFO.
 - For each agent and normalized prefix, the most restrictive decision wins. Apply merges Claude Code rules into native permissions using Bash on macOS and Linux or PowerShell on Windows. Codex receives `allow`, `prompt`, and `forbidden` prefix rules in `rules/agentenv-managed.rules`.
 - Reconciliation removes stale AgentEnv-owned permissions and preserves unrelated native entries and Codex `default.rules`. Dry-run previews changes and skipped rules. Doctor reports output drift.
 - Native agents determine matching. Command rules are conventions, and Codex rules are experimental and govern requests outside its sandbox. See the [command rules guide](README.md#command-rules) for examples.

@@ -84,7 +84,7 @@ struct Source {
     inspected: PathBuf,
     mapped: PathBuf,
     revision: String,
-    staging: Option<tempfile::TempDir>,
+    _staging: Option<tempfile::TempDir>,
 }
 
 fn git(directory: &Path, args: &[&str]) -> Result<String> {
@@ -110,7 +110,7 @@ fn git(directory: &Path, args: &[&str]) -> Result<String> {
 #[derive(Clone, Copy)]
 pub(super) enum ResolveMode<'a> {
     Preview,
-    Setup,
+    Setup(&'a crate::sources::PreparedSources),
     Installed(&'a [Selection]),
 }
 
@@ -138,20 +138,121 @@ fn verify_git_cache(path: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> Result<Source> {
+pub(crate) fn previous_skill_source(
+    config: &Config,
+    key: &crate::sources::SourceKey,
+) -> Option<crate::sources::SourceSnapshot> {
+    let crate::sources::SourceKey::Git {
+        remote: expected_remote,
+        ..
+    } = key
+    else {
+        return None;
+    };
+    let workspace = super::get(&config.root).ok()??;
+    // Older skill caches only recorded a resolved commit. The unchanged applied
+    // manifest proves that the requested ref is the one previously resolved.
+    if workspace.manifest_digest != config.digest {
+        return None;
+    }
+    let project = &config.manifest.project;
+    let mut matched = std::iter::once((".", &project.skills))
+        .chain(
+            project
+                .paths
+                .iter()
+                .map(|path| (path.path.as_str(), &path.skills)),
+        )
+        .flat_map(|(scope, skills)| skills.iter().map(move |skill| (scope, skill)))
+        .filter(|(_, skill)| {
+            matches!(
+                skill.source_type,
+                MarketplaceType::Github | MarketplaceType::Remote
+            )
+        })
+        .filter(|(_, skill)| {
+            crate::sources::SourceKey::new(
+                &skill.source_type,
+                &skill.source,
+                skill.reference.as_deref(),
+            )
+            .is_ok_and(|candidate| candidate == *key)
+        })
+        .map(|(scope, skill)| {
+            let selected = workspace
+                .selections
+                .iter()
+                .find(|selection| Path::new(&selection.path) == Path::new(scope))?
+                .skills
+                .get(&skill.name)?;
+            let (remote, commit) = selected.revision.rsplit_once('#')?;
+            if (remote != expected_remote
+                && !(skill.source_type == MarketplaceType::Github
+                    && remote == expected_remote.trim_end_matches(".git")))
+                || !matches!(commit.len(), 40 | 64)
+                || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let directory = canonical(&git_cache(remote, commit).ok()?).ok()?;
+            verify_git_cache(&directory, commit).ok()?;
+            Some((directory, commit.to_owned()))
+        });
+    let (directory, commit) = matched.next()??;
+    if !matched.all(|candidate| candidate.is_some_and(|(_, revision)| revision == commit)) {
+        return None;
+    }
+    Some(crate::sources::SourceSnapshot {
+        directory,
+        commit: Some(commit),
+        refreshed: false,
+    })
+}
+
+fn source(
+    config: &Config,
+    entry: &SkillDeclaration,
+    mode: ResolveMode<'_>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
+) -> Result<Source> {
     if entry.source_type == MarketplaceType::Marketplace {
         for market in config.manifest.marketplaces.iter().filter(|m| m.agentenv) {
-            let staging = if market.source_type == MarketplaceType::Local {
+            let declaration = SkillDeclaration {
+                source_type: market.source_type.clone(),
+                source: if market.source_type == MarketplaceType::Local
+                    && !matches!(mode, ResolveMode::Setup(_))
+                {
+                    crate::config::marketplace_source(config, market)?
+                } else {
+                    market.source.clone()
+                },
+                name: entry.name.clone(),
+                reference: market.reference.clone(),
+            };
+            let installed = if matches!(mode, ResolveMode::Installed(_)) {
+                match source(config, &declaration, mode, progress) {
+                    Ok(source) => Some(source),
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
+            let staging = if matches!(mode, ResolveMode::Setup(_))
+                || installed.is_some()
+                || market.source_type == MarketplaceType::Local
+            {
                 None
             } else {
-                Some(crate::profiles::git_root(market)?)
+                Some(crate::profiles::git_root(market, progress)?)
             };
-            let root = if let Some(stage) = &staging {
+            let root = if let ResolveMode::Setup(sources) = mode {
+                sources.marketplace(market)?.directory.clone()
+            } else if let Some(installed) = &installed {
+                installed.inspected.clone()
+            } else if let Some(stage) = &staging {
                 canonical(stage.path())?
             } else {
-                canonical(Path::new(&crate::config::marketplace_source(
-                    config, market,
-                )?))?
+                PathBuf::from(&declaration.source)
             };
             let index = fs::read_to_string(root.join(crate::profiles::MARKETPLACE_CATALOG))
                 .ok()
@@ -164,17 +265,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             {
                 continue;
             }
-            let declaration = SkillDeclaration {
-                source_type: market.source_type.clone(),
-                source: if market.source_type == MarketplaceType::Local {
-                    root.display().to_string()
-                } else {
-                    market.source.clone()
-                },
-                name: entry.name.clone(),
-                reference: market.reference.clone(),
-            };
-            return source(config, &declaration, mode);
+            return installed.map_or_else(|| source(config, &declaration, mode, progress), Ok);
         }
         return Err(err(
             11,
@@ -185,7 +276,18 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
         ));
     }
     if entry.source_type == MarketplaceType::Local {
-        let root = canonical(&config.root.join(&entry.source))?;
+        let root = if let ResolveMode::Setup(sources) = mode {
+            sources
+                .snapshot(
+                    &entry.source_type,
+                    &entry.source,
+                    entry.reference.as_deref(),
+                )?
+                .directory
+                .clone()
+        } else {
+            crate::sources::local_directory(&config.root, &entry.source)?
+        };
         if !root.is_dir() {
             return Err(err(
                 11,
@@ -196,7 +298,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             inspected: root.clone(),
             mapped: root.clone(),
             revision: format!("local:{}", root.display()),
-            staging: None,
+            _staging: None,
         });
     }
     let parsed = git_source(&entry.source)?;
@@ -216,8 +318,8 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
     if let ResolveMode::Installed(selections) = mode {
         let commit = selections
             .iter()
-            .find_map(|selection| selection.skills.get(&entry.name))
-            .and_then(|skill| skill.revision.strip_prefix(&remote)?.strip_prefix('#'))
+            .filter_map(|selection| selection.skills.get(&entry.name))
+            .find_map(|skill| skill.revision.strip_prefix(&remote)?.strip_prefix('#'))
             .filter(|commit| {
                 matches!(commit.len(), 40 | 64)
                     && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -246,9 +348,32 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             inspected,
             mapped,
             revision: format!("{remote}#{commit}"),
-            staging: None,
+            _staging: None,
         });
     }
+    if let ResolveMode::Setup(sources) = mode {
+        let snapshot = sources.snapshot(
+            &entry.source_type,
+            &entry.source,
+            entry.reference.as_deref(),
+        )?;
+        let commit = snapshot.commit.as_deref().expect("Git source snapshot");
+        let mapped = git_cache(&remote, commit)?;
+        if mapped.exists() {
+            verify_git_cache(&mapped, commit)?;
+        }
+        return Ok(Source {
+            inspected: snapshot.directory.clone(),
+            mapped,
+            revision: format!("{remote}#{commit}"),
+            _staging: None,
+        });
+    }
+    let subject = format!("skill {}", entry.name);
+    progress(crate::progress::Update::task(
+        &subject,
+        &crate::sources::source_action(true, &subject),
+    ))?;
     let staging = tempfile::tempdir()
         .map_err(|e| err(11, format!("Cannot stage Marketplace source: {e}")))?;
     let root = canonical(staging.path())?;
@@ -276,15 +401,12 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
         inspected: root,
         mapped,
         revision: format!("{remote}#{commit}"),
-        staging: Some(staging),
+        _staging: Some(staging),
     })
 }
 
 fn activate(source: &Source) -> Result<()> {
-    let Some(staging) = &source.staging else {
-        return Ok(());
-    };
-    if source.mapped.is_dir() {
+    if source.inspected == source.mapped || source.mapped.is_dir() {
         return Ok(());
     }
     let parent = source.mapped.parent().expect("cache parent");
@@ -300,8 +422,8 @@ fn activate(source: &Source) -> Result<()> {
             format!("Cannot stage skill cache {}: {e}", parent.display()),
         )
     })?;
-    let location = staging
-        .path()
+    let location = source
+        .inspected
         .to_str()
         .ok_or_else(|| err(14, "Temporary skill cache path is not UTF-8"))?;
     git(
@@ -317,7 +439,7 @@ fn activate(source: &Source) -> Result<()> {
             ".",
         ],
     )?;
-    let commit = git(staging.path(), &["rev-parse", "HEAD"])?;
+    let commit = git(&source.inspected, &["rev-parse", "HEAD"])?;
     git(
         destination.path(),
         &["checkout", "--quiet", "--detach", &commit],
@@ -563,6 +685,7 @@ impl Resolver<'_> {
         skills: &[SkillDeclaration],
         prefix: &str,
         scope: &str,
+        progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
     ) -> Result<BTreeMap<String, Skill>> {
         let mut selected = BTreeMap::new();
         for (index, entry) in skills.iter().enumerate() {
@@ -585,7 +708,7 @@ impl Resolver<'_> {
                 ),
             );
             if !self.sources.contains_key(&key) {
-                let source = source(self.config, entry, self.mode).map_err(|cause| {
+                let source = source(self.config, entry, self.mode, progress).map_err(|cause| {
                     error(format!(
                         "Cannot open skill source {:?}: {}",
                         entry.source, cause.message
@@ -615,6 +738,7 @@ pub(super) fn resolve(
     config: &Config,
     roots: &[PathBuf],
     mode: ResolveMode<'_>,
+    progress: &mut dyn FnMut(crate::progress::Update<'_>) -> Result<()>,
 ) -> Result<Resolved> {
     let manifest = crate::config::project_manifest(&config.root);
     let text = fs::read_to_string(&manifest)
@@ -628,15 +752,16 @@ pub(super) fn resolve(
         files: BTreeMap::new(),
     };
     let project = &config.manifest.project;
-    let mut scoped = vec![resolver.declarations(&project.skills, "project", ".")?];
+    let mut scoped = vec![resolver.declarations(&project.skills, "project", ".", progress)?];
     for (index, path) in project.paths.iter().enumerate() {
         scoped.push(resolver.declarations(
             &path.skills,
             &format!("project.paths[{index}]"),
             &path.path,
+            progress,
         )?);
     }
-    if matches!(mode, ResolveMode::Setup) {
+    if matches!(mode, ResolveMode::Setup(_)) {
         for source in resolver.sources.values() {
             activate(source)?;
         }

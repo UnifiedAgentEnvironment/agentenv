@@ -1,9 +1,12 @@
 pub mod command_rules;
 pub mod config;
 pub mod console;
+mod hook_settings;
 pub mod profiles;
+pub mod progress;
 pub mod project;
 pub mod runtime;
+pub mod sources;
 pub mod ui;
 pub mod workspace;
 
@@ -21,7 +24,7 @@ pub struct AppError {
     pub context: Option<Box<ErrorContext>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ErrorContext {
     pub file: Option<PathBuf>,
     pub line: Option<usize>,
@@ -64,18 +67,38 @@ pub struct Check {
     pub status: String,
     pub mandatory: bool,
     pub message: String,
+    #[serde(skip)]
+    pub phase: Option<&'static str>,
+    #[serde(skip)]
+    pub task: Option<String>,
 }
 impl Check {
+    pub fn in_phase(mut self, phase: &'static str) -> Self {
+        self.phase = Some(phase);
+        self
+    }
     pub fn new(id: impl Into<String>, passed: bool, message: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             status: if passed { "PASS" } else { "FAIL" }.into(),
             mandatory: true,
             message: message.into(),
+            phase: None,
+            task: None,
         }
     }
     pub fn fail(id: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(id, false, message)
+    }
+    pub fn info(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: "INFO".into(),
+            mandatory: false,
+            message: message.into(),
+            phase: None,
+            task: None,
+        }
     }
     pub fn skip(id: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -83,6 +106,8 @@ impl Check {
             status: "SKIP".into(),
             mandatory: false,
             message: message.into(),
+            phase: None,
+            task: None,
         }
     }
 }

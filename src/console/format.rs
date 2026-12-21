@@ -91,6 +91,31 @@ pub fn error_title<'a>(error: &'a AppError, command: Option<&str>) -> &'a str {
     })
 }
 
+pub fn error_context_fields(error: &AppError) -> Vec<(&'static str, String)> {
+    let Some(context) = &error.context else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    if let Some(file) = &context.file {
+        let location = match context.line {
+            Some(line) => format!("{}:{line}", file.display()),
+            None => file.display().to_string(),
+        };
+        fields.push(("Location", location));
+    }
+    fields.extend(
+        [
+            ("Field", &context.field),
+            ("Expected", &context.expected),
+            ("Found", &context.found),
+            ("Next", &context.help),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| value.as_ref().map(|value| (label, value.clone()))),
+    );
+    fields
+}
+
 pub fn render_error(error: &AppError, command: Option<&str>) {
     let title = error_title(error, command);
     eprintln!("{}", paint(title, Tone::Error, true));

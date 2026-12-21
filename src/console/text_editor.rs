@@ -234,7 +234,7 @@ pub(super) fn render_text_panel(
             frame,
             area,
             body,
-            length.saturating_sub(body.height as usize) + 1,
+            length,
             editor.row_offset,
             body.height as usize,
         );
@@ -243,13 +243,7 @@ pub(super) fn render_text_panel(
         let rows = wrap_preview(if text.is_empty() { "Empty" } else { text }, body.width);
         let height = body.height as usize;
         *offset = (*offset).min(rows.len().saturating_sub(height));
-        let scroll_length = rows.len().saturating_sub(height) + 1;
-        let visible: Vec<_> = rows.into_iter().skip(*offset).take(height).collect();
-        frame.render_widget(
-            Paragraph::new(visible).style(Style::default().fg(theme::CONFIG_MUTED).bg(tui::PANEL)),
-            body,
-        );
-        tui::config_scrollbar(frame, area, body, scroll_length, *offset, height);
+        tui::render_text_viewport(frame, area, body, rows, *offset);
     }
 }
 

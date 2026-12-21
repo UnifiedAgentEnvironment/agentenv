@@ -4,7 +4,7 @@ use super::state::{get, lock, save, validate_binding, CopyRecord, Link, Workspac
 use crate::config::{
     canonical, git_source, inside, load, repository_source, Config, ProjectLayout, SpecSystem,
 };
-use crate::{err, Result};
+use crate::{err, progress::Update, Result};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -189,7 +189,49 @@ fn git_directory(path: &Path, arg: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn validate_checkout(config: &Config, target: &Path) -> Result<()> {
-    if git_directory(target, "--show-toplevel")?.as_deref() != Some(target) {
+    validate_target(config, target).map(|_| ())
+}
+
+fn git_worktree(path: &Path) -> Result<Option<PathBuf>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| err(11, format!("Cannot run Git: {error}")))?;
+    if output.status.success() {
+        let value = String::from_utf8_lossy(&output.stdout);
+        return canonical(Path::new(value.trim_end_matches(['\r', '\n']))).map(Some);
+    }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    if detail.starts_with("fatal: not a git repository") && !exists(&path.join(".git"))? {
+        return Ok(None);
+    }
+    Err(err(
+        11,
+        format!(
+            "Cannot find the Git worktree for {}: {}",
+            path.display(),
+            detail.trim()
+        ),
+    ))
+}
+
+/// A local target may be a regular directory. Git-backed sources still require a worktree root.
+pub(super) fn validate_target(config: &Config, target: &Path) -> Result<bool> {
+    if !target.is_dir() {
+        return Err(err(
+            11,
+            format!("Setup target {} must be a directory", target.display()),
+        ));
+    }
+    let worktree = git_worktree(target)?;
+    let local = crate::config::local_repository(config)?;
+    let git = worktree.is_some();
+    if worktree.as_deref().is_some_and(|root| root != target)
+        || (!git && config.manifest.layout != ProjectLayout::Single && local.is_none())
+    {
         return Err(err(
             11,
             format!(
@@ -198,10 +240,16 @@ pub fn validate_checkout(config: &Config, target: &Path) -> Result<()> {
             ),
         ));
     }
-    repository_matches(target, config)
+    repository_matches(target, config, git, local.as_deref())?;
+    Ok(git)
 }
 
-pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
+fn repository_matches(
+    target: &Path,
+    config: &Config,
+    git: bool,
+    local: Option<&Path>,
+) -> Result<()> {
     if config.manifest.layout == ProjectLayout::Single {
         return if target == config.root {
             Ok(())
@@ -221,7 +269,11 @@ pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
             "Dual Repository requires a target separate from the config directory.",
         ));
     }
-    if let Some(config_git) = git_directory(&config.root, "--git-common-dir")? {
+    if let Some(config_git) = if git {
+        git_directory(&config.root, "--git-common-dir")?
+    } else {
+        None
+    } {
         if git_directory(target, "--git-common-dir")?.as_ref() == Some(&config_git) {
             return Err(err(11, "Dual Repository requires separate Git repositories. Config and target share a Git common directory."));
         }
@@ -234,7 +286,7 @@ pub(super) fn repository_matches(target: &Path, config: &Config) -> Result<()> {
             }
         }
     }
-    if let Some(local) = crate::config::local_repository(config)? {
+    if let Some(local) = local {
         if target != local {
             return Err(err(
                 11,
@@ -500,30 +552,9 @@ pub(super) fn excluded(path: &Path, entry: &str) -> Result<bool> {
 }
 
 pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(config_root)
-        .args(["rev-parse", "--show-toplevel"])
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| err(11, format!("Cannot run Git: {e}")))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        if detail.starts_with("fatal: not a git repository") {
-            return Ok(());
-        }
-        return Err(err(
-            11,
-            format!(
-                "Cannot find the Git worktree for {}: {}",
-                config_root.display(),
-                detail.trim()
-            ),
-        ));
-    }
-    let root = canonical(Path::new(
-        String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']),
-    ))?;
+    let Some(root) = git_worktree(config_root)? else {
+        return Ok(());
+    };
     let relative = config_root.strip_prefix(&root).map_err(|_| {
         err(
             11,
@@ -697,9 +728,14 @@ pub(crate) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path) -> Result<()> {
+pub(super) fn validate_checkout_path(
+    path: &Path,
+    relative: &Path,
+    target: &Path,
+    git: bool,
+) -> Result<()> {
     validate_parent(path, target)?;
-    if tracked(target, relative)? {
+    if git && tracked(target, relative)? {
         return Err(err(
             14,
             format!(
@@ -711,8 +747,8 @@ pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path
     Ok(())
 }
 
-fn validate_link(link: &Link, old: &[Link], target: &Path) -> Result<()> {
-    validate_checkout_path(&link.target, &link.relative, target)?;
+fn validate_link(link: &Link, old: &[Link], target: &Path, git: bool) -> Result<()> {
+    validate_checkout_path(&link.target, &link.relative, target, git)?;
     if exists(&link.target)?
         && !old
             .iter()
@@ -862,14 +898,36 @@ pub fn apply_with_progress(
     dry_run: bool,
     progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<(Workspace, Vec<String>)> {
-    progress("Loading project configuration")?;
+    apply_with_sources(workspace, target, dry_run, None, progress)
+}
+
+pub fn apply_with_sources(
+    workspace: &Workspace,
+    target: &Path,
+    dry_run: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Workspace, Vec<String>)> {
+    apply_reporting(workspace, target, dry_run, sources, &mut |update| {
+        progress(update.message())
+    })
+}
+
+pub fn apply_reporting(
+    workspace: &Workspace,
+    target: &Path,
+    dry_run: bool,
+    sources: Option<&crate::sources::PreparedSources>,
+    progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
+) -> Result<(Workspace, Vec<String>)> {
+    progress(Update::task(
+        "Validate configuration",
+        "Load project configuration and validate the workspace target",
+    ))?;
     let config = load(&workspace.config_root)?;
     let target = canonical(target)?;
-    if !target.is_dir() {
-        return Err(err(11, "Setup target must be a directory"));
-    }
     validate_binding(&config, workspace, Some(&target))?;
-    validate_checkout(&config, &target)?;
+    let git = validate_target(&config, &target)?;
     let _guard = if dry_run {
         None
     } else {
@@ -894,46 +952,95 @@ pub fn apply_with_progress(
             directory.display()
         ));
     }
-    for path in ignored_specification_paths(&config, &target)? {
-        changes.push(format!(
-            "Git excludes the repository-owned specification path {path}"
-        ));
-    }
-    if !dry_run {
-        crate::config::prepare_specification_directories(&config, specification_root)?;
-    }
-    progress("Resolving project paths and profiles")?;
-    let roots = project_roots(&config, &target)?;
-    let mode = if dry_run {
-        skills::ResolveMode::Preview
+    if git {
+        for path in ignored_specification_paths(&config, &target)? {
+            changes.push(format!(
+                "Git excludes the repository-owned specification path {path}"
+            ));
+        }
     } else {
-        skills::ResolveMode::Setup
+        changes.push(format!("Warning: Could not add generated files to exclusion info. No Git repository found at {}.", target.display()));
+    }
+    progress(Update::task(
+        "Resolve project paths",
+        "Resolve configured project paths",
+    ))?;
+    let roots = project_roots(&config, &target)?;
+    let owned_sources;
+    let sources = if dry_run {
+        None
+    } else if let Some(sources) = sources {
+        if !sources.matches(&config) {
+            return Err(err(
+                11,
+                "Project sources changed during Apply. Run Apply again.",
+            ));
+        }
+        Some(sources)
+    } else {
+        owned_sources = crate::sources::PreparedSources::prepare_reporting(
+            &config,
+            |market| crate::sources::marketplace_name(&market.source, &market.source_type),
+            |_, _, update| progress(update),
+        )?;
+        crate::runtime::preflight_marketplace_sources(&config, &owned_sources)?;
+        changes.extend(
+            owned_sources
+                .warnings
+                .iter()
+                .map(|message| format!("Warning: {message}")),
+        );
+        Some(&owned_sources)
     };
+    let mode = sources.map_or(skills::ResolveMode::Preview, skills::ResolveMode::Setup);
     let available = super::available_config(&config);
-    progress("Resolving Marketplace skills and hooks")?;
+    progress(Update::task(
+        "Resolve skills",
+        "Resolve standalone and Marketplace skills for each scope",
+    ))?;
     let resolved = if available.manifest.agents.is_empty() {
         skills::empty(&roots)
     } else {
-        skills::resolve(&config, &roots, mode)?
+        skills::resolve(&config, &roots, mode, progress)?
     };
     let active_profiles = if available.manifest.agents.is_empty() {
         Vec::new()
     } else {
-        super::available_profiles(&available, crate::profiles::active(&config)?)
+        progress(Update::task(
+            "Resolve profiles and hooks",
+            "Resolve enabled Marketplace profiles, hooks and command rules",
+        ))?;
+        let catalog = crate::profiles::catalog_reporting(&config, sources, progress)?;
+        super::available_profiles(&available, crate::profiles::activate(&config, &catalog)?)
     };
-    progress("Planning managed files and links")?;
-    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
+    progress(Update::task(
+        "Plan changes",
+        "Plan changes to managed files, links and native hook settings",
+    ))?;
+    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)?;
+    let native_plan =
+        super::hook_settings::plan(&available, &target, &active_profiles, workspace, git)?;
+    crate::runtime::preflight_hooks(&config, &target, &active_profiles)?;
     let hooks_path = planned
         .keys()
         .any(|path| path.starts_with(target.join(".agentenv/git-hooks")))
         .then(|| target.join(".agentenv/git-hooks"));
-    git_hooks_preflight(
-        &target,
-        workspace.git_hooks_path.as_deref(),
-        hooks_path.as_deref(),
-    )?;
+    if git {
+        git_hooks_preflight(
+            &target,
+            workspace.git_hooks_path.as_deref(),
+            hooks_path.as_deref(),
+        )?;
+    } else if active_profiles
+        .iter()
+        .any(|profile| profile.hooks.iter().any(|hook| hook.starts_with("git:")))
+    {
+        changes.push(
+            "Warning: Skipped configured Git hooks because the target has no Git repository."
+                .into(),
+        );
+    }
     let desired = specification_links(&config, &roots, &target);
-    let exclude = exclude_path(&target)?;
     if dry_run {
         for scope in &resolved.selections {
             changes.push(format!(
@@ -944,13 +1051,21 @@ pub fn apply_with_progress(
         }
     }
     let mut exclusions = BTreeSet::new();
-    if config.manifest.layout == ProjectLayout::Single {
+    for relative in &native_plan.exclusions {
+        exclusions.insert(exclusion_for_copy(relative)?);
+    }
+    if git && config.manifest.layout == ProjectLayout::Single {
         exclusions.insert("/.agents/".into());
     }
-    progress("Comparing managed links")?;
+    progress(Update::task(
+        "Compare links",
+        "Compare existing links with the desired specification and documentation links",
+    ))?;
     for link in &desired {
-        validate_link(link, &workspace.links, &target)?;
-        exclusions.insert(exclusion(&link.relative)?);
+        validate_link(link, &workspace.links, &target, git)?;
+        if git {
+            exclusions.insert(exclusion(&link.relative)?);
+        }
         if !link_valid(link) {
             changes.push(format!(
                 "link {} -> {}",
@@ -965,7 +1080,7 @@ pub fn apply_with_progress(
         .filter(|old| !desired.contains(old))
         .collect();
     for link in &stale_links {
-        validate_link(link, &workspace.links, &target)?;
+        validate_link(link, &workspace.links, &target, git)?;
         if exists(&link.target)? {
             changes.push(format!(
                 "Remove stale managed link {}",
@@ -976,9 +1091,15 @@ pub fn apply_with_progress(
 
     let mut edits = Vec::new();
     let mut copies = Vec::new();
-    progress("Comparing managed files")?;
+    progress(Update::task(
+        "Compare files",
+        "Check file ownership and compare generated content",
+    ))?;
     for (path, next) in &planned {
-        progress(&format!("Checking {}", path.display()))?;
+        progress(Update::Detail(&format!(
+            "Check managed file {}",
+            path.display()
+        )))?;
         let relative = path.strip_prefix(&target).expect("checkout copy");
         if desired
             .iter()
@@ -996,7 +1117,7 @@ pub fn apply_with_progress(
             .iter()
             .any(|link| path.starts_with(&link.target) && link_matches(link));
         let previous = if replacing_link {
-            if tracked(&target, relative)? {
+            if git && tracked(&target, relative)? {
                 return Err(err(
                     14,
                     format!("Destination {} is tracked by Git.", path.display()),
@@ -1004,7 +1125,7 @@ pub fn apply_with_progress(
             }
             None
         } else {
-            validate_checkout_path(path, relative, &target)?;
+            validate_checkout_path(path, relative, &target, git)?;
             read_copy(path)?
         };
         if let Some(data) = &previous {
@@ -1036,12 +1157,41 @@ pub fn apply_with_progress(
         {
             changes.push(format!("Restore executable permission {}", path.display()));
         }
-        exclusions.insert(exclusion_for_copy(relative)?);
+        if git {
+            exclusions.insert(exclusion_for_copy(relative)?);
+        }
+    }
+    for file in &native_plan.files {
+        if desired
+            .iter()
+            .any(|link| file.path.starts_with(&link.target) || link.target.starts_with(&file.path))
+        {
+            return Err(err(
+                14,
+                format!(
+                    "Native settings {} conflicts with the specification mapping.",
+                    file.path.display()
+                ),
+            ));
+        }
+        if file.before != file.after {
+            changes.push(format!(
+                "Update native hook settings {}",
+                file.path.display()
+            ));
+            edits.push(CopyEdit {
+                path: file.path.clone(),
+                previous: file.before.clone(),
+                next: file.after.clone(),
+            });
+        }
     }
     let stale_files = workspace
         .copies
         .iter()
-        .filter(|record| !planned.contains_key(&record.path))
+        .filter(|record| {
+            !planned.contains_key(&record.path) && native_plan.legacy.as_ref() != Some(&record.path)
+        })
         .cloned()
         .chain(
             workspace
@@ -1051,12 +1201,15 @@ pub fn apply_with_progress(
                 .map(|old| CopyRecord::new(old.path.clone(), old.content.as_bytes())),
         );
     for stale in stale_files {
-        progress(&format!("Checking stale file {}", stale.path.display()))?;
+        progress(Update::Detail(&format!(
+            "Check stale managed file {}",
+            stale.path.display()
+        )))?;
         let relative = stale
             .path
             .strip_prefix(&target)
             .map_err(|_| err(14, "Recorded copy escapes checkout."))?;
-        validate_checkout_path(&stale.path, relative, &target)?;
+        validate_checkout_path(&stale.path, relative, &target, git)?;
         let previous = read_copy(&stale.path)?;
         if let Some(data) = &previous {
             if !stale.matches(data) {
@@ -1079,15 +1232,21 @@ pub fn apply_with_progress(
             });
         }
     }
-    let preserve_stale_exclusions =
-        !workspace.exclusions.is_subset(&exclusions) && shared_exclusions(&target);
-    let (exclude_edit, owned_exclusions) = updated_exclusions(
-        &exclude,
-        &exclusions,
-        &workspace.exclusions,
-        preserve_stale_exclusions,
-        &mut changes,
-    )?;
+    let (exclude_edit, owned_exclusions) = if git {
+        let exclude = exclude_path(&target)?;
+        let preserve_stale =
+            !workspace.exclusions.is_subset(&exclusions) && shared_exclusions(&target);
+        let (edit, owned) = updated_exclusions(
+            &exclude,
+            &exclusions,
+            &workspace.exclusions,
+            preserve_stale,
+            &mut changes,
+        )?;
+        (Some(edit), owned)
+    } else {
+        (None, BTreeSet::new())
+    };
 
     let mut updated = workspace.clone();
     updated.repository_source = repository_source(&config)?;
@@ -1100,6 +1259,7 @@ pub fn apply_with_progress(
     updated.links = desired;
     updated.generated.clear();
     updated.copies = copies;
+    updated.hook_settings = native_plan.ownership.clone();
     updated.selections = resolved.selections;
     updated.exclusions = owned_exclusions;
     updated.git_hooks_path = hooks_path;
@@ -1109,21 +1269,34 @@ pub fn apply_with_progress(
         return Ok((updated, changes));
     }
 
+    crate::config::prepare_specification_directories(&config, specification_root)?;
     // Record completed ownership changes as they happen so interrupted update can be retried.
     let mut applied = workspace.clone();
     applied.target_root = Some(target.clone());
-    progress("Removing stale managed links")?;
+    progress(Update::task(
+        "Remove stale links",
+        "Reconcile obsolete specification and documentation links",
+    ))?;
     for stale in stale_links {
-        progress(&format!("Reconciling link {}", stale.target.display()))?;
-        validate_link(stale, &workspace.links, &target)?;
+        progress(Update::Detail(&format!(
+            "Remove stale managed link {}",
+            stale.target.display()
+        )))?;
+        validate_link(stale, &workspace.links, &target, git)?;
         if link_matches(stale) {
             remove_link(stale)?;
         }
         applied.links.retain(|owned| owned != stale);
         save(&applied)?;
     }
+    if !edits.is_empty() {
+        progress(Update::task(
+            "Update managed files",
+            "Write changed files and remove obsolete managed copies",
+        ))?;
+    }
     for edit in edits {
-        progress(&format!(
+        progress(Update::Detail(&format!(
             "{} {}",
             if edit.next.is_some() {
                 "Writing"
@@ -1131,9 +1304,13 @@ pub fn apply_with_progress(
                 "Removing"
             },
             edit.path.display()
-        ))?;
+        )))?;
         let relative = edit.path.strip_prefix(&target).expect("checkout copy");
-        validate_checkout_path(&edit.path, relative, &target)?;
+        if native_plan.files.iter().any(|file| file.path == edit.path) {
+            validate_parent(&edit.path, &target)?;
+        } else {
+            validate_checkout_path(&edit.path, relative, &target, git)?;
+        }
         if let Some(next) = &edit.next {
             write_copy(&edit.path, next, edit.previous.as_deref())?;
             #[cfg(unix)]
@@ -1165,6 +1342,13 @@ pub fn apply_with_progress(
         }
         applied.generated.retain(|owned| owned.path != edit.path);
         applied.copies.retain(|owned| owned.path != edit.path);
+        if edit.path == target.join(".claude/settings.json") {
+            applied.hook_settings.claude = updated.hook_settings.claude.clone();
+            applied.hook_settings.claude_created = updated.hook_settings.claude_created;
+        } else if edit.path == target.join(".codex/config.toml") {
+            applied.hook_settings.codex = updated.hook_settings.codex.clone();
+            applied.hook_settings.codex_created = updated.hook_settings.codex_created;
+        }
         if let Some(copy) = updated.copies.iter().find(|copy| copy.path == edit.path) {
             applied.copies.push(copy.clone());
         }
@@ -1185,29 +1369,46 @@ pub fn apply_with_progress(
         }
     }
     for link in &updated.links {
-        progress(&format!("Linking {}", link.target.display()))?;
         if !link_valid(link) {
+            progress(Update::task(
+                "Create managed links",
+                &format!(
+                    "Link {} to {}",
+                    link.target.display(),
+                    link.source.display()
+                ),
+            ))?;
             create_link(link)?;
             applied.links.push(link.clone());
             save(&applied)?;
         }
     }
-    if exclude_edit.next != exclude_edit.previous {
-        progress("Updating .git/info/exclude")?;
-        if let Some(next) = &exclude_edit.next {
-            write_copy(
-                &exclude_edit.path,
-                next.as_bytes(),
-                exclude_edit.previous.as_deref().map(str::as_bytes),
-            )?;
+    if let Some(edit) = exclude_edit {
+        if edit.next != edit.previous {
+            progress(Update::task(
+                "Update Git exclusions",
+                "Update local .git/info/exclude entries for managed files",
+            ))?;
+            if let Some(next) = &edit.next {
+                write_copy(
+                    &edit.path,
+                    next.as_bytes(),
+                    edit.previous.as_deref().map(str::as_bytes),
+                )?;
+            }
         }
     }
-    progress("Updating Git hook configuration")?;
-    git_hooks_apply(
-        &target,
-        workspace.git_hooks_path.as_deref(),
-        updated.git_hooks_path.as_deref(),
-    )?;
+    if git {
+        progress(Update::task(
+            "Configure Git hooks",
+            "Reconcile Git hook configuration for the target worktree",
+        ))?;
+        git_hooks_apply(
+            &target,
+            workspace.git_hooks_path.as_deref(),
+            updated.git_hooks_path.as_deref(),
+        )?;
+    }
     save(&updated)?;
     Ok((updated, changes))
 }
