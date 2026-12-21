@@ -356,6 +356,13 @@ fn record_changes(
             }
             warnings.push(warning.to_owned());
         } else {
+            if let Some(info) = entry.strip_prefix("Info: ") {
+                if let Some(view) = progress {
+                    view.note(info.to_owned())?;
+                } else if !args.json && !args.quiet {
+                    eprintln!("Info: {info}");
+                }
+            }
             changes.push(entry);
         }
     }

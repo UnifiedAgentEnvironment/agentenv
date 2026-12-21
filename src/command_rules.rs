@@ -93,10 +93,25 @@ impl CommandRule {
 pub struct Resolution {
     pub rules: Vec<CommandRule>,
     pub skipped: Vec<String>,
+    pub activated_at_root: Vec<String>,
 }
 
-fn root_selected(config: &Config, profile: &crate::profiles::Profile) -> bool {
-    config.manifest.project.profiles.iter().any(|declaration| {
+fn selected(config: &Config, profile: &crate::profiles::Profile, scope: &str) -> bool {
+    let declarations = if scope == "." {
+        &config.manifest.project.profiles
+    } else {
+        let Some(path) = config
+            .manifest
+            .project
+            .paths
+            .iter()
+            .find(|path| path.path == scope)
+        else {
+            return false;
+        };
+        &path.profiles
+    };
+    declarations.iter().any(|declaration| {
         declaration.id.split_once('@').is_some_and(|(id, market)| {
             id == profile.id
                 && config.manifest.marketplaces.iter().any(|entry| {
@@ -147,44 +162,20 @@ pub fn resolve(config: &Config, profiles: &[ActiveProfile], agent: &str) -> Reso
     for rule in &config.manifest.project.command_rules {
         collect(rule);
     }
-    let global: BTreeSet<_> = profiles
-        .iter()
-        .filter(|p| {
-            p.scope == "."
-                && (p.profile.activation == Activation::Forced || root_selected(config, &p.profile))
-        })
-        .map(|p| (p.profile.marketplace.as_str(), p.profile.id.as_str()))
-        .collect();
     for active in profiles {
         let profile = &active.profile;
         if !profile.agents.is_empty() && !profile.agents.iter().any(|id| id == agent) {
             continue;
         }
-        if active.scope != "." {
-            if !global.contains(&(profile.marketplace.as_str(), profile.id.as_str()))
-                && !profile.command_rules.is_empty()
-            {
-                result.skipped.push(format!(
-                    "Profile {}@{} command rules are path-only",
-                    profile.id, profile.marketplace
-                ));
-            }
-            continue;
-        }
-        if profile.activation == Activation::Optional && !root_selected(config, profile) {
-            if !profile.command_rules.is_empty() {
-                result.skipped.push(format!(
-                    "Profile {}@{} is no longer selected at root",
-                    profile.id, profile.marketplace
-                ));
-            }
+        if profile.activation == Activation::Optional && !selected(config, profile, &active.scope) {
             continue;
         }
         for rule in &profile.command_rules {
             if !rule.applies_to(agent) {
                 continue;
             }
-            if profile.activation == Activation::Optional
+            if active.scope == "."
+                && profile.activation == Activation::Optional
                 && rule.decision == Decision::Allow
                 && !active
                     .approved_rules
@@ -198,8 +189,16 @@ pub fn resolve(config: &Config, profiles: &[ActiveProfile], agent: &str) -> Reso
                 continue;
             }
             collect(rule);
+            if active.scope != "." {
+                result.activated_at_root.push(format!(
+                    "Command {} from profile {}@{} selected for {} activated at project root",
+                    rule.command, profile.id, profile.marketplace, active.scope
+                ));
+            }
         }
     }
+    result.activated_at_root.sort();
+    result.activated_at_root.dedup();
     result.rules = rules.into_values().collect();
     result.skipped.sort();
     result.skipped.dedup();

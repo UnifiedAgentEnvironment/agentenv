@@ -24,10 +24,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let (checks, code) = console::tui::Progress::show_error(progress.as_mut(), result)?;
     if let Some(view) = &mut progress {
         let failed = checks.iter().filter(|c| c.status == "FAIL").count();
-        for check in checks
-            .iter()
-            .filter(|check| check.status == "FAIL" || check.id.starts_with("marketplace.agentenv."))
-        {
+        for check in checks.iter().filter(|check| {
+            check.status == "FAIL"
+                || check.status == "INFO"
+                || check.id.starts_with("marketplace.agentenv.")
+        }) {
             if check.status == "FAIL" {
                 view.failed_check(check);
             } else {

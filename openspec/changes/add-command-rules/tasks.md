@@ -10,10 +10,10 @@
 ## 2. Activation and approvals
 
 - [x] Resolve forced and root-selected rules per configured agent, deduplicating by token prefix and applying the most restrictive decision.
-- [x] Skip and report path-only rules and unapproved optional-profile allows. Apply optional asks and denies without approval.
+- [x] Report path-selected rules applied at root as INFO. Skip and report unapproved root-selected optional-profile allows. Apply optional asks and denies without approval.
 - [x] Extend `selections.yaml` with per-rule approval snapshots, preserving hook choices and existing selection files.
 - [x] Add config UI actions to approve and revoke optional root-profile allows. Invalidate approvals when rule contents change.
-- [x] Test source ordering, conflicting decisions, agent filters, profile changes, revocation, and path-only selections.
+- [x] Test source ordering, conflicting decisions, agent filters, profile changes, revocation, and root activation of path selections.
 
 ## 3. Native rendering and reconciliation
 

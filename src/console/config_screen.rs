@@ -2049,8 +2049,9 @@ fn scoped_hook_rows(
         .collect();
     let approvals = rule_states.get(&(profile.source.clone(), profile.id.clone()));
     for rule in &profile.rules {
-        let enabled = global
-            && (profile.forced
+        let enabled = active_here
+            && (!global
+                || profile.forced
                 || rule.decision != Decision::Allow
                 || approvals.is_some_and(|rules| {
                     rules
@@ -2062,7 +2063,7 @@ fn scoped_hook_rows(
         let kind = format!(
             "{:?}{}",
             rule.decision,
-            if global { "" } else { " · path skipped" }
+            if global { "" } else { " · project root" }
         );
         let agents = rule
             .agents

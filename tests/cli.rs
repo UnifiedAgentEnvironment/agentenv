@@ -3620,7 +3620,7 @@ fn command_rules_preview_apply_drift_and_cleanup() {
 }
 
 #[test]
-fn profile_command_rules_require_root_approval_and_never_touch_disabled_agents() {
+fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
     let f = Fixture::new(true);
     let market = f.private.join("market/.agentenv");
     fs::create_dir_all(&market).unwrap();
@@ -3657,14 +3657,14 @@ fn profile_command_rules_require_root_approval_and_never_touch_disabled_agents()
     );
     let changes = preview["changes"].to_string();
     assert!(changes.contains("Unapproved allow"), "{changes}");
-    assert!(changes.contains("path-only"), "{changes}");
+    assert!(changes.contains("activated at project root"), "{changes}");
     f.apply();
     let settings = f.private.join(".agents/claude/settings.json");
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
     assert!(!native.to_string().contains("git commit"));
     assert!(native.to_string().contains("git merge"));
     assert!(native.to_string().contains("git push"));
-    assert!(!native.to_string().contains("npm publish"));
+    assert!(native.to_string().contains("npm publish"));
     fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: []}\n").unwrap();
     f.json(&f.repo, &["--json", "apply"]);
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();

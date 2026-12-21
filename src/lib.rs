@@ -90,6 +90,16 @@ impl Check {
     pub fn fail(id: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(id, false, message)
     }
+    pub fn info(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: "INFO".into(),
+            mandatory: false,
+            message: message.into(),
+            phase: None,
+            task: None,
+        }
+    }
     pub fn skip(id: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             id: id.into(),

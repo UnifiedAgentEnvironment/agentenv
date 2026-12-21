@@ -29,7 +29,7 @@ Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY 
 
 ### Requirement: Merge agent default configuration
 
-Forced and root-selected profiles SHALL contribute native settings from `agents/<agent-id>/` to the corresponding managed home in Marketplace declaration and profile catalog order. Project settings from `.agentenv/agents/<agent-id>/` SHALL apply last. Path-only profile settings SHALL be reported and skipped.
+Forced and root-selected profiles SHALL contribute native settings from `agents/<agent-id>/` to the corresponding managed home in Marketplace declaration and profile catalog order. Project settings from `.agentenv/agents/<agent-id>/` SHALL apply last. Path-only profile native agent settings SHALL be reported and skipped. Command rules are handled separately.
 
 #### Scenario: Overlay native settings files
 
@@ -128,13 +128,13 @@ Interactive Config SHALL offer discrete project settings and Marketplace, path, 
 
 ### Requirement: Load profile command rules
 
-AgentEnv SHALL accept optional `commandRules` in Marketplace `profile.yaml` files using the same validation as project rules. It SHALL retain the rules and their source identity when resolving profiles. Forced profiles and optional profiles selected at root SHALL contribute rules globally. Rules from profiles selected only for a project path SHALL be skipped and reported.
+AgentEnv SHALL accept optional `commandRules` in Marketplace `profile.yaml` files using the same validation as project rules. It SHALL retain the rules and their source identity when resolving profiles. Forced profiles and optional profiles selected at root or for a project path SHALL contribute rules at project root. AgentEnv SHALL report rules promoted from path selections as INFO. Path-selected rules SHALL apply without separate approval.
 
 #### Scenario: Resolve profile scopes
 
 - **WHEN** a forced profile, a root-selected optional profile, and a path-only optional profile declare rules
-- **THEN** the forced and root-selected profiles contribute rules
-- **AND** AgentEnv reports the path-only rules as skipped
+- **THEN** all three profiles contribute eligible rules at project root
+- **AND** AgentEnv reports the path-selected rules as activated at root
 
 #### Scenario: Reject invalid profile rules
 

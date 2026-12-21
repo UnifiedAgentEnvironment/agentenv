@@ -8,7 +8,7 @@ Keep the field optional in V2. Reject unknown fields within a rule and reject ma
 
 ## Resolution and approvals
 
-Collect the project rules and forced or root-selected profile rules. Exclude all rules of path-only selections and report them. Filter by configured agent, then group by normalized tokens and agent. Choose `deny` over `ask` over `allow` independent of source order. Keep different prefixes separate for the native agent to evaluate.
+Collect project rules and rules from forced and selected profiles. Apply path-selected rules at root and report their activation as INFO. Filter by configured agent, then group by normalized tokens and agent. Choose `deny` over `ask` over `allow` independent of source order. Keep different prefixes separate for the native agent to evaluate.
 
 Use a `commandRules` list in each root `selections.yaml` entry for approved `allow` rule snapshots. Each snapshot uses the same fields as a rule. Match the Marketplace source, profile ID, root scope, normalized tokens, decision, agent set, and justification. A changed rule requires a new approval. Missing entries mean no approvals. Existing hook selections and files without this list remain valid. Interactive config exposes explicit approval and revocation per optional rule; apply only reads recorded choices.
 

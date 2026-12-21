@@ -224,7 +224,7 @@ project:
       agents: [claude-code]
 ```
 
-Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Forced profiles and root-selected profiles contribute rules. Optional-profile `allow` rules require individual approval in `agentenv config`, and path-only rules are skipped.
+Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Forced profiles and profiles selected at root or for a project path contribute rules at project root. AgentEnv reports path rules activated at root as INFO. Optional root-selected profile `allow` rules require individual approval in `agentenv config`. Path-selected profile rules are activated at root without separate approval. Rules then apply across the project.
 
 Use `agentenv apply --dry-run` to preview changes and skipped rules, then `agentenv apply` to reconcile the managed homes. `agentenv doctor` checks the resulting output for drift. Claude permissions are merged with native settings. Codex rules live in `rules/agentenv-managed.rules` and leave `default.rules` untouched.
 

@@ -644,6 +644,12 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
         );
         changes.extend(
             resolution
+                .activated_at_root
+                .into_iter()
+                .map(|message| format!("Info: {agent}: {message}")),
+        );
+        changes.extend(
+            resolution
                 .skipped
                 .into_iter()
                 .map(|message| format!("Skipped {agent}: {message}")),

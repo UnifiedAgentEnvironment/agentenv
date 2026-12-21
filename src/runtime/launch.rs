@@ -69,6 +69,12 @@ pub fn prepare_workspace_reporting(
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
         changes.extend(
             resolution
+                .activated_at_root
+                .into_iter()
+                .map(|message| format!("Info: {agent}: {message}")),
+        );
+        changes.extend(
+            resolution
                 .skipped
                 .into_iter()
                 .map(|message| format!("Skipped {agent}: {message}")),

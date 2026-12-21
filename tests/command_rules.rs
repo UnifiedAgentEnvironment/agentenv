@@ -117,11 +117,16 @@ fn resolves_scopes_approvals_and_conflicts_per_agent() {
         .rules
         .iter()
         .any(|r| r.command == "git merge" && r.decision == Decision::Ask));
-    assert!(!codex
+    assert!(!codex.rules.iter().any(|r| r.command == "git commit"));
+    assert!(codex
         .rules
         .iter()
-        .any(|r| r.command == "git commit" || r.command == "npm publish"));
-    assert!(codex.skipped.iter().any(|s| s.contains("path-only")));
+        .any(|r| r.command == "npm publish" && r.decision == Decision::Deny));
+    assert!(codex
+        .activated_at_root
+        .iter()
+        .any(|s| s.contains("npm publish") && s.contains("frontend")));
+    assert!(!codex.skipped.iter().any(|s| s.contains("path-only")));
     let claude = resolve(&config, &active, "claude-code");
     assert!(claude
         .rules
@@ -157,6 +162,37 @@ fn resolves_scopes_approvals_and_conflicts_per_agent() {
         .rules
         .iter()
         .any(|r| r.command == "git commit"));
+}
+
+#[test]
+fn path_profile_allow_is_applied_at_root_for_matching_agents() {
+    let temp = fixture();
+    let config = config::validate_text(&temp.path().join("project"), MANIFEST).unwrap();
+    let mut active = profiles::active(&config).unwrap();
+    let rule: CommandRule =
+        serde_yaml::from_str("command: npx playwright test *\ndecision: allow\nagents: [codex]")
+            .unwrap();
+    active
+        .iter_mut()
+        .find(|p| p.profile.id == "scoped")
+        .unwrap()
+        .profile
+        .command_rules
+        .push(rule.clone());
+    let result = resolve(&config, &active, "codex");
+    assert!(result
+        .rules
+        .iter()
+        .any(|r| r.command == rule.normalized().command && r.decision == Decision::Allow));
+    assert!(result
+        .activated_at_root
+        .iter()
+        .any(|s| s.contains(&rule.command) && s.contains("frontend")));
+    assert!(!result.skipped.iter().any(|s| s.contains(&rule.command)));
+    assert!(!resolve(&config, &active, "claude-code")
+        .rules
+        .iter()
+        .any(|r| r.command == rule.normalized().command));
 }
 
 #[test]

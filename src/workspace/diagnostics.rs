@@ -385,6 +385,12 @@ fn check_workspace(
             format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
         ));
         let resolution = command_rules::resolve(&config, &active_profiles, agent);
+        for (index, message) in resolution.activated_at_root.iter().enumerate() {
+            checks.push(Check::info(
+                format!("commandRules.{native}.root.{index}"),
+                message,
+            ));
+        }
         for (index, reason) in resolution.skipped.into_iter().enumerate() {
             checks.push(Check::skip(
                 format!("commandRules.{native}.skipped.{index}"),
@@ -438,7 +444,7 @@ fn check_workspace(
     }
     let code = if checks
         .iter()
-        .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))
+        .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP" | "INFO"))
     {
         0
     } else {

@@ -276,9 +276,10 @@ fn doctor(data: &Value) {
             field(
                 "Checks",
                 format!(
-                    "{} passed · {failed} failed · {} skipped",
+                    "{} passed · {failed} failed · {} skipped · {} info",
                     count("PASS"),
-                    count("SKIP")
+                    count("SKIP"),
+                    count("INFO")
                 ),
             ),
         ],
