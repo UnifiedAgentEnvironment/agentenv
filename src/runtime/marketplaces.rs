@@ -332,7 +332,7 @@ pub(super) fn sync_marketplaces_with_sources(
                 )
             })?;
             let action = if agent == "claude" {
-                "apply"
+                "update"
             } else {
                 "upgrade"
             };

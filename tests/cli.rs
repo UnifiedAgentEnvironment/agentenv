@@ -1559,7 +1559,7 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace apply live'*) if [ -f '{}' ]; then echo 'native source unavailable' >&2; exit 1; fi ;;\nesac\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add '*'/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add '*'/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) if [ -f '{}' ]; then echo 'native source unavailable' >&2; exit 1; fi ;;\nesac\n",
                 log.display(), listing, f.home.join("native-refresh-fails").display()
             ),
         )
@@ -1575,7 +1575,7 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         assert!(!log.contains("marketplace update"));
     }
     f.json(&f.repo, &["--json", "apply"]);
-    for (agent, action) in [("codex", "upgrade"), ("claude", "apply")] {
+    for (agent, action) in [("codex", "upgrade"), ("claude", "update")] {
         let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
         assert_eq!(
             log.matches(&format!("marketplace {action} live --json"))
@@ -1617,7 +1617,7 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         .as_str()
         .unwrap()
         .contains("Using local native Marketplace registrations")));
-    for (agent, action) in [("codex", "upgrade"), ("claude", "apply")] {
+    for (agent, action) in [("codex", "upgrade"), ("claude", "update")] {
         let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
         assert_eq!(
             log.matches(&format!("marketplace {action} live --json"))
