@@ -65,15 +65,32 @@ CI remains the independent verification of the committed revision.
 
 ## GitHub Actions
 
-The current workflows run Linux and Windows validation plus a Linux x64 build
-on `develop`. Pull requests targeting `main` and pushes to `main` run the
-full platform matrix. Successful full builds on `main` publish downloadable
-artifacts for 90 days. The release workflow reuses artifacts from the matching
-successful `main` build.
+Development pushes and pull requests run native Linux and Windows validation.
+An Ubuntu job also checks all six Rust targets. Pushes to main run native
+validation and build the full release matrix. Successful full builds on main
+publish downloadable artifacts for 90 days. The release workflow reuses
+artifacts from the matching successful main build.
 
-Verify locally before pushing or opening a pull request. CI checks the clean
-committed state and runs native platform verification. Local builds alone do
-not reduce runner usage while the same CI jobs remain enabled.
+To reproduce the target checks on Linux, install the target libraries and run
+the following commands from the repository root.
+
+```bash
+targets=(
+  x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+  x86_64-apple-darwin aarch64-apple-darwin
+  x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+)
+rustup target add "${targets[@]}"
+for target in "${targets[@]}"; do
+  cargo build --lib --locked --target "$target" || exit 1
+  cargo check --all-targets --locked --target "$target" || exit 1
+done
+```
+
+The library build generates target-specific machine code. The check also
+type-checks the CLI and test targets. These commands do not link executables
+or run tests. Native builds and tests still verify platform integration. Run the local
+checks before pushing or opening a pull request.
 
 ## Install a specific GitHub Actions build
 

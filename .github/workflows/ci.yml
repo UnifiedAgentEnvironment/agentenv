@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.mode == 'quick' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","macos-15","windows-2025"]') }}
+        runner: ${{ fromJSON(inputs.mode == 'release' && '["ubuntu-24.04","macos-15","windows-2025"]' || '["ubuntu-24.04","windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -31,22 +31,57 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  verify-targets:
+    if: inputs.mode != 'release'
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile and check all supported targets
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          # Keep targets in sync with the release matrix and release.yml.
+          targets=(
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+            x86_64-apple-darwin aarch64-apple-darwin
+            x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+          )
+          rustup target add "${targets[@]}"
+          for target in "${targets[@]}"; do
+            echo "Checking $target"
+            cargo build --lib --locked --target "$target"
+            cargo check --all-targets --locked --target "$target"
+          done
+
   build:
+    if: inputs.mode == 'release'
     needs: validate
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.mode == 'quick' &&
-          '[{"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","extension":""}]' ||
-          '[
-          {"runner":"macos-15","target":"aarch64-apple-darwin","extension":""},
-          {"runner":"macos-15-intel","target":"x86_64-apple-darwin","extension":""},
-          {"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","extension":""},
-          {"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","extension":""},
-          {"runner":"windows-2025","target":"x86_64-pc-windows-msvc","extension":".exe"},
-          {"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","extension":".exe"}
-          ]') }}
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            extension: ""
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            extension: ""
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            extension: ""
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            extension: ""
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: ".exe"
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            extension: ".exe"
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -56,7 +91,6 @@ jobs:
         env:
           AGENTENV_BUILD_HASH: ${{ github.sha }}
       - name: Prepare release artifact
-        if: inputs.mode == 'release'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -67,7 +101,6 @@ jobs:
           cp "target/release/agentenv${EXTENSION}" "dist/$asset"
           node -e 'const fs=require("fs"),crypto=require("crypto"),p=process.argv[1]; console.log(crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex"), p)' "dist/$asset" > "dist/$asset.sha256"
       - uses: actions/upload-artifact@v7
-        if: inputs.mode == 'release'
         with:
           name: agentenv-${{ matrix.target }}
           path: dist/*
