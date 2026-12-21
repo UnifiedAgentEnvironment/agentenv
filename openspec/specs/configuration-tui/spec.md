@@ -36,7 +36,7 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **AND** scalar Information and Repository fields enter edit mode in their existing rows and keep the cursor visible while editing
 - **AND** directory browsers occupy the form column and return to it after selection or cancellation
 - **AND** Environment variables appear in a Key and Value table with Add variable below it
-- **AND** Specification leaves a blank row after Specification Location and displays Arc42, ADR, and Spec-Driven in a table with a Path column
+- **AND** Specification leaves a blank row after Specification Location and displays Arc42, ADR, Project, and Spec-Driven in a table with a Path column
 - **AND** Space toggles enablement and Enter opens a documentation path or the Spec-Driven selection
 
 #### Scenario: Select a specification framework
@@ -53,26 +53,33 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **AND** the local Source determines the read-only target immediately and requires no checkout preparation
 - **AND** target paths remain machine-local and Project Paths selection is constrained to the target
 
-#### Scenario: Configure a supported agent
+#### Scenario: Configure shared instructions and agents
 
-- **WHEN** the user highlights Agents, the overview lists all supported agents in an Agent and Activated table
-- **THEN** Enter or Right on Agents immediately expands the navigation tree with the first agent selected
-- **AND** Space on an agent toggles its activation in the manifest
-- **AND** Enter on an agent focuses its Activate, Instructions, and Settings controls in a compact upper panel
-- **AND** Activate shows the agent's current state and toggles with Space or Enter
-- **AND** the navigation tree omits activation checkboxes
-- **AND** Instructions and Settings appear on consecutive rows
-- **AND** one blank row separates the controls from the file preview
-- **AND** the lower panel previews the selected file, shows a vertical scrollbar with arrows, and scrolls with Shift+Up/Down without changing the menu selection
-- **AND** Enter on a file opens the multiline editor and marks only the editor panel as focused
-- **AND** Esc returns to the preview with the edited text held in memory
+- **WHEN** the user highlights Agents
+- **THEN** the tree lists General first, followed by supported agents and their activation state
+- **AND** General contains the shared
+  `.agentenv/agents/AGENTS.md` file
+- **AND** individual agents retain Activate and Settings controls
+- **AND** the shared file uses the multiline preview and editor with the
+  existing focus, scrolling and save/discard behavior
+- **AND** long lines soft-wrap in the editor without inserting line breaks
 
 #### Scenario: Save or discard agent files
 
-- **WHEN** the user edits agent instructions or settings
-- **THEN** the editor targets `.agentenv/agents/<agent-id>/` with `AGENTS.md` and `config.toml` for Codex or `CLAUDE.md` and `settings.json` for Claude Code
+- **WHEN** the user edits native agent settings or shared instructions
+- **THEN** the editor targets the shared file or the corresponding
+  `config.toml` or `settings.json` in the agent directory
 - **AND** it validates edited settings in the native format before saving
-- **AND** F2, Save & Exit, and Save & Apply persist changed files with the manifest, while Exit without Saving discards pending agent file changes
+- **AND** Claude Code settings validate against the bundled strict settings schema
+- **AND** F2, Save & Exit, and Save & Apply persist changed files with the
+  manifest, while Exit without Saving discards pending changes
+
+#### Scenario: Configure Project documentation
+
+- **WHEN** the user opens Specification
+- **THEN** Project appears alongside Arc42 and ADR with enablement and path
+- **AND** the default path is `docs/project`
+- **AND** the existing directory browser and path validation apply
 
 #### Scenario: Configure two repositories
 

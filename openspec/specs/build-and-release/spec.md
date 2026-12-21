@@ -10,21 +10,44 @@ Keep development validation inexpensive while producing verified release binarie
 
 ### Requirement: Share and scale CI validation
 
-A `develop` push SHALL run formatting on Linux, Clippy and tests on Linux and Windows, and a Linux x64 build. Pull requests targeting `main` and pushes to `main` SHALL validate on Linux, macOS, and Windows and build the full matrix. Shared steps SHALL use reusable CI.
-
-#### Scenario: Produce full build artifacts
-
-- **WHEN** CI builds the full matrix
-- **THEN** Linux, macOS, and Windows build x64 and arm64 binaries with the embedded commit hash, a target-specific filename, and its SHA-256 sidecar
+The development workflow SHALL run on pushes to `develop` and on pull
+requests. It SHALL validate Linux and Windows natively, then build the Rust
+library and check all six supported Rust targets in parallel on Linux.
+Formatting SHALL be checked on Linux. Each target job SHALL display its
+system and architecture. Shared steps SHALL use local actions and scripts.
 
 #### Scenario: Validate a development push
 
 - **WHEN** a commit is pushed to `develop`
-- **THEN** CI checks Linux and Windows and builds Linux x64 without running the full build matrix
+- **THEN** the development workflow runs validation and six parallel target checks without a native release build
+
+#### Scenario: Validate a pull request
+
+- **WHEN** a pull request is opened or updated
+- **THEN** the development workflow runs validation and target checks
+
+### Requirement: Build native binaries
+
+The build workflow SHALL run on pushes to `main` and pull requests targeting
+`main`. It SHALL build Linux, macOS and Windows x64 and arm64 binaries on
+matching native runners, embed the commit hash, and upload target-specific
+binaries and SHA-256 sidecars. Native validation SHALL run on Linux x64,
+Windows x64 and macOS ARM64 for main pushes and on macOS ARM64 for pull
+requests targeting main.
+
+#### Scenario: Build a pull request
+
+- **WHEN** a pull request targets `main`
+- **THEN** the build workflow produces native artifacts for inspection
+
+#### Scenario: Build main
+
+- **WHEN** a commit is pushed to `main`
+- **THEN** the build workflow produces the full native release matrix
 
 ### Requirement: Publish verified build artifacts
 
-A tag push SHALL locate the successful `main` build for the same commit, waiting for an in-progress build when necessary. The release workflow SHALL reuse its artifacts, require all expected binaries and checksums, and publish the installers with them. It SHALL fail if the matching build or required assets are unavailable. A tag containing a hyphen SHALL be published as a prerelease.
+A tag push SHALL locate the successful `main` push build for the same commit, waiting for an in-progress build when necessary. The release workflow SHALL reuse its artifacts, verify all expected binaries against their checksums, and publish the installers with them. It SHALL fail if the matching build or required assets are unavailable. A tag containing a hyphen SHALL be published as a prerelease.
 
 #### Scenario: Tag a release
 

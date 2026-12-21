@@ -1,7 +1,13 @@
 use super::defaults::sync_defaults;
 use super::home::{claude_home_clean, ensure_home, lock_project_home};
-use super::marketplaces::sync_marketplaces_with_sources;
-use super::plugins::{path_for, sync_plugins};
+use super::marketplaces::{
+    preflight_reconciliation_sources, recover_marketplace_intent, retire_marketplaces,
+    retirement_preview, sync_marketplaces_with_sources,
+};
+use super::plugins::{
+    has_managed_plugins, path_for, recover_pending_plugins, remove_before_marketplaces,
+    sync_plugins,
+};
 use crate::command_rules;
 use crate::config::{canonical, Config, SpecSystem};
 use crate::workspace::{self, Workspace};
@@ -41,6 +47,13 @@ pub fn prepare_workspace_reporting(
     })?;
     let _guard = lock_project_home(&config.root)?;
     let mut changes = Vec::new();
+    for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
+        if !config.manifest.agents.iter().any(|agent| agent == id)
+            && has_managed_plugins(native, &config.root)?
+        {
+            changes.extend(remove_before_marketplaces(native, root, config)?);
+        }
+    }
     for agent in &config.manifest.agents {
         let native = if agent == "claude-code" {
             "claude"
@@ -48,6 +61,9 @@ pub fn prepare_workspace_reporting(
             "codex"
         };
         if crate::find_executable(native).is_none() {
+            if super::plugins::pending_plugin_cleanup(native, config)? {
+                return Err(err(12, format!("Pending {native} plugin cleanup requires the native CLI. Install it and rerun agentenv apply.")));
+            }
             changes.push(format!(
                 "Skipped {agent}: native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure this agent."
             ));
@@ -57,7 +73,13 @@ pub fn prepare_workspace_reporting(
             &format!("Prepare {agent}"),
             &format!("Prepare the isolated {agent} home and verify its Marketplace registrations"),
         ))?;
+        preflight_reconciliation_sources(native, config)?;
         ensure_home(native, &config.root)?;
+        recover_marketplace_intent(native, root, &config.root)?;
+        recover_pending_plugins(native, root, &config.root)?;
+        retirement_preview(native, root, config)?;
+        changes.extend(remove_before_marketplaces(native, root, config)?);
+        changes.extend(retire_marketplaces(native, root, config)?);
         let (names, market_changes) =
             sync_marketplaces_with_sources(native, root, config, refresh, sources, progress)?;
         changes.extend(market_changes);
@@ -171,6 +193,13 @@ pub fn launch_with_report(
     }
     if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
         super::defaults::validate_hook_launch(native, args, workspace, config)?;
+    }
+    if let Some(config) = &config {
+        if !super::plugins::plugins_current(native, &root, config)
+            || !super::marketplaces::marketplaces_current(native, &root, config)
+        {
+            return Err(err(15, format!("Managed {native} plugins or Marketplaces need reconciliation. Run agentenv apply before starting.")));
+        }
     }
     let managed_home = ensure_home(native, config_root)?;
     if native == "claude" && config.is_none() && managed_home.join("settings.json").exists() {

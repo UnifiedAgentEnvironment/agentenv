@@ -14,6 +14,7 @@ const AGENTS: [&str; 2] = ["codex", "claude-code"];
 pub(super) struct ProfileDraft {
     pub file: ProfileFile,
     pub agents: BTreeMap<String, ProfileAgentFiles>,
+    pub instructions: Option<String>,
     original_id: Option<String>,
 }
 
@@ -170,6 +171,16 @@ impl MarketplaceDraft {
                 ),
             ));
         }
+        let shared_path = parent.join("instructions.md");
+        let shared_bytes = read_file(&self.root, &shared_path)?;
+        let shared_instructions = shared_bytes
+            .as_ref()
+            .map(|bytes| {
+                String::from_utf8(bytes.clone())
+                    .map_err(|error| err(11, format!("Invalid {}: {error}", shared_path.display())))
+            })
+            .transpose()?;
+        self.originals.insert(shared_path, shared_bytes);
         let mut agents = BTreeMap::new();
         for agent in AGENTS {
             let (instructions, settings) = agent_filenames(agent).expect("supported agent");
@@ -180,6 +191,15 @@ impl MarketplaceDraft {
             ] {
                 let relative = parent.join("agents").join(agent).join(name);
                 let bytes = read_file(&self.root, &relative)?;
+                if name == instructions && bytes.is_some() {
+                    return Err(err(
+                        11,
+                        format!(
+                            "Move legacy {} to shared instructions.md",
+                            relative.display()
+                        ),
+                    ));
+                }
                 *value = bytes
                     .as_ref()
                     .map(|b| {
@@ -196,6 +216,7 @@ impl MarketplaceDraft {
         Ok(ProfileDraft {
             file,
             agents,
+            instructions: shared_instructions,
             original_id,
         })
     }
@@ -278,6 +299,7 @@ impl MarketplaceDraft {
             // Copy the current draft to the new location without moving the old files.
             profile.file = self.profiles[index].file.clone();
             profile.agents = self.profiles[index].agents.clone();
+            profile.instructions = self.profiles[index].instructions.clone();
         }
         profile.original_id = self.profiles[index].original_id.clone();
         self.catalog.profiles[index] = ProfileDeclaration::File {
@@ -359,6 +381,14 @@ impl MarketplaceDraft {
                     ));
                 }
             }
+            let shared_path = parent.join("instructions.md");
+            let shared = profile
+                .instructions
+                .as_ref()
+                .map(|text| text.as_bytes().to_vec());
+            if self.originals.get(&shared_path) != Some(&shared) {
+                writes.insert(shared_path, shared);
+            }
             let text = yaml(&profile.file)?;
             if self.yaml_baselines.get(&relative) != Some(&text) {
                 writes.insert(relative.clone(), Some(text.into_bytes()));
@@ -366,6 +396,12 @@ impl MarketplaceDraft {
             for agent in AGENTS {
                 let (instructions, settings) = agent_filenames(agent).expect("supported agent");
                 let files = profile.agents.get(agent);
+                if files.and_then(|f| f.instructions.as_ref()).is_some() {
+                    return Err(err(
+                        11,
+                        "Move agent-specific instructions to shared instructions.md",
+                    ));
+                }
                 if let Some(text) = files.and_then(|f| f.settings.as_deref()) {
                     validate_native_settings(agent, text).map_err(|e| {
                         err(
@@ -503,8 +539,8 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            base.join("profiles/one/agents/codex/AGENTS.md"),
-            "Codex only\n",
+            base.join("profiles/one/instructions.md"),
+            "Shared instructions\n",
         )
         .unwrap();
         fs::write(
@@ -637,7 +673,7 @@ mod tests {
             .exists());
         assert!(root
             .path()
-            .join(".agentenv/custom/location/agents/codex/AGENTS.md")
+            .join(".agentenv/custom/location/instructions.md")
             .exists());
         assert_eq!(
             MarketplaceDraft::load(root.path()).unwrap().profiles[0]
@@ -714,10 +750,11 @@ mod tests {
             agents: None,
             justification: None,
         });
+        draft.profiles[0].instructions = Some("Shared instructions".into());
         draft.profiles[0].agents.insert(
             "claude-code".into(),
             ProfileAgentFiles {
-                instructions: Some("Claude only".into()),
+                instructions: None,
                 settings: Some(r#"{"model":"example"}"#.into()),
             },
         );
@@ -733,10 +770,8 @@ mod tests {
         assert_eq!(profiles[0].git_hooks[0].event, "pre-commit");
         assert_eq!(profiles[0].command_rules[0].decision, Decision::Ask);
         assert_eq!(
-            profiles[0].agent_files["claude-code"]
-                .instructions
-                .as_deref(),
-            Some("Claude only")
+            profiles[0].instructions.as_deref(),
+            Some("Shared instructions")
         );
     }
 

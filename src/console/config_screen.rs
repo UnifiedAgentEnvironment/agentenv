@@ -183,7 +183,7 @@ fn section_index(context: &str) -> usize {
     match context {
         "agents" => 1,
         "environmentVariables" => 2,
-        "arc42" | "adr" | "specification" | "documentation" => 3,
+        "arc42" | "adr" | "project" | "specification" | "documentation" => 3,
         "marketplaces" => 4,
         "plugins" => 5,
         "repository" => 6,
@@ -208,7 +208,7 @@ fn default_manifest(root: &Path) -> String {
             }
         })
         .collect::<String>();
-    format!("apiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
+    format!("apiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - project: true\n    path: docs/project\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
 }
 
 fn key(name: &str) -> Value {
@@ -412,7 +412,7 @@ fn edit_scalar(
         }
         return Ok(());
     }
-    if field == "path" && matches!(context, "specification" | "arc42" | "adr") {
+    if field == "path" && matches!(context, "specification" | "arc42" | "adr" | "project") {
         if let Some(chosen) = tui.browse(root, "Select specification directory")? {
             if let Ok(relative) = chosen.strip_prefix(root) {
                 *node = key(&portable_relative_path(relative));
@@ -1238,12 +1238,14 @@ fn edit_plugin(tui: &mut Tui, entry: &mut Value, infos: &[MarketplaceInfo]) -> R
     Ok(())
 }
 
-fn specification_fields() -> [String; 6] {
+fn specification_fields() -> [String; 8] {
     [
         "Arc42 · enabled",
         "Arc42 · path",
         "ADR · enabled",
         "ADR · path",
+        "Project · enabled",
+        "Project · path",
         "Spec-driven · enabled",
         "Spec-driven · framework",
     ]
@@ -1252,9 +1254,18 @@ fn specification_fields() -> [String; 6] {
 
 fn specification_field_mut(yaml: &mut Value, index: usize) -> Option<&mut Value> {
     let project = get_mut(yaml, "project")?;
-    if index < 4 {
+    if index < 6 {
         let documentation = get_mut(project, "documentation")?;
-        let document = get_mut(documentation, if index < 2 { "arc42" } else { "adr" })?;
+        let document = get_mut(
+            documentation,
+            if index < 2 {
+                "arc42"
+            } else if index < 4 {
+                "adr"
+            } else {
+                "project"
+            },
+        )?;
         get_mut(
             document,
             if index.is_multiple_of(2) {
@@ -1265,7 +1276,7 @@ fn specification_field_mut(yaml: &mut Value, index: usize) -> Option<&mut Value>
         )
     } else {
         let spec = get_mut(project, "specification")?;
-        get_mut(spec, if index == 4 { "enabled" } else { "type" })
+        get_mut(spec, if index == 6 { "enabled" } else { "type" })
     }
 }
 fn skill_locations(yaml: &Value) -> Vec<(Option<usize>, usize, String)> {
@@ -3213,6 +3224,22 @@ fn section_details(
                 ("ADR · enabled", entry("adr", "enabled")),
                 ("ADR · path", entry("adr", "path")),
                 (
+                    "Project · enabled",
+                    if entry("project", "enabled").is_empty() {
+                        "true".into()
+                    } else {
+                        entry("project", "enabled")
+                    },
+                ),
+                (
+                    "Project · path",
+                    if entry("project", "path").is_empty() {
+                        "docs/project".into()
+                    } else {
+                        entry("project", "path")
+                    },
+                ),
+                (
                     "Spec-driven",
                     spec.and_then(|s| get(s, "enabled"))
                         .map(string)
@@ -3377,26 +3404,50 @@ fn set_specification_framework(yaml: &mut Value, framework: &str) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpecificationEntry {
+    Location,
+    Document(&'static str),
+    Framework,
+}
+
+fn specification_entry(row: usize, single: bool) -> Option<SpecificationEntry> {
+    if !single && row == 0 {
+        return Some(SpecificationEntry::Location);
+    }
+    match row.checked_sub(usize::from(!single))? {
+        0 => Some(SpecificationEntry::Document("arc42")),
+        1 => Some(SpecificationEntry::Document("adr")),
+        2 => Some(SpecificationEntry::Document("project")),
+        3 => Some(SpecificationEntry::Framework),
+        _ => None,
+    }
+}
+
 fn specification_table_rows(yaml: &Value) -> Vec<[String; 2]> {
     let docs = get(yaml, "project").and_then(|project| get(project, "documentation"));
-    let mut rows = [("arc42", "Arc42", "docs/arc42"), ("adr", "ADR", "docs/adr")]
-        .into_iter()
-        .map(|(field, label, default_path)| {
-            let doc = docs.and_then(|docs| get(docs, field));
-            let enabled = doc
-                .and_then(|doc| get(doc, "enabled"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let path = doc
-                .and_then(|doc| get(doc, "path"))
-                .and_then(Value::as_str)
-                .unwrap_or(default_path);
-            [
-                format!("[{}] {label}", if enabled { "✓" } else { " " }),
-                path.into(),
-            ]
-        })
-        .collect::<Vec<_>>();
+    let mut rows = [
+        ("arc42", "Arc42", "docs/arc42"),
+        ("adr", "ADR", "docs/adr"),
+        ("project", "Project", "docs/project"),
+    ]
+    .into_iter()
+    .map(|(field, label, default_path)| {
+        let doc = docs.and_then(|docs| get(docs, field));
+        let enabled = doc
+            .and_then(|doc| get(doc, "enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let path = doc
+            .and_then(|doc| get(doc, "path"))
+            .and_then(Value::as_str)
+            .unwrap_or(default_path);
+        [
+            format!("[{}] {label}", if enabled { "✓" } else { " " }),
+            path.into(),
+        ]
+    })
+    .collect::<Vec<_>>();
     let framework = specification_framework(yaml);
     let path = match framework {
         "None" => "—",
@@ -3618,6 +3669,7 @@ fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) ->
             let mut rows = vec![
                 format!("{}  Arc42", checkbox(enabled("arc42"))),
                 format!("{}  ADR", checkbox(enabled("adr"))),
+                format!("{}  Project", checkbox(enabled("project"))),
                 format!("{}  Spec-Driven · {}", checkbox(spec_enabled), framework),
             ];
             if !single_repository(yaml) {
@@ -3691,14 +3743,27 @@ fn setting_value_preview(
                 (String::new(), Vec::new())
             }
         }
-        3 => match row.min(2) {
-            0 | 1 => {
-                let group = if row == 0 { "arc42" } else { "adr" };
+        3 => match specification_entry(row, single_repository(yaml)) {
+            Some(SpecificationEntry::Location) => (
+                "Specification Location".into(),
+                vec![if specification_in_code(yaml) {
+                    "Code"
+                } else {
+                    "Config"
+                }
+                .into()],
+            ),
+            Some(SpecificationEntry::Document(group)) => {
                 let document = project
                     .and_then(|value| get(value, "documentation"))
                     .and_then(|value| get(value, group));
+                let title = match group {
+                    "arc42" => "Arc42",
+                    "adr" => "ADR",
+                    _ => "Project",
+                };
                 (
-                    if row == 0 { "Arc42" } else { "ADR" }.into(),
+                    title.into(),
                     aligned_rows(&[
                         (
                             "Enabled",
@@ -3717,7 +3782,7 @@ fn setting_value_preview(
                     ]),
                 )
             }
-            _ => {
+            Some(SpecificationEntry::Framework) => {
                 let spec = project.and_then(|value| get(value, "specification"));
                 (
                     "Spec-Driven".into(),
@@ -3737,6 +3802,7 @@ fn setting_value_preview(
                     ]),
                 )
             }
+            None => (String::new(), Vec::new()),
         },
         _ => {
             let repository = project.and_then(|value| get(value, "repository"));
@@ -3865,12 +3931,29 @@ fn project_settings_form_rows(yaml: &Value, section: usize, target: Option<&Path
                                 "Config".into()
                             }
                         }
-                        Some(i @ (0 | 1)) => project
+                        Some(i @ 0..=2) => project
                             .and_then(|p| get(p, "documentation"))
-                            .and_then(|docs| get(docs, if i == 0 { "arc42" } else { "adr" }))
+                            .and_then(|docs| {
+                                get(
+                                    docs,
+                                    if i == 0 {
+                                        "arc42"
+                                    } else if i == 1 {
+                                        "adr"
+                                    } else {
+                                        "project"
+                                    },
+                                )
+                            })
                             .and_then(|doc| get(doc, "path"))
                             .map(string)
-                            .unwrap_or_default(),
+                            .unwrap_or_else(|| {
+                                if i == 2 {
+                                    "docs/project".into()
+                                } else {
+                                    String::new()
+                                }
+                            }),
                         Some(_) => specification_framework(yaml).into(),
                     };
                     let label = label.split(" · ").next().unwrap_or(label);
@@ -3898,35 +3981,22 @@ fn environment_entries_mut(yaml: &mut Value) -> Option<&mut Vec<Value>> {
         .and_then(Value::as_sequence_mut)
 }
 
-fn toggle_setting(yaml: &mut Value, section: usize, row: usize) {
-    match section {
-        3 if row < 2 => {
-            let group = if row == 0 { "arc42" } else { "adr" };
-            let Some(doc) = get_mut(yaml, "project")
-                .and_then(|project| get_mut(project, "documentation"))
-                .and_then(|documentation| get_mut(documentation, group))
-            else {
-                return;
-            };
-            let enabled = get(doc, "enabled").and_then(Value::as_bool).unwrap_or(true);
-            if let Some(map) = doc.as_mapping_mut() {
-                map.insert(key("enabled"), Value::Bool(!enabled));
-            }
+fn toggle_specification_entry(yaml: &mut Value, entry: SpecificationEntry) {
+    let source = match entry {
+        SpecificationEntry::Document(group) => get_mut(yaml, "project")
+            .and_then(|project| get_mut(project, "documentation"))
+            .and_then(|documentation| get_mut(documentation, group)),
+        SpecificationEntry::Framework => {
+            get_mut(yaml, "project").and_then(|project| get_mut(project, "specification"))
         }
-        3 => {
-            let Some(spec) =
-                get_mut(yaml, "project").and_then(|project| get_mut(project, "specification"))
-            else {
-                return;
-            };
-            let enabled = get(spec, "enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if let Some(map) = spec.as_mapping_mut() {
-                map.insert(key("enabled"), Value::Bool(!enabled));
-            }
-        }
-        _ => {}
+        SpecificationEntry::Location => None,
+    };
+    if let Some(map) = source.and_then(Value::as_mapping_mut) {
+        let enabled = map
+            .get(key("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        map.insert(key("enabled"), Value::Bool(!enabled));
     }
 }
 
@@ -4094,7 +4164,7 @@ pub fn run(
         }
         project.entry(key("documentation")).or_insert_with(|| {
             serde_yaml::from_str(
-                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adr}\n",
+                "arc42: {enabled: false, path: docs/arc42}\nadr: {enabled: false, path: docs/adr}\nproject: {enabled: true, path: docs/project}\n",
             )
             .expect("default documentation")
         });
@@ -4105,6 +4175,15 @@ pub fn run(
             project.entry(key("repository")).or_insert_with(|| {
                 serde_yaml::from_str("type: github\nsource: ''\nref: null\n")
                     .expect("default repository")
+            });
+        }
+        if let Some(documentation) = project
+            .get_mut(key("documentation"))
+            .and_then(Value::as_mapping_mut)
+        {
+            documentation.entry(key("project")).or_insert_with(|| {
+                serde_yaml::from_str("{enabled: true, path: docs/project}")
+                    .expect("default project documentation")
             });
         }
         if let Some(specification) = project.get_mut(key("specification")) {
@@ -6136,69 +6215,58 @@ pub fn run(
                             ));
                         }
                     }
-                    3 => {
-                        let offset = usize::from(!single_repository(&yaml));
-                        let index = field_cursor.checked_sub(offset);
-                        match index {
-                            None => {
-                                inspector = InspectorState::Choice(ChoiceState {
-                                    target: ChoiceTarget::SpecificationLocation,
-                                    options: vec!["Config".into(), "Code".into()],
-                                    selected: usize::from(specification_in_code(&yaml)),
-                                });
-                            }
-                            Some(2) => {
-                                let framework = specification_framework(&yaml);
-                                let options =
-                                    vec!["None".into(), "openspec".into(), "spec-kit".into()];
-                                inspector = InspectorState::Choice(ChoiceState {
-                                    target: ChoiceTarget::SpecificationFramework,
-                                    selected: options
-                                        .iter()
-                                        .position(|option: &String| option == framework)
-                                        .unwrap_or(0),
-                                    options,
-                                });
-                            }
-                            Some(index @ 0..=1) => {
-                                let project = get(&yaml, "project");
-                                let group = if index == 0 { "arc42" } else { "adr" };
-                                let current = project
-                                    .and_then(|p| get(p, "documentation"))
-                                    .and_then(|docs| get(docs, group))
-                                    .and_then(|doc| get(doc, "path"));
-                                let owner = match specification_root_for_editor(
-                                    root,
-                                    &yaml,
-                                    target.as_deref(),
-                                ) {
+                    3 => match specification_entry(field_cursor, single_repository(&yaml)) {
+                        Some(SpecificationEntry::Location) => {
+                            inspector = InspectorState::Choice(ChoiceState {
+                                target: ChoiceTarget::SpecificationLocation,
+                                options: vec!["Config".into(), "Code".into()],
+                                selected: usize::from(specification_in_code(&yaml)),
+                            });
+                        }
+                        Some(SpecificationEntry::Framework) => {
+                            let framework = specification_framework(&yaml);
+                            let options = vec!["None".into(), "openspec".into(), "spec-kit".into()];
+                            inspector = InspectorState::Choice(ChoiceState {
+                                target: ChoiceTarget::SpecificationFramework,
+                                selected: options
+                                    .iter()
+                                    .position(|option: &String| option == framework)
+                                    .unwrap_or(0),
+                                options,
+                            });
+                        }
+                        Some(SpecificationEntry::Document(group)) => {
+                            let current = get(&yaml, "project")
+                                .and_then(|p| get(p, "documentation"))
+                                .and_then(|docs| get(docs, group))
+                                .and_then(|doc| get(doc, "path"));
+                            let owner =
+                                match specification_root_for_editor(root, &yaml, target.as_deref())
+                                {
                                     Ok(owner) => owner,
                                     Err(error) => {
                                         notice = error.message;
                                         continue;
                                     }
                                 };
-                                let start = current
-                                    .and_then(Value::as_str)
-                                    .and_then(|relative| {
-                                        config::canonical(&owner.join(relative)).ok()
-                                    })
-                                    .filter(|candidate| {
-                                        candidate.is_dir() && config::inside(candidate, &owner)
-                                    })
-                                    .unwrap_or_else(|| owner.clone());
-                                inspector = InspectorState::Browser(BrowserState {
-                                    target: BrowserTarget::Specification(group.into()),
-                                    current: start,
-                                    root_limit: Some(owner),
-                                    selected: 0,
-                                    creating_directory: false,
-                                    directory_name: TextBuffer::default(),
-                                });
-                            }
-                            _ => {}
+                            let start = current
+                                .and_then(Value::as_str)
+                                .and_then(|relative| config::canonical(&owner.join(relative)).ok())
+                                .filter(|candidate| {
+                                    candidate.is_dir() && config::inside(candidate, &owner)
+                                })
+                                .unwrap_or_else(|| owner.clone());
+                            inspector = InspectorState::Browser(BrowserState {
+                                target: BrowserTarget::Specification(group.into()),
+                                current: start,
+                                root_limit: Some(owner),
+                                selected: 0,
+                                creating_directory: false,
+                                directory_name: TextBuffer::default(),
+                            });
                         }
-                    }
+                        None => {}
+                    },
                     _ => match field_cursor.min(3) {
                         0 => {
                             let current = get(&yaml, "project")
@@ -6271,9 +6339,8 @@ pub fn run(
                 agents.toggle_at(field_cursor, &mut yaml);
             }
             KeyCode::Char(' ') if column_focus == 1 && active_tab == 0 && selected_section == 3 => {
-                let offset = usize::from(!single_repository(&yaml));
-                if let Some(index @ 0..=2) = field_cursor.checked_sub(offset) {
-                    toggle_setting(&mut yaml, selected_section, index);
+                if let Some(entry) = specification_entry(field_cursor, single_repository(&yaml)) {
+                    toggle_specification_entry(&mut yaml, entry);
                 }
             }
             KeyCode::F(7) if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
@@ -6321,7 +6388,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                 project.entry(key(field)).or_insert(Value::Sequence(vec![]));
             }
             project.entry(key("documentation")).or_insert_with(|| serde_yaml::from_str(
-                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adr}\n").expect("default documentation"));
+                "arc42: {enabled: false, path: docs/arc42}\nadr: {enabled: false, path: docs/adr}\nproject: {enabled: true, path: docs/project}\n").expect("default documentation"));
             if let Some(spec) = project.get_mut(key("specification")) {
                 fill_optional(spec, "specification");
             }
@@ -6812,9 +6879,10 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         let context = match right_cursor {
                             0 | 1 => "arc42",
                             2 | 3 => "adr",
+                            4 | 5 => "project",
                             _ => "specification",
                         };
-                        let field = if right_cursor == 5 {
+                        let field = if right_cursor == 7 {
                             "type"
                         } else if right_cursor.is_multiple_of(2) {
                             "enabled"
@@ -6834,7 +6902,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                                 None,
                             )?;
                         }
-                        if right_cursor == 5 {
+                        if right_cursor == 7 {
                             let system = get(&yaml, "project")
                                 .and_then(|p| get(p, "specification"))
                                 .and_then(|s| get(s, "type"))
@@ -7212,6 +7280,51 @@ mod project_settings_form_tests {
     use super::*;
 
     #[test]
+    fn specification_rows_route_to_their_own_actions_in_both_layouts() {
+        for single in [false, true] {
+            let offset = usize::from(!single);
+            if !single {
+                assert_eq!(
+                    specification_entry(0, single),
+                    Some(SpecificationEntry::Location)
+                );
+            }
+            for (index, group) in ["arc42", "adr", "project"].into_iter().enumerate() {
+                assert_eq!(
+                    specification_entry(index + offset, single),
+                    Some(SpecificationEntry::Document(group))
+                );
+            }
+            assert_eq!(
+                specification_entry(3 + offset, single),
+                Some(SpecificationEntry::Framework)
+            );
+            assert_eq!(specification_entry(4 + offset, single), None);
+        }
+    }
+
+    #[test]
+    fn project_and_framework_toggles_are_independent() {
+        let mut yaml: Value = serde_yaml::from_str(
+            "project:\n  documentation:\n    project: {enabled: true, path: docs/project}\n  specification: {enabled: true, type: openspec}\n",
+        ).unwrap();
+        toggle_specification_entry(&mut yaml, SpecificationEntry::Document("project"));
+        assert_eq!(
+            yaml["project"]["documentation"]["project"]["enabled"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(
+            yaml["project"]["specification"]["enabled"].as_bool(),
+            Some(true)
+        );
+        toggle_specification_entry(&mut yaml, SpecificationEntry::Framework);
+        assert_eq!(
+            yaml["project"]["specification"]["enabled"].as_bool(),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn portable_relative_paths_preserve_components_and_parent_segments() {
         let path = Path::new("..").join("Ordner ä").join("api");
         assert_eq!(portable_relative_path(&path), "../Ordner ä/api");
@@ -7286,7 +7399,8 @@ mod project_settings_form_tests {
         assert!(specification[0].contains("Config"));
         assert!(specification[1].contains("docs/arc42"));
         assert!(specification[2].contains("docs/adr"));
-        assert!(specification[3].contains("openspec"));
+        assert!(specification[3].contains("docs/project"));
+        assert!(specification[4].contains("openspec"));
     }
 
     #[test]
@@ -7310,7 +7424,8 @@ mod project_settings_form_tests {
             let rows = specification_table_rows(&yaml);
             assert_eq!(rows[0][1], "docs/architecture");
             assert_eq!(rows[1][1], "docs/decisions");
-            assert_eq!(rows[2][1], display_path);
+            assert_eq!(rows[2][1], "docs/project");
+            assert_eq!(rows[3][1], display_path);
             let text = serialize_project_config(&yaml, &[]).unwrap();
             let parsed = config::validate_text(root.path(), &text).unwrap();
             let spec = &parsed.manifest.project.specification;
@@ -7321,7 +7436,7 @@ mod project_settings_form_tests {
                 assert!(!text.contains("framework:"));
                 assert!(specification_table_rows(&config::normalize_manifest(
                     serde_yaml::from_str(&text).unwrap()
-                ))[2][0]
+                ))[3][0]
                     .contains("None"));
             }
         }
@@ -7340,7 +7455,7 @@ mod project_settings_form_tests {
         );
         yaml[key("projectLayout")] = key("single");
         assert_eq!(project_setting_sections(&yaml), &[0, 3, 1, 2]);
-        assert_eq!(setting_section_rows(&yaml, 3, None).len(), 3);
+        assert_eq!(setting_section_rows(&yaml, 3, None).len(), 4);
     }
 
     #[test]

@@ -468,7 +468,7 @@ pub fn plan_specification_move(
         .collect::<Result<Vec<_>>>()?;
     relative_paths.sort_by_key(|path| path.components().count());
     for path in relative_paths {
-        if [".git", ".agentenv", ".agents", ".claude"]
+        if [".git", ".agentenv", ".agenthome", ".agents", ".claude"]
             .iter()
             .any(|reserved| path.starts_with(reserved))
             || roots.iter().skip(1).any(|scope| {

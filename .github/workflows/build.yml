@@ -1,15 +1,57 @@
-name: Build AgentEnv
+name: AgentEnv Build
 
 on:
   push:
+    branches:
+      - main
+  pull_request:
     branches:
       - main
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    with:
-      mode: release
+  build:
+    name: Build / ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Linux 64bit
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            validate: true
+          - system: Linux ARM64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            validate: false
+          - system: macOS 64bit
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            validate: false
+          - system: macOS ARM64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            validate: true
+          - system: Windows 64bit
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            validate: true
+          - system: Windows ARM64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            validate: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate natively
+        if: matrix.validate && (github.event_name == 'push' || matrix.target == 'aarch64-apple-darwin')
+        uses: ./.github/actions/validate
+      - uses: ./.github/actions/build-release
+        with:
+          target: ${{ matrix.target }}

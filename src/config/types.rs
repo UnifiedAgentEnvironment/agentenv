@@ -102,7 +102,7 @@ pub struct Project {
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,
     pub specification: Specification,
-    #[serde(default)]
+    #[serde(default = "default_documentation")]
     pub documentation: Option<Documentation>,
     #[serde(default)]
     pub plugins: Vec<Plugin>,
@@ -127,6 +127,27 @@ pub struct Documentation {
     pub arc42: DocumentSource,
     #[serde(default = "default_adr")]
     pub adr: DocumentSource,
+    #[serde(default = "default_project_documentation", alias = "custom")]
+    pub project: DocumentSource,
+}
+fn default_project_documentation() -> DocumentSource {
+    DocumentSource {
+        enabled: true,
+        path: "docs/project".into(),
+    }
+}
+fn default_documentation() -> Option<Documentation> {
+    Some(Documentation {
+        arc42: DocumentSource {
+            enabled: false,
+            ..default_arc42()
+        },
+        adr: DocumentSource {
+            enabled: false,
+            ..default_adr()
+        },
+        project: default_project_documentation(),
+    })
 }
 fn default_arc42() -> DocumentSource {
     DocumentSource {

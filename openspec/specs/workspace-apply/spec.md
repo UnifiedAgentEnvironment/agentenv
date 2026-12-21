@@ -82,42 +82,69 @@ Apply SHALL attempt to refresh configured Marketplace and standalone skill sourc
 
 ### Requirement: Copy private instruction templates
 
-Apply SHALL generate instruction files in the target scopes for enabled agents, preserving configured private templates and project-owned files. The layout SHALL determine how specification locations are made available in those scopes. Git-local exclusions SHALL cover managed outputs at the narrowest applicable path.
+Apply SHALL generate at most one shared `AGENTS.md` per checkout scope from
+the private shared template, selected shared profile guidance, documentation
+references and generated skill-scope rules. It SHALL preserve project-owned
+files and the private templates. It SHALL NOT generate `CLAUDE.md`.
+Git-local exclusions SHALL cover managed outputs at the narrowest applicable
+path.
 
-#### Scenario: Generate scoped instructions
+#### Scenario: Generate instructions for any enabled agent
 
-- **WHEN** a root or scoped template exists under `.agentenv/agents/<agent-id>/`, using `paths/<project-path>/` for configured paths
-- **THEN** the matching checkout file starts with the original template bytes and includes selected profile guidance and generated skill-scope instructions
-- **AND** a Claude template with standalone `@AGENTS.md` imports the generated guidance in that scope
-- **AND** where both templates are absent and apply generates an AGENTS.md, it generates the usual Claude import for Claude Code
-- **AND** supplemental Markdown files are copied byte for byte, conflicting copies for the same destination fail apply, and private templates remain intact
+- **WHEN** Codex, Claude Code, or both are available and a scope has guidance
+- **THEN** the shared template at `.agentenv/agents/AGENTS.md` or
+  `.agentenv/agents/paths/<project-path>/AGENTS.md` leads the generated file
+- **AND** the same effective guidance produces the same file for each agent selection
+- **AND** no Claude import or second instruction file is generated
 
 #### Scenario: Generate skill-scope rules
 
 - **WHEN** a scope has active standalone skills or the root has configured plugins
-- **THEN** AgentEnv generates English instructions that allow only skills from configured root plugins, root standalone skills, and standalone skills selected for that scope
-- **AND** the instructions list allowed plugin IDs and selected standalone skills, plus excluded skills from other scopes, using bundled skill names only when known
+- **THEN** AgentEnv generates English instructions that allow configured root
+  plugins, root standalone skills, and standalone skills selected for that scope
+- **AND** the instructions list allowed plugin IDs and selected skills, plus
+  excluded skills from other scopes, using bundled names only when known
 
-#### Scenario: Exclude generated checkout artifacts
+#### Scenario: Project documentation
 
-- **WHEN** apply projects private OpenSpec, Arc42, or ADR content into checkout scopes or writes managed instructions and skills
-- **THEN** private specification links appear at the root and configured paths as applicable, and Git local exclusions use exact anchored entries for links, managed skill directories, and other managed instruction files
-- **AND** unrelated checkout files stay visible and tracked or unowned destinations and modified managed copies are preserved
+- **WHEN** Project is enabled
+- **THEN** the shared instructions reference the configured Project directory
+- **AND** the directory is prepared and made available using the same layout,
+  link and exclusion rules as Arc42 and ADR
+- **AND** Project is referenced even when Arc42 and ADR are disabled
+
+#### Scenario: Retire managed Claude outputs
+
+- **WHEN** a previous apply owns an unchanged generated `CLAUDE.md`
+- **THEN** apply may remove that obsolete output and its managed exclusion
+- **AND** modified, tracked or unowned files are preserved and reported
 
 #### Scenario: An instruction template changes
 
-- **WHEN** private `.agentenv/agents/codex/paths/frontend/AGENTS.md` changes after apply
-- **THEN** doctor reports drift and apply refreshes the unchanged managed `frontend/AGENTS.md` in the checkout
+- **WHEN** a private shared scoped template changes after apply
+- **THEN** Doctor reports drift and apply refreshes the unchanged managed file
 
 #### Scenario: Public project owns the destination
 
-- **WHEN** `AGENTS.md` is tracked or already exists as a project-owned file where AgentEnv plans a copy
+- **WHEN** `AGENTS.md` is tracked or already exists as a project-owned file
 - **THEN** apply reports the conflicting path and preserves the file
 
 #### Scenario: Reconcile the single-repository exclude file
 
 - **WHEN** apply uses one checkout for both config and target
-- **THEN** the Git-local exclude retains `/.agents/` for runtime data and the exact entries for generated artifacts, while repository-owned specification directories receive no new AgentEnv exclusions
+- **THEN** Git-local exclusions retain runtime exclusions and exact managed
+  artifact entries without excluding repository-owned documentation
+
+#### Scenario: Supplemental Markdown
+
+- **WHEN** enabled agent directories provide supplemental Markdown
+- **THEN** AgentEnv copies it byte for byte and reports conflicting copies
+
+#### Scenario: Legacy private instructions
+
+- **WHEN** legacy project instruction files contain text absent from the shared source
+- **THEN** apply reports the paths and requests explicit migration before
+  discarding their guidance
 
 ### Requirement: Record only machine-local checkout paths
 
@@ -300,7 +327,11 @@ After merging native settings, AgentEnv SHALL render applicable rules for each c
 
 ### Requirement: Reconcile owned command-rule output
 
-AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime state under `.agents/`. Apply SHALL remove previously owned entries before adding current rules, preserving unrelated and pre-existing entries. It SHALL rewrite only its owned Codex rules file and report an unowned file at that path. `default.rules` SHALL stay untouched.
+AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime
+state under `.agenthome/`. Apply SHALL remove previously owned entries
+before adding current rules, preserving unrelated and pre-existing entries.
+It SHALL rewrite only its owned Codex rules file and report an unowned file
+at that path. `default.rules` SHALL stay untouched.
 
 #### Scenario: Remove a rule and preserve native settings
 
@@ -329,7 +360,12 @@ Dry-run SHALL report planned command-rule additions, removals, skipped approvals
 
 ### Requirement: Reconcile native configuration for enabled AI hooks
 
-Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json` and their matching trust state into `.codex/config.toml`. It SHALL merge enabled Claude Code hooks into the target's `.claude/settings.json` and the configuration checkout's managed `.agents/claude/settings.json`. Claude Code uses native hook entries without a per-hook trust field. Both outputs SHALL reflect the same project selection wherever the native harnesses support it.
+Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json`
+and their matching trust state into `.codex/config.toml`. It SHALL merge
+enabled Claude Code hooks into the target's `.claude/settings.json` and the
+configuration checkout's managed `.agenthome/claude/settings.json`. Claude
+Code uses native hook entries without a per-hook trust field. Both outputs
+SHALL reflect the same project selection wherever the native harnesses support it.
 
 #### Scenario: Enable, change, or disable a hook
 
@@ -366,3 +402,15 @@ Apply SHALL use the manifest's current AgentEnv opt-in and trust settings and th
 - **WHEN** a trusted Marketplace adds a hook or rule after the last Config save
 - **THEN** Apply does not implicitly select the new item
 - **AND** Config can offer the trusted default on the next review
+
+### Requirement: Preview managed plugin reconciliation
+
+Apply dry-run SHALL report planned plugin installations, removals, updates,
+repairs and blocking conflicts per agent without changing
+native state, ownership records, paths or Git exclusions.
+
+#### Scenario: Preview a changed selection
+
+- **WHEN** a managed plugin is removed and another is added
+- **THEN** dry-run reports both operations for each affected agent
+- **AND** no native command that changes state is executed

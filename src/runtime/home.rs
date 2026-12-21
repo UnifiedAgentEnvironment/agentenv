@@ -1,18 +1,26 @@
-use super::marketplaces::{applies, marketplace_marker, marketplaces, read_marketplace_marker};
-use super::plugins::{plugin_marker, AppliedPlugin};
 use crate::config::{canonical, Config};
 use crate::{err, Result};
 use fs2::FileExt;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub fn agent_home(agent: &str, config_root: &Path) -> PathBuf {
-    config_root.join(".agents").join(agent)
+    config_root.join(".agenthome").join(agent)
 }
 
 fn create_runtime_directory(path: &Path) -> Result<()> {
-    match fs::create_dir(path) {
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)
+    };
+    #[cfg(not(unix))]
+    let result = fs::create_dir(path);
+    match result {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
@@ -37,8 +45,8 @@ fn create_runtime_directory(path: &Path) -> Result<()> {
 }
 
 fn prepare_runtime_directory(config_root: &Path) -> Result<PathBuf> {
-    crate::workspace::exclude_agent_homes(config_root)?;
-    let runtime = config_root.join(".agents");
+    require_untracked(config_root, &[".agenthome"])?;
+    let runtime = config_root.join(".agenthome");
     create_runtime_directory(&runtime)?;
     Ok(runtime)
 }
@@ -48,6 +56,11 @@ pub(super) fn lock_project_home(config_root: &Path) -> Result<File> {
     let error = |e| {
         err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other AgentEnv operation finishes.", config_root.display()))
     };
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if !metadata.is_file() {
+            return Err(err(19, format!("Unsafe runtime lock {}.", path.display())));
+        }
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -56,7 +69,49 @@ pub(super) fn lock_project_home(config_root: &Path) -> Result<File> {
         .open(path)
         .map_err(error)?;
     file.try_lock_exclusive().map_err(error)?;
+    crate::workspace::exclude_agent_homes(config_root)?;
     Ok(file)
+}
+
+fn require_untracked(root: &Path, paths: &[&str]) -> Result<()> {
+    let repository = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map_err(|error| {
+            err(
+                15,
+                format!("Cannot check Git tracking for {}: {error}", root.display()),
+            )
+        })?;
+    if !repository.status.success() {
+        let detail = String::from_utf8_lossy(&repository.stderr);
+        if detail.contains("not a git repository") {
+            return Ok(());
+        }
+        return Err(err(
+            15,
+            format!(
+                "Cannot check Git tracking for {}: {}",
+                root.display(),
+                detail.trim()
+            ),
+        ));
+    }
+    let output = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(root)
+        .arg("ls-files")
+        .arg("--")
+        .args(paths)
+        .output()
+        .map_err(|error| err(15, format!("Cannot check tracked managed homes: {error}")))?;
+    if !output.status.success() || !output.stdout.is_empty() {
+        return Err(err(15, format!("Managed home contains tracked files or Git inspection failed in {}: {}. Review the index before using managed homes.", root.display(), String::from_utf8_lossy(&output.stdout).trim())));
+    }
+    Ok(())
 }
 
 fn ensure_claude_settings(path: &Path) -> Result<()> {
@@ -74,6 +129,7 @@ fn ensure_claude_settings(path: &Path) -> Result<()> {
 pub fn ensure_home(agent: &str, config_root: &Path) -> Result<PathBuf> {
     let config_root = canonical(config_root)?;
     prepare_runtime_directory(&config_root)?;
+    crate::workspace::exclude_agent_homes(&config_root)?;
     let path = agent_home(agent, &config_root);
     create_runtime_directory(&path)?;
     if agent == "claude" {
@@ -84,94 +140,47 @@ pub fn ensure_home(agent: &str, config_root: &Path) -> Result<PathBuf> {
 
 pub fn claude_home_clean(config: &Config) -> bool {
     let path = agent_home("claude", &config.root);
-    let Some(default_keys) = super::defaults::allowed_claude_keys(&path) else {
+    if super::defaults::allowed_claude_keys(&path).is_none() {
         return false;
-    };
-    let has_command_rules =
-        super::native_rules::has_marker(&super::native_rules::claude_marker(&path))
-            .unwrap_or(false);
-    if !default_keys.is_empty() {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        return fs::read(settings)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|value| value.is_object());
     }
-    if marketplaces(config, "claude").is_empty() {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        let Ok(bytes) = fs::read(settings) else {
-            return false;
-        };
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-            return false;
-        };
-        value.as_object().is_some_and(|object| {
-            object.keys().all(|key| {
-                default_keys.contains(key) || (key == "permissions" && has_command_rules)
-            })
-        })
-    } else {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        let expected_plugins = config
-            .manifest
-            .project
-            .plugins
-            .iter()
-            .filter(|plugin| applies(&plugin.agents, "claude"))
-            .count();
-        let Some(value) = fs::read(&settings)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
-            return false;
-        };
-        let market_marker = marketplace_marker("claude", &config.root);
-        let Ok(markets) = read_marketplace_marker(&market_marker) else {
-            return false;
-        };
-        let allowed_markets: std::collections::BTreeSet<_> =
-            markets.iter().map(|m| m.native_name.as_str()).collect();
-        let plugin_marker = plugin_marker("claude", &config.root);
-        let installed: Vec<AppliedPlugin> = if plugin_marker.exists() {
-            let Ok(bytes) = fs::read(&plugin_marker) else {
-                return false;
-            };
-            let Ok(items) = serde_json::from_slice(&bytes) else {
-                return false;
-            };
-            items
-        } else {
-            Vec::new()
-        };
-        let allowed_plugins: std::collections::BTreeSet<_> = installed
-            .iter()
-            .filter_map(|p| p.key.split('|').next())
-            .collect();
-        value.as_object().is_some_and(|object| {
-            object.iter().all(|(key, value)| {
-                if default_keys.contains(key) || (key == "permissions" && has_command_rules) {
-                    return true;
-                }
-                let allowed = if key == "extraKnownMarketplaces" {
-                    &allowed_markets
-                } else if key == "enabledPlugins" && expected_plugins > 0 {
-                    &allowed_plugins
-                } else {
-                    return false;
-                };
-                value.as_object().is_some_and(|entries| {
-                    entries.keys().all(|entry| allowed.contains(entry.as_str()))
-                })
-            })
-        })
+    let settings = path.join("settings.json");
+    if !settings.exists() {
+        return true;
+    }
+    fs::read_to_string(settings)
+        .is_ok_and(|text| crate::profiles::validate_native_settings("claude-code", &text).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_claude_home_accepts_valid_settings_and_rejects_invalid_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::config::validate_text(
+            root.path(),
+            "apiVersion: uae@v2\nid: demo\nprojectLayout: single\nagents: [claude-code]\nproject:\n  specification: {type: openspec, path: openspec}\n",
+        )
+        .unwrap();
+        let home = agent_home("claude", &config.root);
+        fs::create_dir_all(home.join(".agentenv")).unwrap();
+        fs::write(home.join(".agentenv/default-settings-keys.json"), "[]").unwrap();
+        fs::write(
+            home.join("settings.json"),
+            r#"{"theme":"dark","cleanupPeriodDays":30}"#,
+        )
+        .unwrap();
+        assert!(claude_home_clean(&config));
+
+        fs::write(
+            home.join("settings.json"),
+            r#"{"theme":"dark","unknownSetting":true}"#,
+        )
+        .unwrap();
+        assert!(!claude_home_clean(&config));
+
+        fs::write(home.join("settings.json"), r#"{"theme":"sepia"}"#).unwrap();
+        assert!(!claude_home_clean(&config));
     }
 }

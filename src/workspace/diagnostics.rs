@@ -362,6 +362,29 @@ fn check_workspace(
         ));
     }
     enter_phase!(registrations);
+    match super::mapping::agent_home_excluded(&config.root) {
+        Ok(current) => checks.push(Check::new("agentHomes.gitExclusions", current,
+            "Managed agent homes are excluded locally. Run agentenv apply to restore missing exclusions.")),
+        Err(error) => checks.push(Check::new("agentHomes.gitExclusions", false, error.message)),
+    }
+    for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
+        if !config.manifest.agents.iter().any(|agent| agent == id) {
+            match crate::runtime::plugin_preview(native, target, &config) {
+                Ok(pending) if pending.is_empty() => (),
+                Ok(pending) => checks.push(Check::new(
+                    format!("plugins.{native}.cleanup"),
+                    false,
+                    format!("{}. Run agentenv apply.", pending.join(". ")),
+                )),
+                Err(error) => checks.push(Check::new(
+                    format!("plugins.{native}.cleanup"),
+                    false,
+                    error.message,
+                )),
+            }
+        }
+    }
+
     for agent in &config.manifest.agents {
         let first_check = checks.len();
         progress(Update::task(agent, &format!("Check native Marketplace registrations, plugins, command rules and hooks for {agent}")))?;
@@ -371,10 +394,15 @@ fn check_workspace(
             "codex"
         };
         if crate::find_executable(native).is_none() {
-            checks.push(Check::skip(
-                format!("agent.{native}"),
-                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
-            ));
+            match crate::runtime::pending_plugin_cleanup(native, &config) {
+                Ok(false) => checks.push(Check::skip(
+                    format!("agent.{native}"),
+                    format!("Native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure {agent}."),
+                )),
+                Ok(true) => checks.push(Check::new(format!("agent.{native}"), false,
+                    format!("Native {native} CLI is unavailable with pending plugin cleanup. Install it and run agentenv apply."))),
+                Err(error) => checks.push(Check::new(format!("agent.{native}"), false, error.message)),
+            }
             checks[first_check..]
                 .iter_mut()
                 .for_each(|check| check.task = Some(agent.clone()));
@@ -385,11 +413,29 @@ fn check_workspace(
             crate::runtime::marketplaces_current(native, target, &config),
             format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentenv apply if this fails.", target.display()),
         ));
-        checks.push(Check::new(
-            format!("plugins.{native}"),
-            crate::runtime::plugins_current(native, target, &config),
-            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentenv apply if this fails.", target.display()),
-        ));
+        match crate::runtime::plugin_preview(native, target, &config) {
+            Ok(pending) => checks.push(Check::new(
+                format!("plugins.{native}"),
+                pending.is_empty(),
+                if pending.is_empty() {
+                    format!("Managed {native} plugins match the project.")
+                } else {
+                    format!("{}. Run agentenv apply.", pending.join(". "))
+                },
+            )),
+            Err(error) => checks.push(Check::new(
+                format!("plugins.{native}"),
+                false,
+                error.message,
+            )),
+        }
+        if let Err(error) = crate::runtime::marketplace_preview(native, target, &config) {
+            checks.push(Check::new(
+                format!("marketplace.{native}.reconciliation"),
+                false,
+                error.message,
+            ));
+        }
         let resolution = command_rules::resolve(&config, &active_profiles, agent);
         for (index, message) in resolution.activated_at_root.iter().enumerate() {
             checks.push(Check::info(
@@ -424,6 +470,48 @@ fn check_workspace(
             checks.push(Check::new("hooks.codex", current, detail));
         }
         if native == "claude" {
+            if let Some(executable) = crate::find_executable("claude") {
+                let version = std::process::Command::new(executable)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .and_then(|output| {
+                        parse_claude_version(&String::from_utf8_lossy(&output.stdout))
+                    });
+                match version {
+                    Some(version) if version < (2, 1, 277) => checks.push(Check::fail(
+                        "claude.instructions.version",
+                        "Claude Code requires version 2.1.277 or newer to read AGENTS.md. Update Claude Code.",
+                    )),
+                    Some(version) if version < (2, 1, 281) => checks.push(Check::info(
+                        "claude.instructions.version",
+                        "Some Claude sessions require version 2.1.281 or newer to read AGENTS.md. Verify Project instructions in Claude's /config.",
+                    )),
+                    Some(_) => checks.push(Check::new(
+                        "claude.instructions.version", true,
+                        "Claude Code supports AGENTS.md. Verify the Project instructions setting in /config.",
+                    )),
+                    None => checks.push(Check::info(
+                        "claude.instructions.version",
+                        "Could not determine the Claude Code version. Verify AGENTS.md support and Project instructions in /config.",
+                    )),
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for root in &roots {
+                for directory in root.ancestors().take_while(|path| path.starts_with(target)) {
+                    for filename in ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"] {
+                        let path = directory.join(filename);
+                        if path.is_file() && seen.insert(path.clone()) {
+                            checks.push(Check::info(
+                                format!("claude.instructions.conflict.{}", seen.len()),
+                                format!("{} can take precedence over AGENTS.md in Claude Code. Review this project-owned file and Claude's Project instructions setting.", path.display()),
+                            ));
+                        }
+                    }
+                }
+            }
             let (current, detail) = match crate::runtime::claude_hooks_current(workspace, &config) {
                 Ok(current) => (current, "Managed Claude hooks match project selections. Run agentenv apply to reconcile drift.".to_owned()),
                 Err(error) => (false, error.message),
@@ -465,4 +553,30 @@ fn missing_exclusion(file: &std::path::Path, exclude: &std::path::Path) -> Strin
         file.display(),
         exclude.display()
     )
+}
+
+fn parse_claude_version(output: &str) -> Option<(u32, u32, u32)> {
+    output.split_whitespace().find_map(|token| {
+        let mut parts = token.split('.');
+        let version = (
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        );
+        parts.next().is_none().then_some(version)
+    })
+}
+
+#[cfg(test)]
+mod claude_version_tests {
+    use super::parse_claude_version;
+
+    #[test]
+    fn parses_native_versions() {
+        assert_eq!(
+            parse_claude_version("2.1.277 (Claude Code)"),
+            Some((2, 1, 277))
+        );
+        assert_eq!(parse_claude_version("unknown"), None);
+    }
 }

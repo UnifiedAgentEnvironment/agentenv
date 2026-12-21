@@ -11,6 +11,7 @@ pub use diagnostics::{
     doctor, doctor_installed, doctor_installed_reporting, doctor_reporting, doctor_with_progress,
     DOCTOR_PHASES,
 };
+pub use mapping::agent_home_excluded;
 pub(crate) use mapping::exclude_agent_homes;
 pub use mapping::{
     apply, apply_reporting, apply_with_progress, apply_with_sources, resolve_target,

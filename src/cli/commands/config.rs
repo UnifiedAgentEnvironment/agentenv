@@ -4,7 +4,11 @@ use std::fs;
 use std::path::Path;
 
 fn prepare_documentation(root: &Path, documentation: &config::Documentation) -> Result<()> {
-    for document in [&documentation.arc42, &documentation.adr] {
+    for document in [
+        &documentation.arc42,
+        &documentation.adr,
+        &documentation.project,
+    ] {
         if !document.enabled {
             continue;
         }
@@ -290,6 +294,10 @@ mod documentation_tests {
                 adr: config::DocumentSource {
                     enabled: adr,
                     path: "docs/adr".into(),
+                },
+                project: config::DocumentSource {
+                    enabled: false,
+                    path: "docs/project".into(),
                 },
             };
             prepare_documentation(&config::canonical(root.path()).unwrap(), &documentation)
