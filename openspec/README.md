@@ -31,6 +31,6 @@ The proposed [sparse checkout for Git skills](changes/add-sparse-skill-checkout/
 is under consideration. Its design and tasks describe a possible implementation;
 the current skill contract remains unchanged.
 
-The proposed [explicit selection of profile hooks and command rules](changes/select-profile-hooks-and-command-rules/proposal.md)
-describes approval through Config and the notice for project paths. Its changes
-have not yet been implemented.
+The [Marketplace trust and profile selections change](changes/archive/2026-12-21-select-profile-hooks-and-command-rules/proposal.md)
+is implemented. Its [verification tasks](changes/archive/2026-12-21-select-profile-hooks-and-command-rules/tasks.md)
+record the structural OpenSpec check and the unavailable strict CLI validation.

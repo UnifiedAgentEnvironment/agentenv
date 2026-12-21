@@ -3,9 +3,9 @@ use super::directory_browser;
 use super::selection::{self, checkbox, ChoiceAction};
 use super::table_layout::{aligned_rows, key_column_width, pad_label};
 pub use super::tables::{
-    config_activation_table, config_grid_table, config_key_value_table, config_profile_table,
-    config_readonly_hooks, config_scrolling_grid_table, config_settings_table, config_table,
-    ActivationTableRow,
+    config_activation_table, config_activation_table_notice, config_grid_table,
+    config_key_value_table, config_profile_table, config_readonly_hooks,
+    config_scrolling_grid_table, config_settings_table, config_table, ActivationTableRow,
 };
 use super::text_input::TextBuffer;
 use super::tree::TreeRow;

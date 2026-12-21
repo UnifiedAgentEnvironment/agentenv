@@ -67,6 +67,8 @@ pub struct Marketplace {
     pub sparse: Option<String>,
     #[serde(default)]
     pub agentenv: bool,
+    #[serde(default)]
+    pub trusted: bool,
     #[serde(default = "default_plugins")]
     pub plugins: bool,
     #[serde(default)]

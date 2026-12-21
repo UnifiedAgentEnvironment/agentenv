@@ -121,6 +121,83 @@ impl Fixture {
         assert_eq!(value["schemaVersion"], "2.0.0");
         value
     }
+    fn trust_marketplaces(&self) {
+        let path = self.private.join(".agentenv/project.yaml");
+        let text = fs::read_to_string(&path).unwrap();
+        if text.contains("trusted: true") {
+            return;
+        }
+        let text = text
+            .lines()
+            .map(|line| {
+                if line.contains("agentenv: true,") {
+                    line.replace("agentenv: true,", "agentenv: true, trusted: true,")
+                } else if line.trim() == "agentenv: true" {
+                    format!("{line}\n    trusted: true")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        self.write_manifest(&text);
+    }
+
+    // Simulate reviewing and saving the trusted forced profile defaults in Config.
+    fn trust_and_select_forced_profiles(&self) {
+        self.trust_marketplaces();
+        let config = agentenv::config::load(&self.private).unwrap();
+        let catalog = agentenv::profiles::catalog(&config).unwrap();
+        let mut selections = agentenv::profiles::selections(&config).unwrap();
+        for profile in catalog
+            .iter()
+            .filter(|profile| profile.activation == agentenv::profiles::Activation::Forced)
+        {
+            let index = selections.iter().position(|selection| {
+                selection.marketplace == profile.marketplace
+                    && selection.profile == profile.id
+                    && selection.scope == "."
+            });
+            let index = index.unwrap_or_else(|| {
+                selections.push(agentenv::profiles::Selection::new(
+                    profile.marketplace.clone(),
+                    profile.id.clone(),
+                    ".".into(),
+                ));
+                selections.len() - 1
+            });
+            let hooks: Vec<_> = profile
+                .ai_hooks
+                .iter()
+                .map(|hook| format!("ai:{}", hook.id))
+                .chain(
+                    profile
+                        .git_hooks
+                        .iter()
+                        .map(|hook| format!("git:{}", hook.id)),
+                )
+                .collect();
+            selections[index].refresh_defaults(&hooks, &profile.command_rules, true);
+        }
+        agentenv::profiles::save_selections(&config, &selections).unwrap();
+    }
+
+    fn select_profile(&self, selector: &str, scope: &str) {
+        let text = fs::read_to_string(self.private.join(".agentenv/project.yaml")).unwrap();
+        let text = if scope == "." {
+            text.replace(
+                "  paths:",
+                &format!("  profiles:\n    - id: {selector}\n  paths:"),
+            )
+        } else {
+            text.replace(
+                &format!("    - path: {scope}\n"),
+                &format!("    - path: {scope}\n      profiles:\n        - id: {selector}\n"),
+            )
+        };
+        self.write_manifest(&text);
+    }
     fn apply(&self) -> Value {
         self.json(
             &self.private,
@@ -2015,6 +2092,7 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
         r#"{"personal":7,"permissions":{"allow":["Write"],"deny":["Bash"]}}"#,
     )
     .unwrap();
+    f.trust_and_select_forced_profiles();
     f.apply();
     let codex_settings = fs::read_to_string(codex.join("config.toml")).unwrap();
     assert!(codex_settings.contains("# local comment"));
@@ -2107,6 +2185,7 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false",
     ));
 
+    f.trust_and_select_forced_profiles();
     f.apply();
     let agents = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
     let instructions = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
@@ -2212,6 +2291,7 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    f.trust_and_select_forced_profiles();
     for apply in [true, false] {
         fs::write(
             &codex_settings,
@@ -2306,6 +2386,7 @@ fn invalid_marketplace_defaults_leave_local_config_intact() {
     let codex = f.private.join(".agents/codex");
     fs::create_dir_all(&codex).unwrap();
     fs::write(codex.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
+    f.trust_marketplaces();
     let output = f.run(&f.private, &["apply", "--target", f.repo.to_str().unwrap()]);
     assert!(!output.status.success());
     assert_eq!(
@@ -2912,6 +2993,7 @@ fn profile_fixture() -> Fixture {
     fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentenv"), f.bin.join("agentenv")).unwrap();
+    f.trust_and_select_forced_profiles();
     f
 }
 
@@ -2968,6 +3050,7 @@ fn apply_preserves_profile_selections_when_an_agentenv_catalog_is_removed() {
             .replace("activation: forced", "activation: optional"),
     )
     .unwrap();
+    f.select_profile("java@market", ".");
     let selections = f.private.join(".agentenv/selections.yaml");
     let selected = "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: java\n    scope: .\n";
     fs::write(&selections, selected).unwrap();
@@ -3078,6 +3161,11 @@ fn forced_marketplace_profile_installs_snippet_and_hooks() {
     f.json(&f.repo, &["--json", "apply"]);
     let hooks: Value =
         serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(hooks["hooks"]["PostToolUse"].is_null());
+    f.trust_and_select_forced_profiles();
+    f.json(&f.repo, &["--json", "apply"]);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
     assert!(hooks["hooks"]["PostToolUse"].is_array());
     fs::write(
         &profile_file,
@@ -3101,6 +3189,34 @@ fn forced_marketplace_profile_installs_snippet_and_hooks() {
 
 #[cfg(unix)]
 #[test]
+fn revoking_marketplace_trust_removes_managed_output_after_dry_run() {
+    let f = profile_fixture();
+    f.apply();
+    let instructions = f.repo.join("AGENTS.md");
+    let hooks = f.repo.join(".codex/hooks.json");
+    let git_hook = f.repo.join(".agentenv/git-hooks/pre-commit");
+    assert!(fs::read_to_string(&instructions)
+        .unwrap()
+        .contains("Use Java conventions."));
+    let before = fs::read(&hooks).unwrap();
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
+    f.write_manifest(&manifest.replace("trusted: true", "trusted: false"));
+    let preview = f.json(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(preview["warnings"]
+        .to_string()
+        .contains("requires explicit selection"));
+    assert_eq!(fs::read(&hooks).unwrap(), before);
+    assert!(git_hook.exists());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(!fs::read_to_string(instructions)
+        .unwrap_or_default()
+        .contains("Use Java conventions."));
+    assert!(!git_hook.exists());
+    assert!(!hooks.exists() || !fs::read_to_string(hooks).unwrap().contains("SessionStart"));
+}
+
+#[cfg(unix)]
+#[test]
 fn optional_profile_new_hook_waits_for_private_selection() {
     let f = profile_fixture();
     let file = f
@@ -3114,6 +3230,7 @@ fn optional_profile_new_hook_waits_for_private_selection() {
             "",
         );
     fs::write(&file, &original).unwrap();
+    f.select_profile("java@market", "frontend");
     fs::create_dir_all(f.private.join(".agentenv")).unwrap();
     fs::write(f.private.join(".agentenv/selections.yaml"), "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
     f.json(
@@ -3909,7 +4026,7 @@ fn command_rules_preview_apply_drift_and_cleanup() {
 }
 
 #[test]
-fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
+fn profile_command_rules_promote_selected_path_rules_and_require_saved_choices() {
     let f = Fixture::new(true);
     let market = f.private.join("market/.agentenv");
     fs::create_dir_all(&market).unwrap();
@@ -3932,8 +4049,9 @@ fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
         .replace("  paths:", "  profiles:\n    - id: optional@market\n  commandRules:\n    - {command: git push, decision: allow}\n  paths:")
         .replace("    - path: frontend\n", "    - path: frontend\n      profiles:\n        - id: scoped@market\n");
     f.write_manifest(&manifest);
+    f.trust_and_select_forced_profiles();
     let selection = f.private.join(".agentenv/selections.yaml");
-    fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: optional, scope: ., hooks: []}\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: []}\n").unwrap();
+    fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: forced, scope: ., commandRules: [{command: git push, decision: deny}]}\n  - {marketplace: market, profile: optional, scope: ., commandRules: [{command: git merge, decision: ask}]}\n  - {marketplace: market, profile: scoped, scope: frontend, commandRules: [{command: npm publish, decision: deny}]}\n").unwrap();
     let preview = f.json(
         &f.private,
         &[
@@ -3945,7 +4063,7 @@ fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
         ],
     );
     let changes = preview["changes"].to_string();
-    assert!(changes.contains("Unapproved allow"), "{changes}");
+    assert!(changes.contains("Unselected or changed"), "{changes}");
     assert!(changes.contains("activated at project root"), "{changes}");
     f.apply();
     let settings = f.private.join(".agents/claude/settings.json");
@@ -3954,12 +4072,13 @@ fn profile_command_rules_promote_path_rules_and_require_allow_approval() {
     assert!(native.to_string().contains("git merge"));
     assert!(native.to_string().contains("git push"));
     assert!(native.to_string().contains("npm publish"));
-    fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - marketplace: market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: []}\n").unwrap();
+    fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: forced, scope: ., commandRules: [{command: git push, decision: deny}]}\n  - marketplace: market\n    profile: optional\n    scope: .\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n      - {command: git merge, decision: ask}\n  - {marketplace: market, profile: scoped, scope: frontend, commandRules: [{command: npm publish, decision: deny}]}\n").unwrap();
     f.json(&f.repo, &["--json", "apply"]);
     let native: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
     assert!(native.to_string().contains("git commit"));
     let previous = fs::read(&settings).unwrap();
-    f.write_manifest(&manifest.replace("agents: [codex, claude-code]", "agents: [codex]"));
+    let updated = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
+    f.write_manifest(&updated.replace("agents: [codex, claude-code]", "agents: [codex]"));
     f.json(&f.repo, &["--json", "apply"]);
     assert_eq!(fs::read(&settings).unwrap(), previous);
 }
@@ -4032,6 +4151,7 @@ fn profile_agent_files_are_scoped_and_legacy_files_report_migration() {
             "    - path: frontend\n      profiles:\n        - id: scoped@market\n",
         );
     f.write_manifest(&manifest);
+    f.trust_and_select_forced_profiles();
     f.apply();
     for (file, agent, other) in [
         ("AGENTS.md", "codex", "claude-code"),
@@ -4108,6 +4228,7 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
     f.write_manifest(&manifest);
     let project = f.private.join(".agentenv/agents/codex/config.toml");
     fs::write(project, "model = 'project'\n").unwrap();
+    f.trust_and_select_forced_profiles();
     let result = f.apply();
     let changes = result["changes"]
         .as_array()
@@ -4261,6 +4382,8 @@ aiHooks:
     .unwrap();
     fs::write(f.private.join(".agentenv/selections.yaml"),
         "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: scoped, scope: frontend, hooks: [ai:scoped]}\n").unwrap();
+    f.select_profile("scoped@market", "frontend");
+    f.trust_and_select_forced_profiles();
     f
 }
 
@@ -4496,7 +4619,7 @@ fn hook_changes_remove_only_owned_entries_and_reject_external_edits() {
         .replace("command: 'echo common'", "command: 'echo changed'");
     fs::write(&forced, contents).unwrap();
     let selection = f.private.join(".agentenv/selections.yaml");
-    fs::write(&selection, "apiVersion: uae@v2\nselections: []\n").unwrap();
+    fs::write(&selection, "apiVersion: uae@v2\nselections:\n  - {marketplace: market, profile: java, scope: ., hooks: [ai:common]}\n").unwrap();
     f.json(&f.repo, &["--json", "apply"]);
     let next = read_json_file(&claude);
     assert_eq!(next["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);

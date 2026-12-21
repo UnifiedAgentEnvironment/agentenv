@@ -1,4 +1,4 @@
-use crate::command_rules::{CommandRule, Decision};
+use crate::command_rules::CommandRule;
 use crate::config::{
     canonical, git_source, marketplace_source, valid_identifier, Config, Marketplace,
     MarketplaceType, API_VERSION,
@@ -191,10 +191,95 @@ pub struct Selection {
     pub marketplace: String,
     pub profile: String,
     pub scope: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_profile: bool,
     #[serde(default)]
     pub hooks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_rules: Vec<CommandRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_command_rules: Vec<CommandRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_command_rules: Vec<CommandRule>,
+}
+
+impl Selection {
+    pub fn new(marketplace: String, profile: String, scope: String) -> Self {
+        Self {
+            marketplace,
+            profile,
+            scope,
+            automatic_profile: false,
+            hooks: Vec::new(),
+            command_rules: Vec::new(),
+            auto_hooks: Vec::new(),
+            auto_command_rules: Vec::new(),
+            excluded_hooks: Vec::new(),
+            excluded_command_rules: Vec::new(),
+        }
+    }
+
+    pub fn hook_selected(&self, id: &str, trusted: bool) -> bool {
+        !self.excluded_hooks.iter().any(|hook| hook == id)
+            && (self.hooks.iter().any(|hook| hook == id)
+                || (trusted && self.auto_hooks.iter().any(|hook| hook == id)))
+    }
+
+    pub fn rule_selected(&self, rule: &CommandRule, trusted: bool) -> bool {
+        let matches = |entry: &CommandRule| entry.normalized() == rule.normalized();
+        !self.excluded_command_rules.iter().any(matches)
+            && (self.command_rules.iter().any(matches)
+                || (trusted && self.auto_command_rules.iter().any(matches)))
+    }
+
+    pub fn refresh_defaults(&mut self, hooks: &[String], rules: &[CommandRule], trusted: bool) {
+        self.auto_hooks = hooks
+            .iter()
+            .filter(|id| trusted && !self.hooks.contains(id) && !self.excluded_hooks.contains(id))
+            .cloned()
+            .collect();
+        self.auto_command_rules = rules
+            .iter()
+            .filter(|rule| {
+                trusted
+                    && !self
+                        .command_rules
+                        .iter()
+                        .chain(&self.excluded_command_rules)
+                        .any(|entry| entry.normalized() == rule.normalized())
+            })
+            .cloned()
+            .collect();
+    }
+
+    pub fn toggle_hook(&mut self, id: &str, trusted: bool) {
+        let selected = self.hook_selected(id, trusted);
+        self.hooks.retain(|hook| hook != id);
+        self.auto_hooks.retain(|hook| hook != id);
+        self.excluded_hooks.retain(|hook| hook != id);
+        if selected {
+            self.excluded_hooks.push(id.into());
+        } else {
+            self.hooks.push(id.into());
+        }
+    }
+
+    pub fn toggle_rule(&mut self, rule: &CommandRule, trusted: bool) {
+        let selected = self.rule_selected(rule, trusted);
+        let different = |entry: &CommandRule| entry.normalized() != rule.normalized();
+        self.command_rules.retain(different);
+        self.auto_command_rules.retain(different);
+        self.excluded_command_rules.retain(different);
+        if selected {
+            self.excluded_command_rules.push(rule.clone());
+        } else {
+            self.command_rules.push(rule.clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,7 +707,12 @@ pub fn selection_digest(config: &Config) -> Result<String> {
 }
 
 fn validate_approvals(entry: &Selection, path: &Path) -> Result<()> {
-    for rule in &entry.command_rules {
+    for rule in entry
+        .command_rules
+        .iter()
+        .chain(&entry.auto_command_rules)
+        .chain(&entry.excluded_command_rules)
+    {
         rule.validate().map_err(|message| {
             err(
                 11,
@@ -632,15 +722,6 @@ fn validate_approvals(entry: &Selection, path: &Path) -> Result<()> {
                 ),
             )
         })?;
-        if entry.scope != "." || rule.decision != Decision::Allow {
-            return Err(err(
-                11,
-                format!(
-                    "Command-rule approvals must be root-scoped allow rules in {}",
-                    path.display()
-                ),
-            ));
-        }
     }
     Ok(())
 }
@@ -699,13 +780,11 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
                     )
                 })?;
             if seen.insert((market.source.clone(), id.to_owned(), scope.to_owned())) {
-                result.push(Selection {
-                    marketplace: market.source.clone(),
-                    profile: id.to_owned(),
-                    scope: scope.to_owned(),
-                    hooks: Vec::new(),
-                    command_rules: Vec::new(),
-                });
+                result.push(Selection::new(
+                    market.source.clone(),
+                    id.into(),
+                    scope.into(),
+                ));
             }
         }
     }
@@ -784,18 +863,56 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
                         && entry.marketplace == market.source
                 })
                 .cloned()
-                .unwrap_or(Selection {
-                    marketplace: market.source.clone(),
-                    profile: id.to_owned(),
-                    scope: scope.to_owned(),
-                    hooks: Vec::new(),
-                    command_rules: Vec::new(),
-                });
+                .unwrap_or_else(|| Selection::new(market.source.clone(), id.into(), scope.into()));
             selected.scope = scope.to_owned();
             desired.push(selected);
         }
     }
+    // Keep choices for formerly automatic root profiles while trust is absent.
+    // Activation still requires a trusted forced profile or a manifest selection.
+    for entry in current {
+        if entry.scope == "."
+            && entry.automatic_profile
+            && !desired.iter().any(|other| {
+                other.marketplace == entry.marketplace
+                    && other.profile == entry.profile
+                    && other.scope == entry.scope
+            })
+        {
+            desired.push(entry);
+        }
+    }
     save_selections(config, &desired)
+}
+
+pub fn marketplace_trusted(config: &Config, source: &str) -> bool {
+    config
+        .manifest
+        .marketplaces
+        .iter()
+        .any(|market| market.source == source && market.agentenv && market.trusted)
+}
+
+pub(crate) fn explicitly_selected(config: &Config, profile: &Profile, scope: &str) -> bool {
+    let declarations = if scope == "." {
+        &config.manifest.project.profiles
+    } else {
+        let Some(path) = config
+            .manifest
+            .project
+            .paths
+            .iter()
+            .find(|path| path.path == scope)
+        else {
+            return false;
+        };
+        &path.profiles
+    };
+    declarations.iter().any(|declaration| {
+        declaration.id.split_once('@').is_some_and(|(id, market)| {
+            id == profile.id && crate::git_url::source_selector(&profile.marketplace) == market
+        })
+    })
 }
 
 pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
@@ -811,90 +928,169 @@ pub(crate) fn active_with_sources(
 }
 
 pub(crate) fn activate(config: &Config, catalog: &Catalog) -> Result<Vec<ActiveProfile>> {
-    let profiles = &catalog.profiles;
     let selected = selections(config)?;
     let mut active = Vec::new();
-    let mut known = BTreeMap::new();
-    for p in profiles {
-        known.insert((p.marketplace.as_str(), p.id.as_str()), p);
-    }
-    for p in profiles
-        .iter()
-        .filter(|p| p.activation == Activation::Forced)
-    {
-        let hooks = p
-            .ai_hooks
-            .iter()
-            .map(|h| format!("ai:{}", h.id))
-            .chain(p.git_hooks.iter().map(|h| format!("git:{}", h.id)))
-            .collect();
-        active.push(ActiveProfile {
-            profile: p.clone(),
-            scope: ".".into(),
-            hooks,
-            approved_rules: Vec::new(),
-        });
-    }
-    for selection in selected {
-        let Some(p) = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
-        else {
-            if catalog
-                .skipped_marketplaces
-                .contains(&selection.marketplace)
-            {
-                continue;
-            }
-            return Err(err(11, format!("Selected profile {} from {} is missing. Run agentenv config to revise private selections.", selection.profile, selection.marketplace)));
-        };
-        if p.activation == Activation::Forced {
-            if selection.scope == "." {
-                continue;
-            }
-            return Err(err(
-                11,
-                format!("Forced profile {} can only be global", p.id),
-            ));
+    for profile in &catalog.profiles {
+        let trusted = marketplace_trusted(config, &profile.marketplace);
+        let forced = trusted && profile.activation == Activation::Forced;
+        let mut scopes = BTreeSet::new();
+        if forced {
+            scopes.insert(".".to_owned());
         }
-        if selection.scope != "."
+        for selection in &selected {
+            if selection.marketplace == profile.marketplace
+                && selection.profile == profile.id
+                && explicitly_selected(config, profile, &selection.scope)
+                && !(forced && selection.scope != ".")
+            {
+                scopes.insert(selection.scope.clone());
+            }
+        }
+        if scopes.contains(".") {
+            scopes.retain(|scope| scope == ".");
+        }
+        for scope in scopes {
+            let selection = selected.iter().find(|entry| {
+                entry.marketplace == profile.marketplace
+                    && entry.profile == profile.id
+                    && entry.scope == scope
+            });
+            let hooks = profile
+                .ai_hooks
+                .iter()
+                .map(|hook| format!("ai:{}", hook.id))
+                .chain(
+                    profile
+                        .git_hooks
+                        .iter()
+                        .filter(|_| scope == ".")
+                        .map(|hook| format!("git:{}", hook.id)),
+                )
+                .filter(|id| selection.is_some_and(|entry| entry.hook_selected(id, trusted)))
+                .collect();
+            let approved_rules = profile
+                .command_rules
+                .iter()
+                .filter(|rule| selection.is_some_and(|entry| entry.rule_selected(rule, trusted)))
+                .cloned()
+                .collect();
+            active.push(ActiveProfile {
+                profile: profile.clone(),
+                scope,
+                hooks,
+                approved_rules,
+            });
+        }
+    }
+    Ok(active)
+}
+
+pub(crate) fn selection_warnings(config: &Config, catalog: &Catalog) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let selections = selections(config)?;
+    for profile in &catalog.profiles {
+        if profile.activation == Activation::Forced
+            && !marketplace_trusted(config, &profile.marketplace)
+            && !explicitly_selected(config, profile, ".")
             && !config
                 .manifest
                 .project
                 .paths
                 .iter()
-                .any(|path| path.path == selection.scope)
+                .any(|path| explicitly_selected(config, profile, &path.path))
         {
-            return Err(err(
-                11,
-                format!("Profile {} names unknown scope {}", p.id, selection.scope),
+            warnings.push(format!(
+                "Forced profile {} from {} requires explicit selection in Config",
+                profile.id,
+                crate::git_url::redact(&profile.marketplace)
             ));
         }
-        if selection.scope != "." && selection.hooks.iter().any(|id| id.starts_with("git:")) {
-            return Err(err(
-                11,
-                format!(
-                    "Git hooks from profile {} can only be selected at repository root",
-                    p.id
-                ),
-            ));
-        }
-        let allowed = p
+    }
+    for active in activate(config, catalog)? {
+        let selection = selections.iter().find(|entry| {
+            entry.marketplace == active.profile.marketplace
+                && entry.profile == active.profile.id
+                && entry.scope == active.scope
+        });
+        for id in active
+            .profile
             .ai_hooks
             .iter()
-            .map(|h| format!("ai:{}", h.id))
-            .chain(p.git_hooks.iter().map(|h| format!("git:{}", h.id)))
-            .collect::<BTreeSet<_>>();
-        active.push(ActiveProfile {
-            profile: (*p).clone(),
-            scope: selection.scope,
-            hooks: selection
-                .hooks
-                .into_iter()
-                .filter(|id| allowed.contains(id))
-                .collect(),
-            approved_rules: selection.command_rules,
-        });
+            .map(|hook| format!("ai:{}", hook.id))
+            .chain(
+                active
+                    .profile
+                    .git_hooks
+                    .iter()
+                    .filter(|_| active.scope == ".")
+                    .map(|hook| format!("git:{}", hook.id)),
+            )
+        {
+            if !active.hooks.contains(&id)
+                && !selection.is_some_and(|entry| entry.excluded_hooks.contains(&id))
+            {
+                warnings.push(format!(
+                    "Hook {id} from profile {} is unselected; review in Config",
+                    active.profile.id
+                ));
+            }
+        }
     }
-    Ok(active)
+    for entry in selections {
+        let Some(profile) = catalog.profiles.iter().find(|profile| {
+            profile.marketplace == entry.marketplace && profile.id == entry.profile
+        }) else {
+            if !catalog.skipped_marketplaces.contains(&entry.marketplace) {
+                warnings.push(format!(
+                    "Profile {} from {} is unavailable; review in Config",
+                    entry.profile,
+                    crate::git_url::redact(&entry.marketplace)
+                ));
+            }
+            continue;
+        };
+        let trusted = marketplace_trusted(config, &entry.marketplace);
+        let active = explicitly_selected(config, profile, &entry.scope)
+            || (trusted && profile.activation == Activation::Forced && entry.scope == ".");
+        if !trusted && (!entry.auto_hooks.is_empty() || !entry.auto_command_rules.is_empty()) {
+            warnings.push(format!("Trust-generated selections for {} from {} are no longer eligible; review in Config",
+                entry.profile, crate::git_url::redact(&entry.marketplace)));
+        }
+        if !active {
+            continue;
+        }
+        for id in entry.hooks.iter().chain(&entry.auto_hooks) {
+            let exists = profile
+                .ai_hooks
+                .iter()
+                .any(|hook| id == &format!("ai:{}", hook.id))
+                || (entry.scope == "."
+                    && profile
+                        .git_hooks
+                        .iter()
+                        .any(|hook| id == &format!("git:{}", hook.id)));
+            if !exists {
+                warnings.push(format!(
+                    "Selected hook {id} from {} in {} is unavailable",
+                    entry.profile,
+                    crate::git_url::redact(&entry.marketplace)
+                ));
+            }
+        }
+        for rule in entry.command_rules.iter().chain(&entry.auto_command_rules) {
+            if !profile
+                .command_rules
+                .iter()
+                .any(|current| current.normalized() == rule.normalized())
+            {
+                warnings.push(format!("Selected command rule {} from {} in {} changed or is unavailable; review in Config",
+                    rule.command, entry.profile, crate::git_url::redact(&entry.marketplace)));
+            }
+        }
+    }
+    warnings.sort();
+    warnings.dedup();
+    Ok(warnings)
 }
 
 #[derive(Serialize, Deserialize)]

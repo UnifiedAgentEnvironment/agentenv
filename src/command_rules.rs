@@ -1,6 +1,6 @@
 //! Portable command prefixes and per-agent resolution.
 use crate::config::Config;
-use crate::profiles::{Activation, ActiveProfile};
+use crate::profiles::{self, Activation, ActiveProfile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,32 +96,6 @@ pub struct Resolution {
     pub activated_at_root: Vec<String>,
 }
 
-fn selected(config: &Config, profile: &crate::profiles::Profile, scope: &str) -> bool {
-    let declarations = if scope == "." {
-        &config.manifest.project.profiles
-    } else {
-        let Some(path) = config
-            .manifest
-            .project
-            .paths
-            .iter()
-            .find(|path| path.path == scope)
-        else {
-            return false;
-        };
-        &path.profiles
-    };
-    declarations.iter().any(|declaration| {
-        declaration.id.split_once('@').is_some_and(|(id, market)| {
-            id == profile.id
-                && config.manifest.marketplaces.iter().any(|entry| {
-                    entry.source == profile.marketplace
-                        && crate::git_url::source_selector(&entry.source) == market
-                })
-        })
-    })
-}
-
 /// Resolve one configured agent independently of source declaration order.
 pub fn resolve(config: &Config, profiles: &[ActiveProfile], agent: &str) -> Resolution {
     let mut result = Resolution::default();
@@ -161,32 +135,38 @@ pub fn resolve(config: &Config, profiles: &[ActiveProfile], agent: &str) -> Reso
         if !profile.agents.is_empty() && !profile.agents.iter().any(|id| id == agent) {
             continue;
         }
-        if profile.activation == Activation::Optional && !selected(config, profile, &active.scope) {
+        let forced = profile.activation == Activation::Forced
+            && profiles::marketplace_trusted(config, &profile.marketplace);
+        if !(forced && active.scope == "."
+            || profiles::explicitly_selected(config, profile, &active.scope))
+        {
             continue;
         }
         for rule in &profile.command_rules {
             if !rule.applies_to(agent) {
                 continue;
             }
-            if active.scope == "."
-                && profile.activation == Activation::Optional
-                && rule.decision == Decision::Allow
-                && !active
-                    .approved_rules
-                    .iter()
-                    .any(|approval| approval.normalized() == rule.normalized())
+            if !active
+                .approved_rules
+                .iter()
+                .any(|approval| approval.normalized() == rule.normalized())
             {
                 result.skipped.push(format!(
-                    "Unapproved allow from {}@{}: {}",
-                    profile.id, profile.marketplace, rule.command
+                    "Unselected or changed rule from {} in {}: {}",
+                    profile.id,
+                    crate::git_url::redact(&profile.marketplace),
+                    rule.command
                 ));
                 continue;
             }
             collect(rule);
             if active.scope != "." {
                 result.activated_at_root.push(format!(
-                    "Command {} from profile {}@{} selected for {} activated at project root",
-                    rule.command, profile.id, profile.marketplace, active.scope
+                    "Command {} from profile {} in {} selected for {} activated at project root",
+                    rule.command,
+                    profile.id,
+                    crate::git_url::redact(&profile.marketplace),
+                    active.scope
                 ));
             }
         }

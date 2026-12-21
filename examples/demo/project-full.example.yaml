@@ -34,6 +34,7 @@ marketplaces:
     source: UnifiedAgentEnvironment/dummy-marketplace
     plugins: false
     agentenv: true
+    trusted: true
   - type: github
     source: DietrichGebert/ponytail
     ref: v5.3.3

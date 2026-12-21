@@ -166,28 +166,59 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             prepared_sources = Some(prepared);
         }
         let manifest = config::project_manifest(&root);
+        let previous = config::load(&root).ok();
         result.save(&root)?;
         if proposed.manifest.specification_location() == config::SpecificationLocation::Config {
             prepare_specification_root(&proposed)?;
         }
-        if result.configure_profiles || !result.profile_hooks.is_empty() {
+        if result.configure_profiles
+            || !result.profile_hooks.is_empty()
+            || !result.removed_profile_hooks.is_empty()
+        {
             let current = config::load(&root)?;
+            if let Some(previous) = &previous {
+                let changed: std::collections::BTreeSet<_> = previous
+                    .manifest
+                    .marketplaces
+                    .iter()
+                    .filter(|old| {
+                        !current.manifest.marketplaces.iter().any(|new| {
+                            old.source == new.source
+                                && old.source_type == new.source_type
+                                && old.reference == new.reference
+                                && old.sparse == new.sparse
+                        })
+                    })
+                    .map(|market| market.source.as_str())
+                    .collect();
+                if !changed.is_empty() {
+                    let mut selections = agentenv::profiles::selections(&current)?;
+                    selections
+                        .retain(|selection| !changed.contains(selection.marketplace.as_str()));
+                    agentenv::profiles::save_selections(&current, &selections)?;
+                }
+            }
             if result.configure_profiles {
                 agentenv::profiles::sync_manifest_selections(&current)?;
             }
-            if !result.profile_hooks.is_empty() {
+            if !result.profile_hooks.is_empty() || !result.removed_profile_hooks.is_empty() {
                 let mut selections = agentenv::profiles::selections(&current)?;
+                selections.retain(|selection| {
+                    !result.removed_profile_hooks.iter().any(|removed| {
+                        selection.marketplace == removed.marketplace
+                            && selection.profile == removed.profile
+                            && selection.scope == removed.scope
+                    })
+                });
                 for update in &result.profile_hooks {
-                    let Some((profile_id, _)) = update.profile.split_once('@') else {
-                        continue;
-                    };
                     if let Some(selection) = selections.iter_mut().find(|selection| {
                         selection.scope == update.scope
-                            && selection.profile == profile_id
+                            && selection.profile == update.profile
                             && selection.marketplace == update.marketplace
                     }) {
-                        selection.hooks = update.hooks.clone();
-                        selection.command_rules = update.command_rules.clone();
+                        *selection = update.clone();
+                    } else {
+                        selections.push(update.clone());
                     }
                 }
                 agentenv::profiles::save_selections(&current, &selections)?;

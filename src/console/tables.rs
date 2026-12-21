@@ -1,7 +1,7 @@
 //! Shared rendering for configuration tables.
 use super::selection::checkbox;
 use super::table_layout::{aligned_rows, column_widths, COLUMN_PADDING};
-use super::tui::{config_panel_body, config_scrollbar, LIME, PANEL, TEAL, TEXT};
+use super::tui::{config_panel_body, config_scrollbar, wrap_diagnostic, LIME, PANEL, TEAL, TEXT};
 use crate::ui::theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -103,7 +103,24 @@ pub fn config_activation_table(
     accent: Color,
 ) {
     render_activation_table(
-        frame, area, title, headers, rows, selected, focused, accent, 2,
+        frame, area, title, headers, rows, selected, focused, accent, 2, None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn config_activation_table_notice(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; 3],
+    rows: &[ActivationTableRow],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+    notice: Option<&str>,
+) {
+    render_activation_table(
+        frame, area, title, headers, rows, selected, focused, accent, 2, notice,
     );
 }
 
@@ -118,8 +135,22 @@ fn render_activation_table(
     focused: bool,
     accent: Color,
     spacing: u16,
+    notice: Option<&str>,
 ) {
-    let content = config_panel_body(frame, area, title, accent);
+    let mut content = config_panel_body(frame, area, title, accent);
+    if let Some(notice) = notice {
+        let lines = wrap_diagnostic(notice, usize::from(content.width.saturating_sub(2)));
+        let [message, remaining] = Layout::vertical([
+            Constraint::Length(lines.len().min(usize::from(content.height)) as u16),
+            Constraint::Min(0),
+        ])
+        .areas(content);
+        frame.render_widget(
+            Paragraph::new(lines.join("\n")).style(Style::default().fg(theme::ERROR).bg(PANEL)),
+            message,
+        );
+        content = remaining;
+    }
 
     let widths = column_widths(
         &headers,
@@ -303,6 +334,7 @@ pub fn config_profile_table(
         focused,
         accent,
         1,
+        None,
     );
 }
 

@@ -1011,6 +1011,11 @@ pub fn apply_reporting(
             "Resolve enabled Marketplace profiles, hooks and command rules",
         ))?;
         let catalog = crate::profiles::catalog_reporting(&config, sources, progress)?;
+        changes.extend(
+            crate::profiles::selection_warnings(&config, &catalog)?
+                .into_iter()
+                .map(|message| format!("Warning: {message}")),
+        );
         super::available_profiles(&available, crate::profiles::activate(&config, &catalog)?)
     };
     progress(Update::task(

@@ -3,7 +3,7 @@ use agentenv::{config, profiles};
 use std::fs;
 use std::path::Path;
 
-const MANIFEST: &str = "apiVersion: uae@v2\nid: demo\nname: Demo\nprojectLayout: single\nagents: [codex, claude-code]\nmarketplaces:\n  - {type: local, source: ../market, agentenv: true, plugins: false}\nproject:\n  specification: {type: openspec, path: openspec}\n  profiles:\n    - id: optional@market\n  commandRules:\n    - {command: git push, decision: allow}\n    - {command: 'git add *', decision: allow, agents: [codex]}\n  paths:\n    - path: frontend\n      profiles:\n        - id: scoped@market\n";
+const MANIFEST: &str = "apiVersion: uae@v2\nid: demo\nname: Demo\nprojectLayout: single\nagents: [codex, claude-code]\nmarketplaces:\n  - {type: local, source: ../market, agentenv: true, trusted: true, plugins: false}\nproject:\n  specification: {type: openspec, path: openspec}\n  profiles:\n    - id: optional@market\n  commandRules:\n    - {command: git push, decision: allow}\n    - {command: 'git add *', decision: allow, agents: [codex]}\n  paths:\n    - path: frontend\n      profiles:\n        - id: scoped@market\n";
 
 fn write(path: &Path, contents: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -24,7 +24,7 @@ fn fixture() -> tempfile::TempDir {
     ] {
         write(&market.join(format!("profiles/{id}/profile.yaml")), &format!("apiVersion: uae@v2\nid: {id}\nname: {id}\n{body}"));
     }
-    write(&temp.path().join("project/.agentenv/selections.yaml"), "apiVersion: uae@v2\nselections:\n  - marketplace: ../market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n  - {marketplace: ../market, profile: scoped, scope: frontend, hooks: []}\n");
+    write(&temp.path().join("project/.agentenv/selections.yaml"), "apiVersion: uae@v2\nselections:\n  - marketplace: ../market\n    profile: forced\n    scope: .\n    commandRules: [{command: 'git push *', decision: deny, justification: Review first}]\n  - marketplace: ../market\n    profile: optional\n    scope: .\n    hooks: []\n    commandRules:\n      - {command: git commit, decision: allow, agents: [claude-code]}\n      - {command: git merge, decision: ask}\n  - {marketplace: ../market, profile: scoped, scope: frontend, commandRules: [{command: npm publish, decision: deny}]}\n");
     temp
 }
 
@@ -146,7 +146,7 @@ fn resolves_scopes_approvals_and_conflicts_per_agent() {
     assert!(result
         .skipped
         .iter()
-        .any(|s| s.contains("Unapproved allow")));
+        .any(|s| s.contains("Unselected or changed")));
     changed.reverse();
     assert_eq!(
         resolve(&config, &changed, "claude-code").rules,
@@ -172,13 +172,12 @@ fn path_profile_allow_is_applied_at_root_for_matching_agents() {
     let rule: CommandRule =
         serde_yaml::from_str("command: npx playwright test *\ndecision: allow\nagents: [codex]")
             .unwrap();
-    active
+    let scoped = active
         .iter_mut()
         .find(|p| p.profile.id == "scoped")
-        .unwrap()
-        .profile
-        .command_rules
-        .push(rule.clone());
+        .unwrap();
+    scoped.approved_rules.push(rule.clone());
+    scoped.profile.command_rules.push(rule.clone());
     let result = resolve(&config, &active, "codex");
     assert!(result
         .rules
@@ -213,12 +212,14 @@ fn manifest_round_trips_and_rejects_path_rules() {
 }
 
 #[test]
-fn rejects_invalid_profiles_and_non_allow_approvals() {
+fn validates_all_selection_snapshots() {
     let temp = fixture();
     let root = temp.path().join("project");
     let config = config::validate_text(&root, MANIFEST).unwrap();
     let mut selections = profiles::selections(&config).unwrap();
     selections[0].command_rules[0].decision = Decision::Deny;
+    assert!(profiles::save_selections(&config, &selections).is_ok());
+    selections[0].command_rules[0].command = "git * push".into();
     assert!(profiles::save_selections(&config, &selections).is_err());
     write(&temp.path().join("market/.agentenv/profiles/forced/profile.yaml"),
         "apiVersion: uae@v2\nid: forced\nname: Forced\nactivation: forced\ncommandRules:\n  - {command: 'git * push', decision: deny}\n");

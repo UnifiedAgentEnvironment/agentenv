@@ -21,6 +21,7 @@ pub struct MarketplaceInfo {
     pub profile_hook_details: BTreeMap<String, BTreeMap<String, crate::profiles::AiHook>>,
     pub agents: Vec<String>,
     pub profile_rules: BTreeMap<String, Vec<CommandRule>>,
+    pub profile_native_settings: BTreeMap<String, Vec<String>>,
     pub skills: Vec<String>,
     pub artefacts: Vec<String>,
     pub skill_descriptions: BTreeMap<String, String>,
@@ -276,6 +277,18 @@ pub(super) fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                     };
                     if !path.starts_with(root) {
                         continue;
+                    }
+                    if let Some(directory) = path.parent() {
+                        let settings = ["codex", "claude-code"]
+                            .into_iter()
+                            .filter(|agent| {
+                                crate::profiles::agent_filenames(agent).is_some_and(|(_, file)| {
+                                    directory.join("agents").join(agent).join(file).is_file()
+                                })
+                            })
+                            .map(str::to_owned)
+                            .collect();
+                        info.profile_native_settings.insert(id.into(), settings);
                     }
                     if let Ok(bytes) = fs::read(path) {
                         if let Ok(profile) = serde_yaml::from_slice::<Yaml>(&bytes) {

@@ -27,7 +27,7 @@ AgentEnv covers the project setup and runtime around a coding agent. The feature
 ### 2. Shared agent configuration and project guidance
 
 - Marketplaces distribute native plugins, including their bundled MCP servers, skills, and hooks, plus agent-specific defaults for Codex and Claude Code.
-- AgentEnv profiles bundle conventions, instructions, assets, and optional or forced settings. Forced profiles apply automatically when their Marketplace is declared; optional selections can be committed with the project configuration.
+- AgentEnv profiles bundle conventions, instructions, assets, and optional or forced settings. Trusted Marketplaces can activate forced profiles at root. Other profiles and their items require project selections.
 - Private Markdown templates become managed `AGENTS.md` instructions and, for Claude Code, a `CLAUDE.md` import. Standalone skills can be sourced from local or Git repositories and installed at the repository root or a configured path.
 
 ### 3. Workspace setup and configuration reconciliation
@@ -213,7 +213,7 @@ Declare portable shell-command prefixes under `project.commandRules` or in a Mar
 In `agentenv config`, open **Path Configuration → / (global) → Command Rules**.
 Use `a` to add, Enter to edit, and `x` to remove a project rule. The editor
 offers the command, decision, agents, and optional justification. Save the rule
-to return to the list, then save the configuration with F2. Profile rules are edited in `agentenv config --marketplace DIR` under **Profiles → Command Rules**. Project users approve optional profile rules in the project editor.
+to return to the list, then save the configuration with F2. Profile rules are edited in `agentenv config --marketplace DIR` under **Profiles → Command Rules**. Project users select profile rules in the project editor.
 
 ```yaml
 project:
@@ -228,7 +228,7 @@ project:
       agents: [claude-code]
 ```
 
-Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Forced profiles and profiles selected at root or for a project path contribute rules at project root. AgentEnv reports path rules activated at root as INFO. Optional root-selected profile `allow` rules require individual approval in `agentenv config`. Path-selected profile rules are activated at root without separate approval. Rules then apply across the project.
+Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Every profile rule requires a saved matching selection. Config initially selects all eligible rules for trusted Marketplaces and leaves untrusted sources unselected. Path-selected rules are registered at project root and apply across the project. AgentEnv reports their root activation as INFO.
 
 Use `agentenv apply --dry-run` to preview changes and skipped rules, then `agentenv apply` to reconcile the managed homes. `agentenv doctor` checks the resulting output for drift. Claude permissions are merged with native settings. Codex rules live in `rules/agentenv-managed.rules` and leave `default.rules` untouched.
 
@@ -256,7 +256,7 @@ Set `agentenv: true` on a Marketplace entry to load its `.agentenv/marketplace.y
         verify.sh
 ```
 
-For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default, and at least one of `agentenv` or `plugins` must be enabled. If a source has no `.agentenv/marketplace.yaml`, Apply skips profile loading and Doctor reports the omission. Native plugin registration can still proceed. An organization-wide configuration is a normal Marketplace with `agentenv: true`. Its forced profiles apply to the whole project.
+For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default, and at least one of `agentenv` or `plugins` must be enabled. If a source has no `.agentenv/marketplace.yaml`, Apply skips profile loading and Doctor reports the omission. Native plugin registration can still proceed. An organization-wide configuration can use a Marketplace with `agentenv: true` and `trusted: true`. Its forced profiles apply at root.
 
 ```yaml
 # .agentenv/marketplace.yaml
@@ -287,13 +287,13 @@ gitHooks:
     command: '"$AGENTENV_PROFILE_ROOT/scripts/verify.sh"'
 ```
 
-Each optional agent instruction file contributes only to that agent's generated instructions at the scope where the profile is active. Native settings are applied for forced and root-selected profiles. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+Each optional agent instruction file contributes only to that agent's generated instructions at the scope where the profile is active. Native settings are applied for active root profiles and can independently contain hooks or permissions. Review them separately in Config. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A trusted forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically only for trusted, AgentEnv-enabled Marketplaces. Untrusted forced profiles require explicit selection. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
 
 Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
 
 A Marketplace entry's optional `agents` list limits native plugin registration, generated AI hooks, and profile instructions and settings to those agents. Git hooks remain repository-wide.
 
-Config writes optional profile selections and individually accepted hook IDs to the private project's `.agentenv/selections.yaml`:
+Config writes profile item choices to the private project’s `.agentenv/selections.yaml`. The `hooks` and `commandRules` lists contain explicit selections. Trust-generated selections and explicit deselections are recorded separately:
 
 ```yaml
 apiVersion: uae@v2
@@ -302,17 +302,20 @@ selections:
     profile: java
     scope: frontend # use "." for the repository root
     hooks: [ai:context]
+    commandRules:
+      - {command: git status *, decision: allow}
+    excludedHooks: [ai:other]
 ```
 
 Before reconciliation, **Apply** and **Save & Apply** try to refresh the configured Marketplaces and standalone skills. Successful fetches update the local workspace cache. If a fetch fails, Apply warns and uses a verified local copy of the requested ref or an existing native Marketplace registration where applicable. Apply checks source availability before changing the target checkout. A missing required source stops Apply.
 
-`apply` reads this file without asking again. It resolves Marketplace profiles, applies forced profiles and hooks, and uses the saved optional profile and hook selections. New optional profiles and hooks stay inactive until selected in config. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
+`apply` reads this file without asking again. It resolves active profiles and uses saved hook and rule selections. New items stay inactive until Config saves them. Removing trust invalidates automatic selections while preserving explicit choices for explicitly active profiles. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
-`forced` means AgentEnv installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
+`forced` activates the profile at root when the Marketplace is trusted and AgentEnv is enabled. Both flags default to false. Review existing sources and save selections in Config when migrating from implicit activation. Changing a source, ref, or sparse selection in Config clears its trust and source-bound choices. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
 
 ### Native hook configuration and trust
 
-The project selection authorizes applicable hooks for each configured agent. Forced profiles enable their hooks automatically. Agent and Marketplace filters and the selected scope still apply. The project editor shows the applicable agents and hook details. A matcher on an event that cannot use it is reported before apply.
+The project selection authorizes applicable hooks for each configured agent. Config defaults eligible hooks to selected for trusted sources and unselected for untrusted sources. Agent and Marketplace filters and the selected scope still apply. The project editor shows the applicable agents and hook details. A matcher on an event that cannot use it is reported before apply.
 
 Apply writes Codex hooks to `.codex/hooks.json` and their matching state to `.codex/config.toml` in the target checkout. Codex 0.177.4 reads hook trust from user or session layers, so `agentenv start codex` supplies verified, project-specific session state. It preserves native workspace trust and never changes the global Codex configuration. Starting Codex directly may still require native approval.
 

@@ -220,6 +220,12 @@ fn check_workspace(
                 ),
             ));
         }
+        for (index, message) in profiles::selection_warnings(&config, &catalog)?
+            .into_iter()
+            .enumerate()
+        {
+            checks.push(Check::skip(format!("profiles.selection.{index}"), message));
+        }
         if available.manifest.agents.is_empty() {
             Vec::new()
         } else {

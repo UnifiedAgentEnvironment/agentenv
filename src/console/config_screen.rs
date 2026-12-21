@@ -11,7 +11,9 @@ use super::table_layout::aligned_rows;
 use super::text_input::TextBuffer;
 use super::tree::TreeRow;
 use super::tui::{self, Tui};
-use crate::command_rules::{CommandRule, Decision};
+use crate::command_rules::CommandRule;
+#[cfg(test)]
+use crate::command_rules::Decision;
 use crate::config;
 use crate::project;
 use crate::{err, Result};
@@ -31,6 +33,7 @@ pub struct ConfigResult {
     pub checkout: bool,
     pub configure_profiles: bool,
     pub profile_hooks: Vec<ProfileHookUpdate>,
+    pub removed_profile_hooks: Vec<ProfileHookUpdate>,
     agent_files: Vec<AgentFileEdit>,
 }
 
@@ -124,14 +127,8 @@ impl ConfigResult {
     }
 }
 
-#[derive(Clone)]
-pub struct ProfileHookUpdate {
-    pub profile: String,
-    pub marketplace: String,
-    pub scope: String,
-    pub hooks: Vec<String>,
-    pub command_rules: Vec<CommandRule>,
-}
+pub type ProfileHookUpdate = crate::profiles::Selection;
+type ProfileChoices = BTreeMap<(String, String), crate::profiles::Selection>;
 const SECTIONS: [&str; 10] = [
     "Information",
     "Agents",
@@ -256,7 +253,8 @@ fn template(kind: &str) -> Value {
         "marketplaces" => &[
             ("source", key("")),
             ("type", key("github")),
-            ("agentenv", Value::Bool(true)),
+            ("agentenv", Value::Bool(false)),
+            ("trusted", Value::Bool(false)),
             ("plugins", Value::Bool(true)),
             ("agents", Value::Sequence(vec![])),
         ],
@@ -339,7 +337,7 @@ fn option_values(context: &str, field: &str) -> Option<Vec<String>> {
             Some(vec!["github".into(), "remote".into(), "local".into()])
         }
         "type" if context == "specification" => Some(vec!["openspec".into(), "speckit".into()]),
-        "enabled" | "agentenv" | "plugins" => Some(vec!["true".into(), "false".into()]),
+        "enabled" | "agentenv" | "trusted" | "plugins" => Some(vec!["true".into(), "false".into()]),
         _ => None,
     }
 }
@@ -701,6 +699,7 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
         info.profile_hooks.clear();
         info.profile_hook_details.clear();
         info.profile_rules.clear();
+        info.profile_native_settings.clear();
     }
     if !plugins {
         info.plugins.clear();
@@ -803,8 +802,62 @@ fn set_marketplace_source_field(entry: &mut Value, field: &str, value: &str) {
     if before != catalog_source(entry) {
         if let Some(map) = entry.as_mapping_mut() {
             map.remove(key("artefacts"));
+            map.insert(key("trusted"), Value::Bool(false));
         }
     }
+}
+
+fn remove_marketplace_profiles(yaml: &mut Value, source: &str) {
+    let selector = crate::git_url::source_selector(source);
+    let Some(project) = get_mut(yaml, "project") else {
+        return;
+    };
+    let remove = |node: &mut Value| {
+        if let Some(profiles) = get_mut(node, "profiles").and_then(Value::as_sequence_mut) {
+            profiles.retain(|entry| {
+                !get(entry, "id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| id.split_once('@'))
+                    .is_some_and(|(_, market)| market == selector)
+            });
+        }
+    };
+    remove(project);
+    if let Some(paths) = get_mut(project, "paths").and_then(Value::as_sequence_mut) {
+        for path in paths {
+            remove(path);
+        }
+    }
+}
+
+fn reconcile_marketplace_changes(
+    yaml: &mut Value,
+    choices: &mut ProfileChoices,
+    previous: &mut Vec<CatalogSource>,
+) -> bool {
+    let current: Vec<_> = marketplace_entries(yaml)
+        .iter()
+        .map(catalog_source)
+        .collect();
+    let mut changed = false;
+    for (index, old) in previous.iter().enumerate() {
+        if !current.contains(old) {
+            remove_marketplace_profiles(yaml, &old.source);
+            choices.retain(|_, selection| selection.marketplace != old.source);
+            changed = true;
+            if previous.len() == current.len() {
+                if let Some(map) = get_mut(yaml, "marketplaces")
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|entries| entries.get_mut(index))
+                    .and_then(Value::as_mapping_mut)
+                {
+                    map.insert(key("trusted"), Value::Bool(false));
+                }
+            }
+        }
+    }
+    *previous = current;
+    changed
 }
 
 fn catalog_source(entry: &Value) -> CatalogSource {
@@ -1376,7 +1429,7 @@ fn set_profile_scopes(yaml: &mut Value, id: &str, scopes: &[usize]) {
         }
     }
 }
-fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
+fn profile_options(infos: &[MarketplaceInfo], yaml: &Value) -> Vec<ProfileOption> {
     infos
         .iter()
         .flat_map(|info| {
@@ -1386,6 +1439,15 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                 .name
                 .clone()
                 .unwrap_or_else(|| marketplace_source_label(&source));
+            let trusted = get(yaml, "marketplaces")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .any(|entry| {
+                    marketplace_parts(entry).1 == source
+                        && get(entry, "agentenv").and_then(Value::as_bool) == Some(true)
+                        && get(entry, "trusted").and_then(Value::as_bool) == Some(true)
+                });
             info.profiles
                 .iter()
                 .map(move |(id, name, category, forced)| ProfileOption {
@@ -1399,7 +1461,14 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
                         .unwrap_or_default(),
                     market: market.clone(),
                     source: source.clone(),
-                    forced: *forced,
+                    forced: *forced && trusted,
+                    declared_forced: *forced,
+                    trusted,
+                    native_settings: info
+                        .profile_native_settings
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default(),
                     hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
                     hook_details: info
                         .profile_hook_details
@@ -1413,110 +1482,99 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
         .collect()
 }
 
-fn load_profile_hook_states(
-    root: &Path,
-    profiles: &[ProfileOption],
-) -> BTreeMap<(String, String), BTreeSet<String>> {
-    let path = root.join(".agentenv/selections.yaml");
-    let Ok(text) = fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    let Ok(data) = serde_yaml::from_str::<Value>(&text) else {
-        return BTreeMap::new();
-    };
-    let mut states = BTreeMap::new();
-    if let Some(selections) = get(&data, "selections").and_then(Value::as_sequence) {
-        for selection in selections {
-            let source = get(selection, "marketplace")
-                .map(string)
-                .unwrap_or_default();
-            let id = get(selection, "profile").map(string).unwrap_or_default();
-            let scope = get(selection, "scope")
-                .map(string)
-                .unwrap_or_else(|| ".".into());
-            let Some(profile) = profiles.iter().find(|profile| {
-                profile.source == source && profile.id.split('@').next() == Some(id.as_str())
-            }) else {
-                continue;
-            };
-            let hooks = get(selection, "hooks")
-                .and_then(Value::as_sequence)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            states.insert((profile.id.clone(), scope), hooks);
-        }
-    }
-    states
-}
-
-fn load_profile_rule_states(
-    root: &Path,
-    profiles: &[ProfileOption],
-) -> BTreeMap<(String, String), Vec<CommandRule>> {
-    let path = root.join(".agentenv/selections.yaml");
-    let Ok(data) = fs::read_to_string(path)
+fn load_profile_choices(root: &Path, profiles: &[ProfileOption]) -> ProfileChoices {
+    let Ok(data) = fs::read_to_string(root.join(".agentenv/selections.yaml"))
         .and_then(|text| serde_yaml::from_str::<Value>(&text).map_err(std::io::Error::other))
     else {
         return BTreeMap::new();
     };
-    let mut states = BTreeMap::new();
-    if let Some(selections) = get(&data, "selections").and_then(Value::as_sequence) {
-        for selection in selections {
-            let source = get(selection, "marketplace").and_then(Value::as_str);
-            let id = get(selection, "profile").and_then(Value::as_str);
-            if get(selection, "scope").and_then(Value::as_str) != Some(".") {
-                continue;
-            }
-            let Some(profile) = profiles.iter().find(|profile| {
-                Some(profile.source.as_str()) == source && profile.id.split('@').next() == id
-            }) else {
-                continue;
-            };
-            if let Some(rules) = get(selection, "commandRules") {
-                if let Ok(rules) = serde_yaml::from_value::<Vec<CommandRule>>(rules.clone()) {
-                    states.insert((profile.source.clone(), profile.id.clone()), rules);
-                }
-            }
+    let mut choices = BTreeMap::new();
+    for entry in get(&data, "selections")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+    {
+        let Ok(selection) = serde_yaml::from_value::<crate::profiles::Selection>(entry.clone())
+        else {
+            continue;
+        };
+        if let Some(profile) = profiles.iter().find(|profile| {
+            profile.source == selection.marketplace
+                && profile.id.split('@').next() == Some(selection.profile.as_str())
+        }) {
+            choices.insert((profile.id.clone(), selection.scope.clone()), selection);
         }
     }
-    states
+    choices
+}
+
+fn prepare_profile_choices(yaml: &Value, profiles: &[ProfileOption], choices: &mut ProfileChoices) {
+    for profile in profiles {
+        let scopes = profile_scopes(yaml, &profile.id);
+        let mut names = Vec::new();
+        if profile.forced || scopes.contains(&0) {
+            names.push(".".to_owned());
+        } else {
+            for scope in scopes.iter().filter(|scope| **scope > 0) {
+                names.push(current_scope_name(yaml, Some(*scope - 1)));
+            }
+        }
+        for scope in names {
+            let entry = choices
+                .entry((profile.id.clone(), scope.clone()))
+                .or_insert_with(|| {
+                    crate::profiles::Selection::new(
+                        profile.source.clone(),
+                        profile.id.split('@').next().unwrap_or_default().into(),
+                        scope.clone(),
+                    )
+                });
+            let hooks: Vec<_> = profile
+                .hooks
+                .iter()
+                .filter(|(id, _)| scope == "." || !id.starts_with("git:"))
+                .map(|(id, _)| id.clone())
+                .collect();
+            entry.automatic_profile = profile.forced && scope == ".";
+            entry.refresh_defaults(&hooks, &profile.rules, profile.trusted);
+        }
+    }
 }
 
 fn profile_hook_updates(
-    changed: &BTreeSet<(String, String)>,
-    states: &BTreeMap<(String, String), BTreeSet<String>>,
-    rules: &BTreeMap<(String, String), Vec<CommandRule>>,
+    initial: &ProfileChoices,
+    choices: &ProfileChoices,
     profiles: &[ProfileOption],
+    yaml: &Value,
 ) -> Vec<ProfileHookUpdate> {
-    changed
+    choices
         .iter()
-        .map(|(profile, scope)| ProfileHookUpdate {
-            profile: profile.clone(),
-            marketplace: profiles
-                .iter()
-                .find(|entry| &entry.id == profile)
-                .map(|entry| entry.source.clone())
-                .unwrap_or_default(),
-            scope: scope.clone(),
-            hooks: states
-                .get(&(profile.clone(), scope.clone()))
-                .into_iter()
-                .flat_map(|hooks| hooks.iter().cloned())
-                .collect(),
-            command_rules: if scope == "." {
-                profiles
-                    .iter()
-                    .find(|entry| &entry.id == profile)
-                    .and_then(|entry| rules.get(&(entry.source.clone(), profile.clone())))
-                    .cloned()
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+        .filter(|(key, value)| {
+            let Some(profile) = profiles.iter().find(|profile| profile.id == key.0) else {
+                return false;
+            };
+            let scopes = profile_scopes(yaml, &profile.id);
+            let active = (key.1 == "." && (profile.forced || scopes.contains(&0)))
+                || (!profile.forced
+                    && !scopes.contains(&0)
+                    && scopes
+                        .iter()
+                        .filter(|scope| **scope > 0)
+                        .any(|scope| current_scope_name(yaml, Some(*scope - 1)) == key.1));
+            active && initial.get(*key) != Some(*value)
         })
+        .map(|(_, selection)| selection.clone())
+        .collect()
+}
+
+fn removed_profile_hooks(
+    initial: &ProfileChoices,
+    choices: &ProfileChoices,
+) -> Vec<ProfileHookUpdate> {
+    initial
+        .iter()
+        .filter(|(key, _)| !choices.contains_key(*key))
+        .map(|(_, selection)| selection.clone())
         .collect()
 }
 
@@ -1996,8 +2054,7 @@ fn scoped_hook_rows(
     yaml: &Value,
     profile: Option<&ProfileOption>,
     scope: Option<usize>,
-    hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
-    rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
+    choices: &ProfileChoices,
 ) -> (Vec<tui::ActivationTableRow>, bool, String) {
     let Some(profile) = profile else {
         return (Vec::new(), true, ".".into());
@@ -2010,51 +2067,59 @@ fn scoped_hook_rows(
     } else {
         current_scope_name(yaml, scope)
     };
-    let locked = profile.forced || (scope.is_some() && global) || !active_here;
-    let enabled = hook_states
-        .get(&(profile.id.clone(), hook_scope.clone()))
-        .cloned()
-        .unwrap_or_default();
+    let locked = (scope.is_some() && global) || !active_here;
+    let selection = choices.get(&(profile.id.clone(), hook_scope.clone()));
     let mut rows: Vec<_> = profile
         .hooks
         .iter()
         .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
         .map(|(id, event)| {
-            (
-                profile.forced || enabled.contains(id),
-                locked,
-                if let Some(hook) = profile.hook_details.get(id) {
-                    let agents = effective_hook_agents(yaml, profile, hook);
-                    if agents.is_empty() {
-                        format!("{event} · no matching agent")
-                    } else {
-                        format!("{event} · {}", agents.join(", "))
-                    }
+            let enabled = active_here
+                && selection.is_some_and(|entry| entry.hook_selected(id, profile.trusted));
+            let origin = if selection.is_some_and(|entry| entry.excluded_hooks.contains(id)) {
+                "explicitly deselected"
+            } else if selection.is_some_and(|entry| entry.hooks.contains(id)) {
+                "explicit"
+            } else if enabled {
+                "trusted"
+            } else {
+                "unselected"
+            };
+            let event = if let Some(hook) = profile.hook_details.get(id) {
+                let agents = effective_hook_agents(yaml, profile, hook);
+                if agents.is_empty() {
+                    format!("{event} · no matching agent")
                 } else {
-                    event.clone()
-                },
-                id.clone(),
-            )
+                    format!("{event} · {}", agents.join(", "))
+                }
+            } else {
+                event.clone()
+            };
+            (enabled, locked, format!("{event} · {origin}"), id.clone())
         })
         .collect();
-    let approvals = rule_states.get(&(profile.source.clone(), profile.id.clone()));
     for rule in &profile.rules {
         let enabled = active_here
-            && (!global
-                || profile.forced
-                || rule.decision != Decision::Allow
-                || approvals.is_some_and(|rules| {
-                    rules
-                        .iter()
-                        .any(|entry| entry.normalized() == rule.normalized())
-                }));
-        let locked =
-            scope.is_some() || !global || profile.forced || rule.decision != Decision::Allow;
-        let kind = format!(
-            "{:?}{}",
-            rule.decision,
-            if global { "" } else { " · project root" }
-        );
+            && selection.is_some_and(|entry| entry.rule_selected(rule, profile.trusted));
+        let origin = if selection.is_some_and(|entry| {
+            entry
+                .excluded_command_rules
+                .iter()
+                .any(|r| r.normalized() == rule.normalized())
+        }) {
+            "explicitly deselected"
+        } else if selection.is_some_and(|entry| {
+            entry
+                .command_rules
+                .iter()
+                .any(|r| r.normalized() == rule.normalized())
+        }) {
+            "explicit"
+        } else if enabled {
+            "trusted"
+        } else {
+            "unselected"
+        };
         let agents = rule
             .agents
             .as_ref()
@@ -2068,7 +2133,7 @@ fn scoped_hook_rows(
         rows.push((
             enabled,
             locked,
-            kind,
+            format!("{:?} · {origin}", rule.decision),
             format!("{}{agents}{reason}", rule.command),
         ));
     }
@@ -2094,8 +2159,7 @@ fn render_project_paths(
     skill_cursor: usize,
     skill_detail_cursor: usize,
     skill_description: Option<&str>,
-    hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
-    rule_states: &BTreeMap<(String, String), Vec<CommandRule>>,
+    choices: &ProfileChoices,
     inspector: &InspectorState,
     rule_editor: Option<&mut CommandRuleEditor>,
 ) {
@@ -2290,9 +2354,8 @@ fn render_project_paths(
     if field_cursor == 1 {
         let selected = profiles.get(profile_cursor);
         if focus == 3 {
-            let (hooks, _, hook_scope) =
-                scoped_hook_rows(yaml, selected, path_scope, hook_states, rule_states);
-            tui::config_activation_table(
+            let (hooks, _, hook_scope) = scoped_hook_rows(yaml, selected, path_scope, choices);
+            tui::config_activation_table_notice(
                 frame,
                 rows[0],
                 "HOOKS / COMMAND RULES",
@@ -2301,6 +2364,7 @@ fn render_project_paths(
                 hook_cursor.min(hooks.len().saturating_sub(1)),
                 matches!(inspector, InspectorState::View),
                 tui::TEAL,
+                path_scope.map(|_| "Hooks and command rules are registered at project root. AI hooks run in the selected path. Command rules apply project-wide."),
             );
             let mut details = Vec::new();
             if let Some((active, locked, event, hook_id)) = hooks.get(hook_cursor) {
@@ -2314,7 +2378,7 @@ fn render_project_paths(
                     selected.and_then(|p| p.hook_details.get(hook_id).map(|h| (p, h)))
                 {
                     let agents = effective_hook_agents(yaml, profile, hook);
-                    details.push(("Scope".into(), hook_scope));
+                    details.push(("Scope".into(), hook_scope.clone()));
                     details.push((
                         "Agents".into(),
                         if agents.is_empty() {
@@ -2345,6 +2409,28 @@ fn render_project_paths(
                                 .map(|a| a.as_str())
                                 .collect::<Vec<_>>()
                                 .join(", "),
+                        ));
+                    }
+                } else if let Some(profile) = selected {
+                    let hook_count = profile
+                        .hooks
+                        .iter()
+                        .filter(|(id, _)| path_scope.is_none() || !id.starts_with("git:"))
+                        .count();
+                    if let Some(rule) = hook_cursor
+                        .checked_sub(hook_count)
+                        .and_then(|index| profile.rules.get(index))
+                    {
+                        details.push((
+                            "Scope".into(),
+                            format!("{hook_scope} · registered at project root"),
+                        ));
+                        details.push(("Command".into(), rule.command.clone()));
+                        details.push(("Decision".into(), decision_label(rule.decision).into()));
+                        details.push(("Agents".into(), agents_label(rule.agents.as_deref())));
+                        details.push((
+                            "Justification".into(),
+                            rule.justification.clone().unwrap_or_else(|| "None".into()),
                         ));
                     }
                 }
@@ -2393,12 +2479,23 @@ fn render_project_paths(
                     "Activation".into(),
                     if profile.forced {
                         "Required"
+                    } else if profile.declared_forced {
+                        "Optional · untrusted Marketplace"
                     } else {
                         "Optional"
                     }
                     .into(),
                 ),
             ]);
+            if !profile.native_settings.is_empty() {
+                details.push((
+                    "Native settings".into(),
+                    format!(
+                        "{} · review separately from profile items",
+                        profile.native_settings.join(", ")
+                    ),
+                ));
+            }
         }
         tui::config_detail_table(frame, rows[2], "PROFILE DETAILS", &details);
     } else {
@@ -2501,7 +2598,10 @@ fn marketplace_rows(yaml: &Value, infos: &[MarketplaceInfo]) -> Vec<String> {
                         .filter(|name| !name.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| marketplace_source_label(&source));
-                    format!("{name}  ·  {}", reference.as_deref().unwrap_or(&source))
+                    format!(
+                        "{name}  ·  {}",
+                        crate::git_url::redact(reference.as_deref().unwrap_or(&source))
+                    )
                 })
                 .collect()
         })
@@ -2593,6 +2693,9 @@ fn render_marketplace(
         .unwrap_or(false);
     let plugins_enabled = get(entry, "plugins")
         .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let trusted = get(entry, "trusted")
+        .and_then(Value::as_bool)
         .unwrap_or(false);
     let sparse = get(entry, "sparse")
         .and_then(Value::as_str)
@@ -2602,7 +2705,7 @@ fn render_marketplace(
         areas[0],
         &name.to_uppercase(),
         &[
-            format!("Source       {source}"),
+            format!("Source       {}", crate::git_url::redact(&source)),
             format!(
                 "Type         {}",
                 match kind.as_str() {
@@ -2624,8 +2727,8 @@ fn render_marketplace(
     let controls = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(50),
-            Constraint::Length(2),
+            Constraint::Percentage(38),
+            Constraint::Percentage(32),
             Constraint::Min(1),
         ])
         .split(areas[1]);
@@ -2635,6 +2738,7 @@ fn render_marketplace(
         "AGENTENV PROFILES  ·  G",
         agentenv_enabled,
     );
+    tui::status_control(frame, controls[1], "TRUSTED  ·  T", trusted);
     tui::status_control(frame, controls[2], "NATIVE PLUGINS  ·  P", plugins_enabled);
 
     let panes = Layout::default()
@@ -2748,6 +2852,14 @@ fn marketplace_properties(entry: &Value) -> Vec<String> {
             "AgentEnv profiles",
             if agentenv { "Enabled" } else { "Disabled" },
         ),
+        (
+            "Trusted",
+            if get(entry, "trusted").and_then(Value::as_bool) == Some(true) {
+                "Yes"
+            } else {
+                "No"
+            },
+        ),
     ])
 }
 
@@ -2849,6 +2961,7 @@ fn render_marketplace_config(
             ("Sparse", ""),
             ("Native plugins", ""),
             ("AgentEnv profiles", ""),
+            ("Trusted", ""),
         ]);
     }
     property_rows.push(if selected_entry.is_some() {
@@ -2864,7 +2977,7 @@ fn render_marketplace_config(
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(12),
+            Constraint::Length(14),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -2893,8 +3006,8 @@ fn render_marketplace_config(
         &property_rows,
         if selected_entry.is_some() {
             match property_cursor {
-                8 => 6,
-                9 => 7,
+                8 => 7,
+                9 => 8,
                 index => index,
             }
             .min(property_rows.len().saturating_sub(1))
@@ -2965,12 +3078,16 @@ fn render_marketplace_config(
     }
 
     let selected_info = infos.get(selected);
+    let trusted = selected_entry.is_some_and(|entry| {
+        get(entry, "agentenv").and_then(Value::as_bool) == Some(true)
+            && get(entry, "trusted").and_then(Value::as_bool) == Some(true)
+    });
     let profiles = selected_info
         .into_iter()
         .flat_map(|info| info.profiles.iter())
         .map(|(_, name, category, forced)| {
             (
-                if *forced {
+                if *forced && trusted {
                     "Req".to_owned()
                 } else {
                     "Opt".to_owned()
@@ -3153,7 +3270,7 @@ fn section_details(
             .unwrap_or_default(),
         8 => {
             let levels = path_choices(yaml);
-            let rows = profile_options(infos)
+            let rows = profile_options(infos, yaml)
                 .into_iter()
                 .map(|profile| {
                     let scopes = profile_scopes(yaml, &profile.id);
@@ -3339,6 +3456,9 @@ struct ProfileOption {
     market: String,
     source: String,
     forced: bool,
+    declared_forced: bool,
+    trusted: bool,
+    native_settings: Vec<String>,
     hooks: Vec<(String, String)>,
     hook_details: BTreeMap<String, crate::profiles::AiHook>,
     agents: Vec<String>,
@@ -4015,13 +4135,10 @@ pub fn run(
     let mut tui = Tui::new()?;
     let mut catalogs = CatalogCache::new(root);
     let mut infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-    let mut profile_catalog = profile_options(&infos);
-    let mut hook_states = load_profile_hook_states(root, &profile_catalog);
-    let mut rule_states = load_profile_rule_states(root, &profile_catalog);
-    let mut changed_hooks = BTreeSet::new();
+    let mut profile_catalog = profile_options(&infos, &yaml);
+    let mut choices = load_profile_choices(root, &profile_catalog);
     let mut initial_yaml = yaml.clone();
-    let mut initial_hooks = hook_states.clone();
-    let mut initial_rules = rule_states.clone();
+    let mut initial_choices = choices.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
     let mut configure_profiles = false;
@@ -4048,7 +4165,13 @@ pub fn run(
     let mut rule_editor: Option<CommandRuleEditor> = None;
     let mut changed_catalog_sources = BTreeSet::new();
     let mut refresh_all_catalogs = false;
+    let mut previous_markets: Vec<_> = marketplace_entries(&yaml)
+        .iter()
+        .map(catalog_source)
+        .collect();
     loop {
+        configure_profiles |=
+            reconcile_marketplace_changes(&mut yaml, &mut choices, &mut previous_markets);
         if refresh_all_catalogs || !changed_catalog_sources.is_empty() {
             if refresh_all_catalogs {
                 let sources = catalog_sources(&yaml);
@@ -4067,20 +4190,16 @@ pub fn run(
                 notice = status;
             }
             infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-            profile_catalog = profile_options(&infos);
+            profile_catalog = profile_options(&infos, &yaml);
             merge_catalog_defaults(
-                &mut initial_hooks,
-                &mut hook_states,
-                load_profile_hook_states(root, &profile_catalog),
-                |key| changed_hooks.contains(key),
-            );
-            merge_catalog_defaults(
-                &mut initial_rules,
-                &mut rule_states,
-                load_profile_rule_states(root, &profile_catalog),
-                |key| changed_hooks.contains(&(key.1.clone(), ".".into())),
+                &mut initial_choices,
+                &mut choices,
+                load_profile_choices(root, &profile_catalog),
+                |_| false,
             );
         }
+        profile_catalog = profile_options(&infos, &yaml);
+        prepare_profile_choices(&yaml, &profile_catalog, &mut choices);
         let section_order = project_setting_sections(&yaml);
         let section_index = section_order
             .iter()
@@ -4141,8 +4260,7 @@ pub fn run(
             if form.typing && form.buffer.value() != form.values[form.selected]);
         let config_id = tui::config_id(root, get(&yaml, "id").and_then(Value::as_str));
         let modified = yaml != initial_yaml
-            || hook_states != initial_hooks
-            || rule_states != initial_rules
+            || choices != initial_choices
             || target != initial_target_snapshot
             || pending_input
             || agents.changed();
@@ -4285,8 +4403,7 @@ pub fn run(
                     path_skill_cursor,
                     path_skill_detail_cursor,
                     skill_description.as_deref(),
-                    &hook_states,
-                    &rule_states,
+                    &choices,
                     &inspector,
                     rule_editor.as_mut(),
                 );
@@ -4560,6 +4677,7 @@ pub fn run(
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
                 toggle.apply(&mut yaml);
+                configure_profiles |= matches!(toggle.field.as_str(), "trusted" | "agentenv");
                 sources.extend(
                     marketplace_entries(&yaml)
                         .get(toggle.marketplace)
@@ -4568,9 +4686,12 @@ pub fn run(
                 );
                 inspector = InspectorState::View;
             }
+            configure_profiles |=
+                reconcile_marketplace_changes(&mut yaml, &mut choices, &mut previous_markets);
             load_changed_catalogs(&mut tui, root, &yaml, &mut catalogs, sources)?;
             infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-            profile_catalog = profile_options(&infos);
+            profile_catalog = profile_options(&infos, &yaml);
+            prepare_profile_choices(&yaml, &profile_catalog, &mut choices);
             let serialized = serialize_project_config(&yaml, &infos)?;
             if let Err(error) = config::validate_text(root, &serialized) {
                 tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
@@ -4593,11 +4714,12 @@ pub fn run(
                 resume_tab: Some(active_tab),
                 checkout: checkout_prepared,
                 configure_profiles,
+                removed_profile_hooks: removed_profile_hooks(&initial_choices, &choices),
                 profile_hooks: profile_hook_updates(
-                    &changed_hooks,
-                    &hook_states,
-                    &rule_states,
+                    &initial_choices,
+                    &choices,
                     &profile_catalog,
+                    &yaml,
                 ),
             }));
         }
@@ -4625,6 +4747,7 @@ pub fn run(
             }
             if let InspectorState::MarketplaceToggle(toggle) = &inspector {
                 toggle.apply(&mut yaml);
+                configure_profiles |= matches!(toggle.field.as_str(), "trusted" | "agentenv");
                 sources.extend(
                     marketplace_entries(&yaml)
                         .get(toggle.marketplace)
@@ -4632,6 +4755,8 @@ pub fn run(
                         .map(CatalogRequest::from),
                 );
             }
+            configure_profiles |=
+                reconcile_marketplace_changes(&mut yaml, &mut choices, &mut previous_markets);
             inspector = InspectorState::View;
             let choice = tui.confirm_config_exit(
                 &tabs,
@@ -4659,7 +4784,7 @@ pub fn run(
                         std::mem::take(&mut sources),
                     )?;
                     infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                    profile_catalog = profile_options(&infos);
+                    profile_catalog = profile_options(&infos, &yaml);
                 }
                 let mut serialized = serialize_project_config(&yaml, &infos)?;
                 let proposed = match config::validate_text(root, &serialized) {
@@ -4725,7 +4850,7 @@ pub fn run(
                         Ok(prepared) => {
                             catalogs = CatalogCache::new(root);
                             infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                            profile_catalog = profile_options(&infos);
+                            profile_catalog = profile_options(&infos, &yaml);
                             serialized = serialize_project_config(&yaml, &infos)?;
                             Some(prepared)
                         }
@@ -4740,6 +4865,7 @@ pub fn run(
                 } else {
                     None
                 };
+                prepare_profile_choices(&yaml, &profile_catalog, &mut choices);
                 return Ok(Some(ConfigResult {
                     prepared_sources,
                     yaml: serialized,
@@ -4749,11 +4875,12 @@ pub fn run(
                     resume_tab: None,
                     checkout: checkout_prepared,
                     configure_profiles,
+                    removed_profile_hooks: removed_profile_hooks(&initial_choices, &choices),
                     profile_hooks: profile_hook_updates(
-                        &changed_hooks,
-                        &hook_states,
-                        &rule_states,
+                        &initial_choices,
+                        &choices,
                         &profile_catalog,
+                        &yaml,
                     ),
                 }));
             }
@@ -4866,8 +4993,7 @@ pub fn run(
                                     serde_yaml::to_value(requested).expect("location");
                             } else if yaml != initial_yaml
                                 || agents.changed()
-                                || hook_states != initial_hooks
-                                || rule_states != initial_rules
+                                || choices != initial_choices
                                 || target != initial_target_snapshot
                             {
                                 notice = "Save or discard pending settings before moving specifications.".into();
@@ -4930,7 +5056,6 @@ pub fn run(
                                 );
                             }
                             infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                            profile_catalog = profile_options(&infos);
                         }
                         ChoiceTarget::SkillMarketplace(scope, index) => {
                             let available: Vec<_> = infos
@@ -4996,7 +5121,6 @@ pub fn run(
                             )? {
                                 notice = status;
                                 infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                                profile_catalog = profile_options(&infos);
                             }
                             let options: Vec<_> = infos
                                 .iter()
@@ -5077,6 +5201,7 @@ pub fn run(
                 ChoiceAction::Toggle => {}
                 ChoiceAction::Accept => {
                     toggle.apply(&mut yaml);
+                    configure_profiles |= matches!(toggle.field.as_str(), "trusted" | "agentenv");
                     changed_catalog_sources.extend(
                         marketplace_entries(&yaml)
                             .get(toggle.marketplace)
@@ -5257,13 +5382,14 @@ pub fn run(
                             }
                             if !old_scope.is_empty() && old_scope != relative {
                                 for profile in &profile_catalog {
-                                    if let Some(hooks) =
-                                        hook_states.remove(&(profile.id.clone(), old_scope.clone()))
+                                    if let Some(mut selection) =
+                                        choices.remove(&(profile.id.clone(), old_scope.clone()))
                                     {
-                                        hook_states
-                                            .insert((profile.id.clone(), relative.clone()), hooks);
-                                        changed_hooks
-                                            .insert((profile.id.clone(), relative.clone()));
+                                        selection.scope = relative.clone();
+                                        choices.insert(
+                                            (profile.id.clone(), relative.clone()),
+                                            selection,
+                                        );
                                     }
                                 }
                                 configure_profiles = true;
@@ -5327,7 +5453,7 @@ pub fn run(
                     let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
                         9 => 8,
-                        8 => 5,
+                        8 => 6,
                         cursor => cursor.saturating_sub(1),
                     };
                     if previous != market_property_cursor {
@@ -5338,10 +5464,10 @@ pub fn run(
                 KeyCode::Down if market_focus == 1 => {
                     let previous = market_property_cursor;
                     market_property_cursor = match market_property_cursor {
-                        5 => 8,
+                        6 => 8,
                         8 => 9,
                         9 => 9,
-                        cursor => (cursor + 1).min(5),
+                        cursor => (cursor + 1).min(6),
                     };
                     if previous != market_property_cursor {
                         market_profile_cursor = 0;
@@ -5396,7 +5522,6 @@ pub fn run(
                     market_selected = market_selected.min(market_count.saturating_sub(2));
                     market_focus = 0;
                     infos = load_marketplace_infos(root, &yaml, &mut catalogs);
-                    profile_catalog = profile_options(&infos);
                 }
                 KeyCode::Enter | KeyCode::Right if market_focus == 0 && market_count > 0 => {
                     market_focus = 1;
@@ -5478,16 +5603,11 @@ pub fn run(
                                         .unwrap_or_default(),
                                 ));
                             }
-                            4 | 5 => {
-                                let field = if market_property_cursor == 4 {
-                                    "plugins"
-                                } else {
-                                    "agentenv"
-                                };
-                                let label = if market_property_cursor == 4 {
-                                    "Native plugins"
-                                } else {
-                                    "AgentEnv profiles"
+                            4..=6 => {
+                                let (field, label) = match market_property_cursor {
+                                    4 => ("plugins", "Native plugins"),
+                                    5 => ("agentenv", "AgentEnv profiles"),
+                                    _ => ("trusted", "Trusted Marketplace"),
                                 };
                                 inspector =
                                     InspectorState::MarketplaceToggle(MarketplaceToggleState {
@@ -5516,7 +5636,7 @@ pub fn run(
             let plugins = plugin_options(&infos);
             let selected_profile = profile_catalog.get(path_profile_cursor);
             let (available_hooks, hooks_locked, hook_scope) =
-                scoped_hook_rows(&yaml, selected_profile, scope, &hook_states, &rule_states);
+                scoped_hook_rows(&yaml, selected_profile, scope, &choices);
             match key_event.code {
                 KeyCode::Left => {
                     path_focus = path_focus.saturating_sub(1);
@@ -5835,34 +5955,20 @@ pub fn run(
                                     next.push(path_index + 1);
                                 }
                                 if disabling {
-                                    let hook_scope = current_scope_name(&yaml, scope);
-                                    hook_states.insert(
-                                        (profile.id.clone(), hook_scope.clone()),
-                                        BTreeSet::new(),
-                                    );
-                                    changed_hooks.insert((profile.id.clone(), hook_scope));
+                                    choices.remove(&(
+                                        profile.id.clone(),
+                                        current_scope_name(&yaml, scope),
+                                    ));
                                 }
                                 set_profile_scopes(&mut yaml, &profile.id, &next);
                                 configure_profiles = true;
                             }
                         } else if scopes.contains(&0) {
-                            rule_states.remove(&(profile.source.clone(), profile.id.clone()));
-                            let mut hook_scopes = hook_states
-                                .keys()
-                                .filter(|(profile_id, _)| profile_id == &profile.id)
-                                .map(|(_, hook_scope)| hook_scope.clone())
-                                .collect::<BTreeSet<_>>();
-                            hook_scopes.insert(".".into());
-                            for hook_scope in hook_scopes {
-                                hook_states.insert(
-                                    (profile.id.clone(), hook_scope.clone()),
-                                    BTreeSet::new(),
-                                );
-                                changed_hooks.insert((profile.id.clone(), hook_scope));
-                            }
+                            choices.retain(|(id, _), _| id != &profile.id);
                             set_profile_scopes(&mut yaml, &profile.id, &[]);
                             configure_profiles = true;
                         } else {
+                            choices.retain(|(id, scope), _| id != &profile.id || scope == ".");
                             set_profile_scopes(&mut yaml, &profile.id, &[0]);
                             configure_profiles = true;
                         }
@@ -5876,34 +5982,25 @@ pub fn run(
                             .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
                             .count()
                     });
-                    if path_hook_cursor >= hook_count {
-                        if let Some((profile, rule)) = selected_profile.and_then(|profile| {
-                            profile
-                                .rules
-                                .get(path_hook_cursor - hook_count)
-                                .map(|rule| (profile, rule))
-                        }) {
-                            if scope.is_some()
-                                || profile.forced
-                                || !profile_scopes(&yaml, &profile.id).contains(&0)
-                                || rule.decision != Decision::Allow
-                            {
-                                notice =
-                                    "Only optional root-profile allow rules can be approved".into();
-                            } else {
-                                let approvals = rule_states
-                                    .entry((profile.source.clone(), profile.id.clone()))
-                                    .or_default();
-                                let normalized = rule.normalized();
-                                if let Some(index) = approvals
-                                    .iter()
-                                    .position(|entry| entry.normalized() == normalized)
-                                {
-                                    approvals.remove(index);
-                                } else {
+                    if hooks_locked {
+                        notice =
+                            "Enable this profile in the current scope before changing items".into();
+                    } else if let Some(profile) = selected_profile {
+                        let key = (profile.id.clone(), hook_scope.clone());
+                        if path_hook_cursor >= hook_count {
+                            if let Some(rule) = profile.rules.get(path_hook_cursor - hook_count) {
+                                let selection = choices.entry(key).or_insert_with(|| {
+                                    crate::profiles::Selection::new(
+                                        profile.source.clone(),
+                                        profile.id.split('@').next().unwrap_or_default().into(),
+                                        hook_scope.clone(),
+                                    )
+                                });
+                                if !selection.rule_selected(rule, profile.trusted) {
                                     let details = vec![
                                         format!("Profile: {}", profile.id),
                                         format!("Command prefix: {}", rule.command),
+                                        format!("Decision: {}", decision_label(rule.decision)),
                                         format!(
                                             "Agents: {}",
                                             rule.agents.as_ref().map_or_else(
@@ -5915,48 +6012,37 @@ pub fn run(
                                             "Justification: {}",
                                             rule.justification.as_deref().unwrap_or("None")
                                         ),
+                                        format!("Registration: project root ({hook_scope})"),
                                     ];
                                     if !tui.config_preview(
                                         "Review command rule",
                                         "Command rules",
                                         &details,
                                         "Enter Continue · Esc Cancel",
-                                    )? || tui.confirm(
-                                        "CONFIG",
-                                        "Approve this allow rule?",
-                                        &["Cancel", "Approve"],
-                                    )? != Some(1)
-                                    {
+                                    )? {
                                         continue;
                                     }
-                                    approvals.push(rule.clone());
                                 }
-                                changed_hooks.insert((profile.id.clone(), ".".into()));
+                                selection.toggle_rule(rule, profile.trusted);
                                 configure_profiles = true;
                                 notice.clear();
                             }
+                        } else if let Some((id, _)) = profile
+                            .hooks
+                            .iter()
+                            .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
+                            .nth(path_hook_cursor)
+                        {
+                            let selection = choices.entry(key).or_insert_with(|| {
+                                crate::profiles::Selection::new(
+                                    profile.source.clone(),
+                                    profile.id.split('@').next().unwrap_or_default().into(),
+                                    hook_scope.clone(),
+                                )
+                            });
+                            selection.toggle_hook(id, profile.trusted);
+                            configure_profiles = true;
                         }
-                    } else if hooks_locked {
-                        notice =
-                            "Enable this profile in the current scope before changing hooks".into();
-                    } else if let (Some(profile), Some((hook_id, _))) = (
-                        selected_profile,
-                        selected_profile.and_then(|profile| {
-                            profile
-                                .hooks
-                                .iter()
-                                .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
-                                .nth(path_hook_cursor)
-                        }),
-                    ) {
-                        let enabled = hook_states
-                            .entry((profile.id.clone(), hook_scope.clone()))
-                            .or_default();
-                        if !enabled.insert(hook_id.clone()) {
-                            enabled.remove(hook_id);
-                        }
-                        changed_hooks.insert((profile.id.clone(), hook_scope.clone()));
-                        configure_profiles = true;
                     }
                 }
                 _ => {}
@@ -6320,7 +6406,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     5 => get(&yaml, "plugins")
                         .and_then(Value::as_sequence)
                         .map_or(0, Vec::len),
-                    8 => profile_options(&infos).len(),
+                    8 => profile_options(&infos, &yaml).len(),
                     _ => skill_locations(&yaml).len(),
                 },
                 _ => 0,
@@ -6620,6 +6706,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         checkout,
                         configure_profiles,
                         profile_hooks: Vec::new(),
+                        removed_profile_hooks: Vec::new(),
                     }));
                 }
             }
@@ -6662,6 +6749,21 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     if let Some(map) = entry.as_mapping_mut() {
                         map.insert(key("agentenv"), Value::Bool(!value));
                     }
+                    configure_profiles = true;
+                }
+            }
+            KeyCode::Char('t') if page == 1 && market_focus == 0 => {
+                if let Some(entry) = section_mut(&mut yaml, selected)
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|items| items.get_mut(right_cursor))
+                {
+                    let value = get(entry, "trusted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(map) = entry.as_mapping_mut() {
+                        map.insert(key("trusted"), Value::Bool(!value));
+                    }
+                    configure_profiles = true;
                 }
             }
             KeyCode::Char('p') if page == 1 && market_focus == 0 => {
@@ -6671,7 +6773,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                 {
                     let value = get(entry, "plugins")
                         .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                        .unwrap_or(true);
                     if let Some(map) = entry.as_mapping_mut() {
                         map.insert(key("plugins"), Value::Bool(!value));
                     }
@@ -6797,7 +6899,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         }
                     }
                     8 => {
-                        let options = profile_options(&infos);
+                        let options = profile_options(&infos, &yaml);
                         if let Some(profile) =
                             options.get(right_cursor).filter(|profile| !profile.forced)
                         {
@@ -7062,18 +7164,17 @@ mod command_rule_view_tests {
             profiles: vec![("review".into(), "Review".into(), "general".into(), false)],
             ..Default::default()
         };
-        let profiles = profile_options(&[info]);
+        let profiles = profile_options(&[info], &Value::Null);
         assert_eq!(profiles[0].id, "review@repo");
         assert_eq!(profiles[0].market, "https://host/…");
     }
 
     #[test]
-    fn profile_rule_approval_is_root_scoped_and_source_bound() {
+    fn profile_rule_choices_are_scoped_and_source_bound() {
         let rule: CommandRule =
-            serde_yaml::from_str("command: git commit *\ndecision: allow").unwrap();
+            serde_yaml::from_str("command: git commit *\ndecision: deny").unwrap();
         let info = MarketplaceInfo {
             signature: "local|../market|||".into(),
-            name: Some("Display name".into()),
             profiles: vec![(
                 "contributor".into(),
                 "Contributor".into(),
@@ -7085,42 +7186,23 @@ mod command_rule_view_tests {
                 .collect(),
             ..Default::default()
         };
-        let profiles = profile_options(&[info]);
-        assert_eq!(profiles[0].id, "contributor@market");
         let yaml: Value = serde_yaml::from_str(
             "project:\n  profiles: [{id: contributor@market}]\n  paths: [{path: frontend}]",
         )
         .unwrap();
-        let approvals = [(
-            ("../market".into(), "contributor@market".into()),
-            vec![rule],
-        )]
-        .into_iter()
-        .collect();
-        let (root_rows, _, _) =
-            scoped_hook_rows(&yaml, profiles.first(), None, &BTreeMap::new(), &approvals);
-        assert!(root_rows[0].0 && !root_rows[0].1);
-        let (path_rows, _, _) = scoped_hook_rows(
-            &yaml,
-            profiles.first(),
-            Some(0),
-            &BTreeMap::new(),
-            &approvals,
-        );
-        assert!(path_rows[0].0 && path_rows[0].1);
-        let other_source = [(
-            ("../other".into(), "contributor@market".into()),
-            approvals.values().next().unwrap().clone(),
-        )]
-        .into_iter()
-        .collect();
-        let (rows, _, _) = scoped_hook_rows(
-            &yaml,
-            profiles.first(),
-            None,
-            &BTreeMap::new(),
-            &other_source,
-        );
+        let profiles = profile_options(&[info], &yaml);
+        let mut choices = ProfileChoices::new();
+        prepare_profile_choices(&yaml, &profiles, &mut choices);
+        let (rows, _, _) = scoped_hook_rows(&yaml, profiles.first(), None, &choices);
+        assert!(!rows[0].0 && !rows[0].1);
+        choices
+            .get_mut(&("contributor@market".into(), ".".into()))
+            .unwrap()
+            .toggle_rule(&rule, false);
+        let (rows, _, _) = scoped_hook_rows(&yaml, profiles.first(), Some(0), &choices);
+        assert!(rows[0].0 && rows[0].1);
+        choices.clear();
+        let (rows, _, _) = scoped_hook_rows(&yaml, profiles.first(), None, &choices);
         assert!(!rows[0].0);
     }
 }
@@ -7510,7 +7592,8 @@ project:
         assert!(rows[3].starts_with("Sparse "));
         assert!(rows[4].starts_with("Native plugins "));
         assert!(rows[5].starts_with("AgentEnv profiles "));
-        assert_eq!(rows.len(), 6);
+        assert!(rows[6].starts_with("Trusted "));
+        assert_eq!(rows.len(), 7);
     }
 }
 
@@ -7567,6 +7650,7 @@ mod agent_file_save_tests {
             checkout: false,
             configure_profiles: false,
             profile_hooks: vec![],
+            removed_profile_hooks: vec![],
             agent_files: vec![
                 AgentFileEdit {
                     path: instructions.clone(),
@@ -7698,7 +7782,6 @@ mod layout_design_tests {
         ).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let hooks = BTreeMap::new();
-        let rules = BTreeMap::new();
         let mut editor = CommandRuleEditor::new(Some(0), project_command_rules(&yaml).pop());
         for editing in [false, true] {
             terminal
@@ -7722,7 +7805,6 @@ mod layout_design_tests {
                         0,
                         None,
                         &hooks,
-                        &rules,
                         &InspectorState::View,
                         editing.then_some(&mut editor),
                     );
@@ -7796,7 +7878,6 @@ mod layout_design_tests {
         }];
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let hooks = BTreeMap::new();
-        let rules = BTreeMap::new();
         for focus in [2, 3] {
             terminal
                 .draw(|frame| {
@@ -7819,7 +7900,6 @@ mod layout_design_tests {
                         0,
                         None,
                         &hooks,
-                        &rules,
                         &InspectorState::View,
                         None,
                     );
@@ -7863,6 +7943,9 @@ mod layout_design_tests {
             market: "market".into(),
             source: "market".into(),
             forced: false,
+            declared_forced: false,
+            trusted: false,
+            native_settings: Vec::new(),
             hooks: vec![("hook-id".into(), "BeforeEdit".into())],
             hook_details: BTreeMap::new(),
             agents: Vec::new(),
@@ -7870,7 +7953,6 @@ mod layout_design_tests {
         }];
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let hooks = BTreeMap::new();
-        let rules = BTreeMap::new();
         for (focus, field, scope) in [(2, 1, 0), (3, 1, 0), (2, 2, 1)] {
             terminal
                 .draw(|frame| {
@@ -7893,7 +7975,6 @@ mod layout_design_tests {
                         0,
                         None,
                         &hooks,
-                        &rules,
                         &InspectorState::View,
                         None,
                     );
@@ -7943,6 +8024,9 @@ mod hook_view_tests {
             market: "market".into(),
             source: "market".into(),
             forced: true,
+            declared_forced: true,
+            trusted: true,
+            native_settings: Vec::new(),
             hooks: vec![("ai:audit".into(), "PreToolUse".into())],
             hook_details: BTreeMap::from([("ai:audit".into(), hook.clone())]),
             agents: vec!["codex".into(), "claude-code".into()],
@@ -7952,14 +8036,10 @@ mod hook_view_tests {
             effective_hook_agents(&yaml, &profile, &hook),
             ["claude-code"]
         );
-        let (rows, locked, scope) = scoped_hook_rows(
-            &yaml,
-            Some(&profile),
-            None,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(locked && rows[0].0);
+        let mut choices = ProfileChoices::new();
+        prepare_profile_choices(&yaml, std::slice::from_ref(&profile), &mut choices);
+        let (rows, locked, scope) = scoped_hook_rows(&yaml, Some(&profile), None, &choices);
+        assert!(!locked && rows[0].0);
         assert!(rows[0].2.contains("claude-code"));
         assert!(!rows[0].2.contains("codex"));
         assert_eq!(scope, ".");
@@ -7974,5 +8054,88 @@ mod hook_view_tests {
             "claude-code",
             "Interrupt"
         ));
+    }
+}
+
+#[cfg(test)]
+mod profile_trust_view_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn source_revision_changes_clear_trust_and_bound_choices() {
+        let mut yaml: Value = serde_yaml::from_str(
+            "marketplaces: [{type: remote, source: 'https://example.test/team.git', ref: main, agentenv: true, trusted: true}]\nproject: {profiles: [{id: base@team}], paths: [{path: src, profiles: [{id: other@team}]}]}",
+        ).unwrap();
+        let mut previous = marketplace_entries(&yaml)
+            .iter()
+            .map(catalog_source)
+            .collect();
+        let mut choices = ProfileChoices::from([(
+            ("base@team".into(), ".".into()),
+            crate::profiles::Selection::new(
+                "https://example.test/team.git".into(),
+                "base".into(),
+                ".".into(),
+            ),
+        )]);
+        set_marketplace_source_field(&mut yaml["marketplaces"][0], "ref", "release");
+        assert!(reconcile_marketplace_changes(
+            &mut yaml,
+            &mut choices,
+            &mut previous
+        ));
+        assert_eq!(yaml["marketplaces"][0]["trusted"].as_bool(), Some(false));
+        assert!(choices.is_empty());
+        assert!(yaml["project"]["profiles"]
+            .as_sequence()
+            .unwrap()
+            .is_empty());
+        assert!(yaml["project"]["paths"][0]["profiles"]
+            .as_sequence()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn path_notice_wraps_in_red_and_global_view_omits_it() {
+        let mut terminal = Terminal::new(TestBackend::new(42, 18)).unwrap();
+        let notice = "Hooks and command rules are registered at project root. AI hooks run in the selected path. Command rules apply project-wide.";
+        for path in [false, true] {
+            terminal
+                .draw(|frame| {
+                    tui::config_activation_table_notice(
+                        frame,
+                        frame.area(),
+                        "HOOKS / COMMAND RULES",
+                        ["STATUS", "EVENT", "COMMAND"],
+                        &[],
+                        0,
+                        true,
+                        tui::TEAL,
+                        path.then_some(notice),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines: Vec<String> = (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect()
+                })
+                .collect();
+            let rendered = lines.join("\n");
+            assert!(rendered.contains("HOOKS / COMMAND RULES"));
+            assert_eq!(rendered.contains("project-wide."), path);
+            if path {
+                let red = (0..buffer.area.height)
+                    .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+                    .any(|position| {
+                        buffer[position].symbol() == "H" && buffer[position].fg == tui::RED
+                    });
+                assert!(red);
+            }
+        }
     }
 }
