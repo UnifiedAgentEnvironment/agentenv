@@ -1,5 +1,12 @@
 {
   "skills": {
+    "git-commit": {
+      "commit": "ff621dadd3b03a0494ee6cc1ed6a51972288839f",
+      "computedHash": "90716f49501831c6c0679509b295495021eae83923d6a39035ce7c2d9cd2e8f2",
+      "skillPath": "skills/git-commit/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
     "ratatui": {
       "commit": "0ab214b6298c088872f44a8f02952bef8614014c",
       "computedHash": "0c139990a9eba36f04d4fa95d954bed286b3cb7ea2fb4e7c4eec521f295bb087",
