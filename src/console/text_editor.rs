@@ -14,6 +14,39 @@ pub(super) struct TextEditor {
     column_offset: usize,
     crlf: bool,
     manual_scroll: bool,
+    wrap_width: Option<usize>,
+}
+
+struct VisualRow {
+    text: String,
+    positions: Vec<(usize, usize)>,
+}
+
+impl VisualRow {
+    fn start(&self) -> usize {
+        self.positions[0].0
+    }
+
+    fn column(&self, cursor: usize) -> usize {
+        self.positions
+            .iter()
+            .rev()
+            .find(|(position, _)| *position <= cursor)
+            .map_or(0, |(_, column)| *column)
+    }
+
+    fn cursor_at(&self, column: usize, continues: bool) -> usize {
+        let positions = if continues && self.positions.len() > 1 {
+            &self.positions[..self.positions.len() - 1]
+        } else {
+            &self.positions
+        };
+        positions
+            .iter()
+            .rev()
+            .find(|(_, position)| *position <= column)
+            .map_or(self.start(), |(position, _)| *position)
+    }
 }
 
 impl TextEditor {
@@ -25,6 +58,14 @@ impl TextEditor {
             column_offset: 0,
             crlf: text.contains("\r\n"),
             manual_scroll: false,
+            wrap_width: None,
+        }
+    }
+
+    pub fn new_wrapped(text: &str) -> Self {
+        Self {
+            wrap_width: Some(80),
+            ..Self::new(text)
         }
     }
 
@@ -65,6 +106,29 @@ impl TextEditor {
     }
 
     fn move_vertically(&mut self, down: bool) {
+        if let Some(width) = self.wrap_width {
+            let rows = self.visual_rows(width);
+            let row = rows
+                .iter()
+                .rposition(|row| row.start() <= self.cursor)
+                .unwrap_or(0);
+            let column = rows[row].column(self.cursor);
+            let next = if down {
+                (row + 1).min(rows.len() - 1)
+            } else {
+                row.saturating_sub(1)
+            };
+            if next != row {
+                let continues = rows.get(next + 1).is_some_and(|following| {
+                    rows[next]
+                        .positions
+                        .last()
+                        .is_some_and(|(end, _)| *end == following.start())
+                });
+                self.cursor = rows[next].cursor_at(column, continues);
+            }
+            return;
+        }
         let start = self.line_start();
         let column = self.cursor - start;
         if down {
@@ -132,7 +196,44 @@ impl TextEditor {
         }
     }
 
-    fn render(&mut self, frame: &mut Frame<'_>, area: Rect) {
+    fn render(&mut self, frame: &mut Frame<'_>, area: Rect) -> usize {
+        if self.wrap_width.is_some() {
+            self.wrap_width = Some(usize::from(area.width.max(1)));
+            let rows = self.visual_rows(self.wrap_width.unwrap_or(1));
+            let length = rows.len();
+            let row = rows
+                .iter()
+                .rposition(|row| row.start() <= self.cursor)
+                .unwrap_or(0);
+            let column = rows[row].column(self.cursor);
+            if !self.manual_scroll {
+                self.row_offset = keep_visible(self.row_offset, row, area.height as usize);
+            }
+            self.row_offset = self
+                .row_offset
+                .min(rows.len().saturating_sub(area.height as usize));
+            let lines: Vec<_> = rows
+                .into_iter()
+                .skip(self.row_offset)
+                .take(area.height as usize)
+                .map(|row| Line::from(row.text))
+                .collect();
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::default().fg(tui::TEXT).bg(tui::PANEL)),
+                area,
+            );
+            if area.width > 0
+                && area.height > 0
+                && row >= self.row_offset
+                && row < self.row_offset + area.height as usize
+            {
+                frame.set_cursor_position((
+                    area.x + column.min(usize::from(area.width - 1)) as u16,
+                    area.y + (row - self.row_offset) as u16,
+                ));
+            }
+            return length;
+        }
         let before = self.chars[..self.cursor].iter().collect::<String>();
         let row = before.bytes().filter(|byte| *byte == b'\n').count();
         let column =
@@ -168,6 +269,100 @@ impl TextEditor {
                 area.y + (row - self.row_offset) as u16,
             ));
         }
+        line_count
+    }
+
+    fn visual_rows(&self, width: usize) -> Vec<VisualRow> {
+        let width = width.max(1);
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for line in self.chars.split(|ch| *ch == '\n') {
+            let raw: String = line.iter().collect();
+            let shown = display_line(&raw);
+            // Redact the complete logical line before wrapping. Keep source
+            // positions for normal text and approximate them for redacted text.
+            let glyphs: Vec<(usize, usize, String, usize, bool)> =
+                if crate::git_url::redact(&raw) == raw {
+                    line.iter()
+                        .enumerate()
+                        .map(|(index, ch)| {
+                            let text = if *ch == '\t' {
+                                "    ".into()
+                            } else if ch.is_control() {
+                                String::new()
+                            } else {
+                                ch.to_string()
+                            };
+                            let cells = Span::raw(text.as_str()).width();
+                            (
+                                start + index,
+                                start + index + 1,
+                                text,
+                                cells,
+                                ch.is_whitespace(),
+                            )
+                        })
+                        .collect()
+                } else {
+                    let shown: Vec<_> = shown.chars().collect();
+                    let count = shown.len().max(1);
+                    shown
+                        .iter()
+                        .enumerate()
+                        .map(|(index, ch)| {
+                            let text = ch.to_string();
+                            let cells = Span::raw(text.as_str()).width();
+                            (
+                                start + index * line.len() / count,
+                                start + (index + 1) * line.len() / count,
+                                text,
+                                cells,
+                                ch.is_whitespace(),
+                            )
+                        })
+                        .collect()
+                };
+            if glyphs.is_empty() {
+                rows.push(VisualRow {
+                    text: String::new(),
+                    positions: vec![(start, 0)],
+                });
+            }
+            let mut first = 0;
+            while first < glyphs.len() {
+                let mut end = first;
+                let mut cells = 0;
+                let mut word_end = None;
+                while end < glyphs.len() {
+                    let glyph = &glyphs[end];
+                    if end > first && cells + glyph.3 > width {
+                        break;
+                    }
+                    cells += glyph.3;
+                    end += 1;
+                    if glyph.4 {
+                        word_end = Some(end);
+                    }
+                }
+                if end < glyphs.len() {
+                    if let Some(boundary) = word_end {
+                        end = boundary;
+                    }
+                }
+                let mut text = String::new();
+                let mut positions = vec![(glyphs[first].0, 0)];
+                let mut column = 0;
+                for (_, end_position, glyph, cells, _) in &glyphs[first..end] {
+                    text.push_str(glyph);
+                    column += cells;
+                    positions.push((*end_position, column));
+                }
+                rows.push(VisualRow { text, positions });
+                first = end;
+            }
+            start += line.len() + 1;
+        }
+        rows
     }
 }
 
@@ -229,8 +424,7 @@ pub(super) fn render_text_panel(
     );
     if let Some(editor) = editor {
         tui::config_heading(frame, heading, &format!("Edit {filename}"));
-        editor.render(frame, body);
-        let length = editor.chars.iter().filter(|ch| **ch == '\n').count() + 1;
+        let length = editor.render(frame, body);
         tui::config_scrollbar(
             frame,
             area,
@@ -254,12 +448,56 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     #[test]
+    fn wrapped_editor_keeps_source_lines_and_moves_by_visual_rows() {
+        let mut editor = TextEditor::new_wrapped("abcdefghi\r\nXY");
+        let mut terminal = Terminal::new(TestBackend::new(4, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                editor.render(frame, frame.area());
+            })
+            .unwrap();
+        let rows = editor.visual_rows(4);
+        assert_eq!(
+            rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+            ["abcd", "efgh", "i", "XY"]
+        );
+        for _ in 0..6 {
+            editor.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        }
+        editor.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(editor.cursor, 9);
+        editor.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(editor.cursor, 5);
+        assert_eq!(editor.text(), "abcdefghi\r\nXY");
+        let mut wider = Terminal::new(TestBackend::new(10, 4)).unwrap();
+        wider
+            .draw(|frame| {
+                editor.render(frame, frame.area());
+            })
+            .unwrap();
+        assert_eq!(editor.visual_rows(10).len(), 2);
+    }
+
+    #[test]
+    fn wrapped_editor_handles_wide_characters_and_redacts_before_wrapping() {
+        let editor = TextEditor::new_wrapped("界界界\nhttps://user:secret@example.com/private");
+        let rows = editor.visual_rows(4);
+        assert_eq!(rows[0].text, "界界");
+        assert_eq!(rows[1].text, "界");
+        let shown = rows.iter().map(|row| row.text.as_str()).collect::<String>();
+        assert!(!shown.contains("secret"));
+        assert!(!shown.contains("private"));
+    }
+
+    #[test]
     fn shifted_arrows_scroll_without_moving_the_edit_cursor() {
         let mut editor = TextEditor::new("one\ntwo\nthree\nfour\nfive\nsix\nseven");
         let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
         editor.key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
         terminal
-            .draw(|frame| editor.render(frame, frame.area()))
+            .draw(|frame| {
+                editor.render(frame, frame.area());
+            })
             .unwrap();
         assert_eq!(editor.cursor, 0);
         assert_eq!(editor.row_offset, 1);
@@ -267,7 +505,9 @@ mod tests {
         assert_eq!(buffer[(0, 0)].symbol(), "t");
         editor.key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
         terminal
-            .draw(|frame| editor.render(frame, frame.area()))
+            .draw(|frame| {
+                editor.render(frame, frame.area());
+            })
             .unwrap();
         assert_eq!(editor.row_offset, 0);
         editor.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));

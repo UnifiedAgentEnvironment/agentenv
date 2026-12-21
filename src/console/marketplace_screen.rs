@@ -282,6 +282,7 @@ fn rows(node: Node, draft: &MarketplaceDraft) -> Vec<(String, String)> {
                 pair("Description", f.description.replace('\n', " ")),
                 pair("Tags", tags(f)),
                 pair("Activation", activation(&f.activation).into()),
+                pair("Shared instructions", "instructions.md".into()),
             ]
         }
         Node::Agents(i) => AGENTS
@@ -301,10 +302,9 @@ fn rows(node: Node, draft: &MarketplaceDraft) -> Vec<(String, String)> {
             .collect(),
         Node::Agent(i, a) => {
             let files = draft.profiles[i].agents.get(AGENTS[a]);
-            let (instructions, settings) = agent_filenames(AGENTS[a]).expect("supported agent");
+            let (_, settings) = agent_filenames(AGENTS[a]).expect("supported agent");
             vec![
                 pair("Activate", checkbox(files.is_some()).into()),
-                pair("Instructions", instructions.into()),
                 pair("Settings", settings.into()),
             ]
         }
@@ -664,6 +664,7 @@ impl PathBrowser {
 #[derive(Clone, Copy)]
 enum DocumentTarget {
     Description(usize),
+    Instructions(usize),
     Agent(usize, usize, bool),
 }
 
@@ -675,6 +676,13 @@ impl DocumentTarget {
     fn apply(self, text: String, draft: &mut MarketplaceDraft, validate: bool) -> Result<()> {
         match self {
             Self::Description(i) => draft.profiles[i].file.description = text,
+            Self::Instructions(i) => {
+                if text.is_empty() {
+                    draft.profiles[i].instructions = None;
+                } else {
+                    draft.profiles[i].instructions = Some(text);
+                }
+            }
             Self::Agent(i, a, settings) => {
                 if relative_path(draft, i) == Path::new(".") {
                     return Err(crate::err(11, "Profiles with agents need a subdirectory"));
@@ -1260,7 +1268,12 @@ fn render(
             );
             return;
         }
-        Mode::Document(DocumentTarget::Description(i), _, editor, _) => {
+        Mode::Document(
+            DocumentTarget::Description(i) | DocumentTarget::Instructions(i),
+            filename,
+            editor,
+            _,
+        ) => {
             let [info, _, preview] = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -1278,7 +1291,7 @@ fn render(
                 false,
                 None,
             );
-            render_text_panel(frame, preview, "Description", "", offset, Some(editor));
+            render_text_panel(frame, preview, filename, "", offset, Some(editor));
             return;
         }
         Mode::Document(DocumentTarget::Agent(i, a, _), filename, editor, _) => {
@@ -1466,23 +1479,13 @@ fn render(
             a,
             nav.focus == 2 && !mode.editing(),
         );
-        let (instructions, settings) = agent_filenames(AGENTS[a]).expect("supported agent");
-        let files = draft.profiles[i].agents.get(AGENTS[a]);
-        let (name, text) = if nav.row == 2 {
-            (
-                settings,
-                files
-                    .and_then(|f| f.settings.as_deref())
-                    .unwrap_or_default(),
-            )
-        } else {
-            (
-                instructions,
-                files
-                    .and_then(|f| f.instructions.as_deref())
-                    .unwrap_or_default(),
-            )
-        };
+        let (_, settings) = agent_filenames(AGENTS[a]).expect("supported agent");
+        let text = draft.profiles[i]
+            .agents
+            .get(AGENTS[a])
+            .and_then(|files| files.settings.as_deref())
+            .unwrap_or_default();
+        let name = settings;
         render_text_panel(frame, preview, name, text, offset, None);
         if let Mode::Deactivate(_, _, selected) = mode {
             let options = vec!["Remove files on save".into(), "Cancel".into()];
@@ -1673,14 +1676,25 @@ fn begin_edit(nav: &mut Navigation, draft: &MarketplaceDraft) -> Mode {
                 i,
                 usize::from(draft.profiles[i].file.activation == Activation::Optional),
             ),
+            5 => Mode::Document(
+                DocumentTarget::Instructions(i),
+                "instructions.md",
+                TextEditor::new_wrapped(
+                    draft.profiles[i]
+                        .instructions
+                        .as_deref()
+                        .unwrap_or_default(),
+                ),
+                String::new(),
+            ),
             _ => Mode::View,
         },
         Node::Agent(i, a) => {
             let files = draft.profiles[i].agents.get(AGENTS[a]);
             match nav.row {
                 0 => Mode::Deactivate(i, a, 0), // Inactive agents are enabled by the caller.
-                1 | 2 => {
-                    let settings = nav.row == 2;
+                1 => {
+                    let settings = true;
                     let (instructions, native) =
                         agent_filenames(AGENTS[a]).expect("supported agent");
                     let text = if settings {
@@ -1724,7 +1738,7 @@ fn begin_edit(nav: &mut Navigation, draft: &MarketplaceDraft) -> Mode {
 
 fn default_agent_files(agent: usize) -> ProfileAgentFiles {
     ProfileAgentFiles {
-        instructions: Some(String::new()),
+        instructions: None,
         settings: Some(if agent == 0 {
             String::new()
         } else {
@@ -2890,50 +2904,35 @@ mod tests {
     }
 
     #[test]
-    fn agent_files_edit_in_place_and_save_to_the_profile() {
+    fn shared_instructions_edit_in_place_and_save_to_the_profile() {
         let (root, mut draft) = fixture();
         let mut nav = Navigation {
             tab: 1,
-            field: 2,
-            focus: 1,
-            agent: Some(0),
+            field: 0,
+            focus: 2,
+            row: 5,
             ..Navigation::default()
         };
-        nav.enter(&draft);
-        assert_eq!(nav.focus, 2);
-        activate_agent(&mut draft, 0, 0);
-        nav.move_row(true, &draft);
-        let mut mode = begin_edit(&mut nav, &draft);
+        let mode = begin_edit(&mut nav, &draft);
         assert!(matches!(
             mode,
-            Mode::Document(DocumentTarget::Agent(0, 0, false), ..)
+            Mode::Document(DocumentTarget::Instructions(0), ..)
         ));
-        let before = screen(&draft, &nav, &mut Mode::View);
-        assert_eq!(screen(&draft, &nav, &mut mode), before);
         let mut status = String::new();
-        mode = edit_key(
+        let mode = edit_key(
             mode,
-            Input::Paste("Agent instructions".into()),
+            Input::Paste("Shared instructions".into()),
             &mut draft,
             &mut nav,
             &mut status,
         )
         .unwrap();
-        mode = edit_key(mode, key(KeyCode::F(2)), &mut draft, &mut nav, &mut status).unwrap();
+        let mode = edit_key(mode, key(KeyCode::F(2)), &mut draft, &mut nav, &mut status).unwrap();
         assert!(matches!(mode, Mode::View));
-        assert_eq!((nav.focus, nav.row, nav.agent), (2, 1, Some(0)));
-        assert_eq!(
-            draft.profiles[0].agents["codex"].instructions.as_deref(),
-            Some("Agent instructions")
-        );
         draft.save().unwrap();
         assert_eq!(
-            fs::read_to_string(
-                root.path()
-                    .join(".agentenv/profiles/one/agents/codex/AGENTS.md")
-            )
-            .unwrap(),
-            "Agent instructions"
+            fs::read_to_string(root.path().join(".agentenv/profiles/one/instructions.md")).unwrap(),
+            "Shared instructions"
         );
     }
 
@@ -2945,7 +2944,7 @@ mod tests {
             field: 2,
             focus: 2,
             agent: Some(1),
-            row: 2,
+            row: 1,
             ..Navigation::default()
         };
         let mut status = String::new();

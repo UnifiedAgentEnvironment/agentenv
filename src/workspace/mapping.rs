@@ -415,7 +415,11 @@ pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &P
         }
     }
     if let Some(documentation) = &config.manifest.project.documentation {
-        for document in [&documentation.arc42, &documentation.adr] {
+        for document in [
+            &documentation.arc42,
+            &documentation.adr,
+            &documentation.project,
+        ] {
             if !document.enabled {
                 continue;
             }

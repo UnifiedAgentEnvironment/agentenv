@@ -17,6 +17,7 @@ pub(crate) fn specification_trees(config: &Config) -> Vec<(&str, &str)> {
         for (field, entry) in [
             ("project.documentation.arc42.path", &docs.arc42),
             ("project.documentation.adr.path", &docs.adr),
+            ("project.documentation.project.path", &docs.project),
         ] {
             if entry.enabled {
                 trees.push((field, entry.path.as_str()));

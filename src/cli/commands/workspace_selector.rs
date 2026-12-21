@@ -68,6 +68,11 @@ fn workspace_fields(entry: &Workspace, declared: Option<&config::Config>) -> Vec
             None => "false / —".into(),
         }
     };
+    let project_documentation = project
+        .documentation
+        .as_ref()
+        .map(|doc| format!("{} / {}", doc.project.enabled, doc.project.path))
+        .unwrap_or_else(|| "false / —".into());
     let standard = if !specification.enabled {
         "none"
     } else {
@@ -102,6 +107,7 @@ fn workspace_fields(entry: &Workspace, declared: Option<&config::Config>) -> Vec
         ),
         ("Arc42 Documentation".into(), document(true)),
         ("ADR Documentation".into(), document(false)),
+        ("Project Documentation".into(), project_documentation),
         ("Spec-Driven Standard".into(), standard.into()),
         (String::new(), String::new()),
         ("Activated Agents".into(), manifest.agents.join(", ")),

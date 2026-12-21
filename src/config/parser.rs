@@ -19,6 +19,17 @@ pub fn normalize_manifest(mut value: Value) -> Value {
     let Some(root) = value.as_mapping_mut() else {
         return value;
     };
+    if let Some(documentation) = root
+        .get_mut(yaml_key("project"))
+        .and_then(|project| project.get_mut(yaml_key("documentation")))
+        .and_then(Value::as_mapping_mut)
+    {
+        if !documentation.contains_key(yaml_key("project")) {
+            if let Some(custom) = documentation.remove(yaml_key("custom")) {
+                documentation.insert(yaml_key("project"), custom);
+            }
+        }
+    }
     if let Some(agents) = root
         .get_mut(yaml_key("agents"))
         .and_then(Value::as_sequence_mut)
@@ -95,6 +106,8 @@ pub fn normalize_manifest(mut value: Value) -> Value {
                     ("arc42", "arc42", "docs/arc42"),
                     ("adr", "adr", "docs/adr"),
                     ("adrs", "adr", "docs/adr"),
+                    ("custom", "project", "docs/project"),
+                    ("project", "project", "docs/project"),
                 ] {
                     if let Some(enabled) = fields.get(yaml_key(field)).and_then(Value::as_bool) {
                         let mut document = Mapping::new();
@@ -169,9 +182,11 @@ pub fn public_manifest(value: Value) -> Value {
     let documentation = project.remove(yaml_key("documentation"));
     let specification = project.remove(yaml_key("specification"));
     let mut sections = Vec::new();
-    for (name, field, default_path) in
-        [("arc42", "arc42", "docs/arc42"), ("adr", "adr", "docs/adr")]
-    {
+    for (name, field, default_path) in [
+        ("arc42", "arc42", "docs/arc42"),
+        ("adr", "adr", "docs/adr"),
+        ("project", "project", "docs/project"),
+    ] {
         let document = documentation.as_ref().and_then(|d| d.get(field));
         let mut item = Mapping::new();
         item.insert(
@@ -179,7 +194,7 @@ pub fn public_manifest(value: Value) -> Value {
             document
                 .and_then(|d| d.get("enabled"))
                 .cloned()
-                .unwrap_or(Value::Bool(true)),
+                .unwrap_or(Value::Bool(documentation.is_some() || name == "project")),
         );
         item.insert(
             yaml_key("path"),
@@ -1020,7 +1035,11 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
         ));
     }
     if let Some(documentation) = &manifest.project.documentation {
-        for (name, entry) in [("arc42", &documentation.arc42), ("adr", &documentation.adr)] {
+        for (name, entry) in [
+            ("arc42", &documentation.arc42),
+            ("adr", &documentation.adr),
+            ("project", &documentation.project),
+        ] {
             let relative =
                 safe_relative(&entry.path, &format!("project.documentation.{name}.path")).map_err(
                     |error| {
@@ -1055,6 +1074,45 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
 #[cfg(test)]
 mod marketplace_migration_tests {
     use super::*;
+
+    #[test]
+    fn legacy_custom_documentation_is_exported_as_project() {
+        for yaml in [
+            "specification:\n  - custom: false\n    path: handbook/context\nproject: {}\n",
+            "project:\n  documentation:\n    custom: {enabled: false, path: handbook/context}\n",
+        ] {
+            let input: Value = serde_yaml::from_str(yaml).unwrap();
+            let exported = public_manifest(input);
+            let entries = exported["specification"].as_sequence().unwrap();
+            let project = entries
+                .iter()
+                .find(|entry| entry.get("project").is_some())
+                .unwrap();
+            assert_eq!(project["project"].as_bool(), Some(false));
+            assert_eq!(project["path"].as_str(), Some("handbook/context"));
+            assert!(!entries.iter().any(|entry| entry.get("custom").is_some()));
+        }
+    }
+
+    #[test]
+    fn omitted_documentation_keeps_custom_default_without_enabling_other_sources() {
+        let input: Value = serde_yaml::from_str(
+            "apiVersion: uae@v2\nid: example\nprojectLayout: single\nagents: [codex]\nproject:\n  specification: {type: openspec, path: openspec}\n",
+        )
+        .unwrap();
+        let exported = public_manifest(input.clone());
+        let sections = exported["specification"].as_sequence().unwrap();
+        assert_eq!(sections[0]["arc42"].as_bool(), Some(false));
+        assert_eq!(sections[1]["adr"].as_bool(), Some(false));
+        assert_eq!(sections[2]["project"].as_bool(), Some(true));
+        let config = validate_text(
+            &std::env::temp_dir(),
+            &serde_yaml::to_string(&exported).unwrap(),
+        )
+        .unwrap();
+        let docs = config.manifest.project.documentation.unwrap();
+        assert!(!docs.arc42.enabled && !docs.adr.enabled && docs.project.enabled);
+    }
 
     #[test]
     fn missing_or_blank_project_name_falls_back_to_id() {

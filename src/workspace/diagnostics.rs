@@ -424,6 +424,48 @@ fn check_workspace(
             checks.push(Check::new("hooks.codex", current, detail));
         }
         if native == "claude" {
+            if let Some(executable) = crate::find_executable("claude") {
+                let version = std::process::Command::new(executable)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .and_then(|output| {
+                        parse_claude_version(&String::from_utf8_lossy(&output.stdout))
+                    });
+                match version {
+                    Some(version) if version < (2, 1, 277) => checks.push(Check::fail(
+                        "claude.instructions.version",
+                        "Claude Code requires version 2.1.277 or newer to read AGENTS.md. Update Claude Code.",
+                    )),
+                    Some(version) if version < (2, 1, 281) => checks.push(Check::info(
+                        "claude.instructions.version",
+                        "Some Claude sessions require version 2.1.281 or newer to read AGENTS.md. Verify Project instructions in Claude's /config.",
+                    )),
+                    Some(_) => checks.push(Check::new(
+                        "claude.instructions.version", true,
+                        "Claude Code supports AGENTS.md. Verify the Project instructions setting in /config.",
+                    )),
+                    None => checks.push(Check::info(
+                        "claude.instructions.version",
+                        "Could not determine the Claude Code version. Verify AGENTS.md support and Project instructions in /config.",
+                    )),
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for root in &roots {
+                for directory in root.ancestors().take_while(|path| path.starts_with(target)) {
+                    for filename in ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"] {
+                        let path = directory.join(filename);
+                        if path.is_file() && seen.insert(path.clone()) {
+                            checks.push(Check::info(
+                                format!("claude.instructions.conflict.{}", seen.len()),
+                                format!("{} can take precedence over AGENTS.md in Claude Code. Review this project-owned file and Claude's Project instructions setting.", path.display()),
+                            ));
+                        }
+                    }
+                }
+            }
             let (current, detail) = match crate::runtime::claude_hooks_current(workspace, &config) {
                 Ok(current) => (current, "Managed Claude hooks match project selections. Run agentenv apply to reconcile drift.".to_owned()),
                 Err(error) => (false, error.message),
@@ -465,4 +507,30 @@ fn missing_exclusion(file: &std::path::Path, exclude: &std::path::Path) -> Strin
         file.display(),
         exclude.display()
     )
+}
+
+fn parse_claude_version(output: &str) -> Option<(u32, u32, u32)> {
+    output.split_whitespace().find_map(|token| {
+        let mut parts = token.split('.');
+        let version = (
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        );
+        parts.next().is_none().then_some(version)
+    })
+}
+
+#[cfg(test)]
+mod claude_version_tests {
+    use super::parse_claude_version;
+
+    #[test]
+    fn parses_native_versions() {
+        assert_eq!(
+            parse_claude_version("2.1.277 (Claude Code)"),
+            Some((2, 1, 277))
+        );
+        assert_eq!(parse_claude_version("unknown"), None);
+    }
 }

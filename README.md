@@ -28,7 +28,7 @@ AgentEnv covers the project setup and runtime around a coding agent. The feature
 
 - Marketplaces distribute native plugins, including their bundled MCP servers, skills, and hooks, plus agent-specific defaults for Codex and Claude Code.
 - AgentEnv profiles bundle conventions, instructions, assets, and optional or forced settings. Trusted Marketplaces can activate forced profiles at root. Other profiles and their items require project selections.
-- Private Markdown templates become managed `AGENTS.md` instructions and, for Claude Code, a `CLAUDE.md` import. Standalone skills can be sourced from local or Git repositories and installed at the repository root or a configured path.
+- The shared private Markdown template becomes one managed `AGENTS.md` per scope for both Codex and Claude Code. Standalone skills can be sourced from local or Git repositories and installed at the repository root or a configured path.
 
 ### 3. Workspace setup and configuration reconciliation
 
@@ -117,13 +117,13 @@ Running `agentenv` without arguments displays the grouped command help.
 
 ## Migrating from V1
 
-AgentEnv 2.0 cannot load V1 configurations using `uae@v1`. Back up the project configuration and migrate it before applying with 2.0. Move the manifest to `.agentenv/project.yaml` and update its structure to the V2 format shown below. Set `apiVersion: uae@v2` in the manifest, saved selections, and the Marketplace catalogs and profiles it uses. Move private instruction templates from `instructions/` into `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md` as appropriate. Review local paths relative to the config root. Run apply with `--dry-run`, then apply and doctor. Apply prepares fresh V2 agent homes. Previous V1 agent data remains at its original location under the user home.
+AgentEnv 2.0 cannot load V1 configurations using `uae@v1`. Back up the project configuration and migrate it before applying with 2.0. Move the manifest to `.agentenv/project.yaml` and update its structure to the V2 format shown below. Set `apiVersion: uae@v2` in the manifest, saved selections, and the Marketplace catalogs and profiles it uses. Move shared private instruction templates to `.agentenv/agents/AGENTS.md`. Review and consolidate old agent-specific instructions first. Review local paths relative to the config root. Run apply with `--dry-run`, then apply and doctor. Apply prepares fresh V2 agent homes. Previous V1 agent data remains at its original location under the user home.
 
 ## Project layout and specification location
 
 Under **Project Settings → Information**, **Project Layout** defaults to **Dual Repository**. Choose **Single Repository** before the first save to make the config directory the target. For a single repository, run `agentenv apply PROJECT_CONFIG_DIR`. The code, configuration, and specification share that root, and the two agent settings placeholders expand to the same canonical path. The layout is read-only after saving. Single Repository projects and Dual Repository projects with a `local` source can use directories without Git. Apply warns and skips Git exclusions and Git hooks there while configuring the remaining files and agent settings.
 
-For Dual Repository, set the source and target under **Repository**. **Specification → Specification Location** defaults to **Config** and can be set to **Code**. Arc42 and ADR paths are selected under the specification root. Spec-Driven offers **None**, **openspec**, and **spec-kit**. Its path is fixed to `openspec/` or `specs/`, with Spec Kit also using `.specify/` for tool metadata. `agentenv --json apply --dry-run` reports the layout and the planned work. Once applied, `doctor` checks the recorded layout, location, and target.
+For Dual Repository, set the source and target under **Repository**. **Specification → Specification Location** defaults to **Config** and can be set to **Code**. Arc42, ADR and Project paths are selected under the specification root. Project defaults to `docs/project` and is enabled for existing projects unless disabled. Spec-Driven offers **None**, **openspec**, and **spec-kit**. Its path is fixed to `openspec/` or `specs/`, with Spec Kit also using `.specify/` for tool metadata. `agentenv --json apply --dry-run` reports the layout and the planned work. Once applied, `doctor` checks the recorded layout, location, and target.
 
 To change the location of an applied Dual Repository workspace, save or discard any other edits first. Commit or put aside pending tracked and untracked changes in both checkouts. Select the other **Specification Location**, scroll through the preview, and confirm the move. AgentEnv moves only the enabled specification and documentation trees and updates their links, local exclusions, manifest location, and registration. Review the content before putting it in the code repository. The Git index and history remain under the team's control. When moving Code to Config, review and stage the indicated code-side deletions before ordinary apply or doctor.
 
@@ -245,12 +245,11 @@ Set `agentenv: true` on a Marketplace entry to load its `.agentenv/marketplace.y
   profiles/
     java/
       profile.yaml
+      instructions.md
       agents/
         codex/
-          AGENTS.md
           config.toml
         claude-code/
-          CLAUDE.md
           settings.json
       scripts/
         session-context.sh
@@ -288,11 +287,11 @@ gitHooks:
     command: '"$AGENTENV_PROFILE_ROOT/scripts/verify.sh"'
 ```
 
-Each optional agent instruction file contributes only to that agent's generated instructions at the scope where the profile is active. Native settings are applied for active root profiles and can independently contain hooks or permissions. Review them separately in Config. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A trusted forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically only for trusted, AgentEnv-enabled Marketplaces. Untrusted forced profiles require explicit selection. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+An optional `instructions.md` beside each profile.yaml contributes shared instructions at the scope where the profile is active. Native settings are applied for active root profiles and can independently contain hooks or permissions. Review them separately in Config. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A trusted forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically only for trusted, AgentEnv-enabled Marketplaces. Untrusted forced profiles require explicit selection. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
 
 Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
 
-A Marketplace entry's optional `agents` list limits native plugin registration, generated AI hooks, and profile instructions and settings to those agents. Git hooks remain repository-wide.
+A Marketplace entry's optional `agents` list limits native plugin registration, generated AI hooks and native settings to those agents. Shared profile instructions are visible to all agents using the scope. Git hooks remain repository-wide.
 
 Config writes profile item choices to the private project’s `.agentenv/selections.yaml`. The `hooks` and `commandRules` lists contain explicit selections. Trust-generated selections and explicit deselections are recorded separately:
 
@@ -393,7 +392,7 @@ AgentEnv finds each named `SKILL.md` in its source and copies the containing ski
 
 ## Private instruction templates
 
-Place root templates at `.agentenv/agents/codex/AGENTS.md` and `.agentenv/agents/claude-code/CLAUDE.md`. For a configured project path, use the same filename under the agent's `paths/<project-path>/` directory. Each template starts that agent's generated file at the corresponding location in the checkout. AgentEnv appends applicable profile guidance and skill-scope rules. A Claude template can include a standalone `@AGENTS.md` to import the generated file in the same scope. When profile instructions differ by agent, AgentEnv expands the import with the corresponding Claude Code guidance to keep profile instructions separate.
+Place the shared root template at `.agentenv/agents/AGENTS.md`. For a configured project path, use `.agentenv/agents/paths/<project-path>/AGENTS.md`. AgentEnv appends applicable shared profile guidance, documentation references and skill-scope rules. Claude Code reads AGENTS.md directly with version 2.1.277 or later, or 2.1.281 in some environments. Existing CLAUDE.md or CLAUDE.local.md files can override discovery. Check Claude's Project instructions setting before migrating. Review differing legacy templates before consolidating them. Agent-specific settings remain in their agent directories.
 
 Additional Markdown files beside an agent's template are copied byte for byte to the same checkout scope. If two enabled agents supply the same destination filename, their copies must agree. AgentEnv keeps templates untouched and excludes managed checkout files and directories through Git-local `info/exclude`.
 

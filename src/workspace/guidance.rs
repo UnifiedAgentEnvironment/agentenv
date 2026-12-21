@@ -123,7 +123,8 @@ fn documentation_guidance(config: &Config) -> String {
     let Some(documentation) = &config.manifest.project.documentation else {
         return String::new();
     };
-    if !documentation.arc42.enabled && !documentation.adr.enabled {
+    if !documentation.arc42.enabled && !documentation.adr.enabled && !documentation.project.enabled
+    {
         return String::new();
     }
     let mut text = String::from("## Architecture and specification sources\n\nBefore changing behavior or architecture, consult the relevant sources:\n\n");
@@ -137,6 +138,12 @@ fn documentation_guidance(config: &Config) -> String {
         text.push_str(&format!(
             "- Arc42: `{}` (architecture overview and constraints).\n",
             documentation.arc42.path
+        ));
+    }
+    if documentation.project.enabled {
+        text.push_str(&format!(
+            "- Project documentation: `{}` (additional project context).\n",
+            documentation.project.path
         ));
     }
     if config.manifest.project.specification.enabled {
@@ -231,7 +238,14 @@ pub(super) fn plan(
     git: bool,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut artifacts = BTreeMap::new();
-    if config.manifest.agents.is_empty() && documentation_guidance(config).is_empty() {
+    if config.manifest.agents.is_empty()
+        && !config
+            .manifest
+            .project
+            .documentation
+            .as_ref()
+            .is_some_and(|docs| docs.arc42.enabled || docs.adr.enabled)
+    {
         return Ok(artifacts);
     }
     let codex = config.manifest.agents.iter().any(|agent| agent == "codex");
@@ -242,120 +256,94 @@ pub(super) fn plan(
         .any(|agent| agent == "claude-code");
     let documentation = documentation_guidance(config);
     for (root, selection) in roots.iter().zip(&resolved.selections) {
-        let codex_base = if codex {
-            load_templates(
+        let base = load_templates(
+            &config.root,
+            root,
+            &selection.path,
+            "",
+            "AGENTS.md",
+            &mut artifacts,
+        )?;
+        let template = if selection.path == "." {
+            config.root.join(".agentenv/agents/AGENTS.md")
+        } else {
+            config
+                .root
+                .join(".agentenv/agents/paths")
+                .join(&selection.path)
+                .join("AGENTS.md")
+        };
+        // Preserve supplemental Markdown while requiring an explicit migration
+        // of old instruction templates.
+        for (enabled, agent, filename) in [
+            (codex, "codex", "AGENTS.md"),
+            (claude, "claude-code", "CLAUDE.md"),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let legacy = load_templates(
                 &config.root,
                 root,
                 &selection.path,
-                "codex",
-                "AGENTS.md",
+                agent,
+                filename,
                 &mut artifacts,
-            )?
-        } else {
-            None
-        };
-        let claude_base = if claude {
-            load_templates(
-                &config.root,
-                root,
-                &selection.path,
-                "claude-code",
-                "CLAUDE.md",
-                &mut artifacts,
-            )?
-        } else {
-            None
-        };
-        let is_root = selection.path == ".";
-        let profile_instructions = |agent: &str| {
-            let mut text = String::new();
-            for profile in active_profiles.iter().filter(|p| {
-                p.scope == selection.path
-                    && (p.profile.agents.is_empty() || p.profile.agents.iter().any(|a| a == agent))
-            }) {
-                if let Some(instructions) = profile
-                    .profile
-                    .agent_files
-                    .get(agent)
-                    .and_then(|f| f.instructions.as_deref())
+            )?;
+            if let Some(text) = legacy {
+                let import_only = text.lines().all(|line| {
+                    line.trim().is_empty()
+                        || (agent == "claude-code"
+                            && matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
+                });
+                if !base
+                    .as_deref()
+                    .is_some_and(|shared| shared == text || import_only)
                 {
-                    text.push_str(&format!(
-                        "\n## Profile: {}\n\n{}\n",
-                        profile.profile.name, instructions
+                    let directory = agent_directory(&config.root, agent);
+                    let directory = if selection.path == "." {
+                        directory
+                    } else {
+                        directory.join("paths").join(&selection.path)
+                    };
+                    return Err(err(
+                        14,
+                        format!(
+                            "Move legacy {agent} instructions in scope {} from {} to {} before applying.",
+                            selection.path,
+                            directory.join(filename).display(),
+                            template.display()
+                        ),
                     ));
                 }
             }
-            text
-        };
-        let codex_profiles = profile_instructions("codex");
-        let claude_profiles = profile_instructions("claude-code");
+        }
+        let is_root = selection.path == ".";
+        let mut profile_text = String::new();
+        for profile in active_profiles.iter().filter(|p| p.scope == selection.path) {
+            if let Some(instructions) = &profile.profile.instructions {
+                profile_text.push_str(&format!(
+                    "\n## Profile: {}\n\n{}\n",
+                    profile.profile.name, instructions
+                ));
+            }
+        }
         let common_needed = !selection.skills.is_empty()
             || (is_root && !config.manifest.project.plugins.is_empty())
             || (is_root && !documentation.is_empty())
-            || codex_base.is_some()
-            || claude_base.is_some()
-            || !codex_profiles.is_empty()
-            || !claude_profiles.is_empty();
-        if common_needed {
+            || base.is_some()
+            || !profile_text.is_empty();
+        if common_needed && (codex || claude || (is_root && !documentation.is_empty())) {
             let mut common = String::new();
             if is_root {
                 common.push_str(&documentation);
             }
+            common.push_str(&profile_text);
             common.push_str(&guidance(config, selection, resolved));
-            let imports_agents = claude_base.as_deref().is_some_and(|text| {
-                text.lines()
-                    .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
-            });
-            if codex || (imports_agents && codex_profiles.is_empty() && claude_profiles.is_empty())
-            {
-                let instructions = format!("{codex_profiles}\n{common}");
-                artifacts.insert(
-                    root.join("AGENTS.md"),
-                    with_base(codex_base.as_deref(), instructions.as_bytes()),
-                );
-            }
-            if claude {
-                let base = claude_base.as_deref();
-                let imports_agents = base.is_some_and(|text| {
-                    text.lines()
-                        .any(|line| matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md"))
-                });
-                let instructions = format!("{claude_profiles}\n{common}");
-                let output =
-                    if imports_agents && codex_profiles.is_empty() && claude_profiles.is_empty() {
-                        base.expect("importing template").as_bytes().to_vec()
-                    } else if imports_agents {
-                        // Expand the import with the shared guidance and this agent's profiles.
-                        // Importing the generated Codex file would expose Codex-only profiles.
-                        let imported = with_base(codex_base.as_deref(), instructions.as_bytes());
-                        let imported = String::from_utf8_lossy(&imported);
-                        base.expect("importing template")
-                            .lines()
-                            .map(|line| {
-                                if matches!(line.trim(), "@AGENTS.md" | "@./AGENTS.md") {
-                                    imported.as_ref()
-                                } else {
-                                    line
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            .into_bytes()
-                    } else if base.is_none()
-                        && codex_base.is_none()
-                        && codex_profiles.is_empty()
-                        && claude_profiles.is_empty()
-                        && codex
-                    {
-                        b"@AGENTS.md\n".to_vec()
-                    } else {
-                        with_base(base, instructions.as_bytes())
-                    };
-                artifacts.insert(root.join("CLAUDE.md"), output);
-            }
-            if !codex && !claude && !documentation.is_empty() && is_root {
-                artifacts.insert(root.join("AGENTS.md"), common.into_bytes());
-            }
+            artifacts.insert(
+                root.join("AGENTS.md"),
+                with_base(base.as_deref(), common.as_bytes()),
+            );
         }
         for skill in selection
             .skills

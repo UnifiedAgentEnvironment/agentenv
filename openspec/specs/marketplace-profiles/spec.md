@@ -115,17 +115,25 @@ Project Config SHALL support global and path profile and item selections. It SHA
 
 ### Requirement: Compose instructions and assets
 
-Profile instructions in `agents/codex/AGENTS.md` and `agents/claude-code/CLAUDE.md` SHALL contribute only to the matching agent at the selected scope. Profile `assets` SHALL be safe relative paths copied to managed checkout storage and exposed to hooks through `AGENTENV_PROFILE_ROOT`. Unmodified owned outputs SHALL be removed after deselection.
+Optional `instructions.md` beside `profile.yaml` SHALL contribute shared
+instructions once at the selected scope. Profile `assets` SHALL be safe
+relative paths copied to managed checkout storage and exposed to hooks through
+`AGENTENV_PROFILE_ROOT`. Unmodified owned outputs SHALL be removed after
+deselection. Native settings remain agent-specific.
 
-#### Scenario: Keep agent instructions separate
+#### Scenario: Apply shared profile instructions
 
-- **WHEN** a selected profile supplies different Codex and Claude Code instructions
-- **THEN** each agent receives only its own profile instructions at the selected scope
+- **WHEN** a selected profile supplies `instructions.md`
+- **THEN** its text contributes once to the shared instructions at that scope
+- **AND** existing profile activation and ordering rules determine inclusion
 
-#### Scenario: Migrate a shared snippet
+#### Scenario: Migrate legacy instructions
 
-- **WHEN** a profile contains a legacy `AGENTS.md` beside `profile.yaml`
-- **THEN** AgentEnv reports that it must be moved into the appropriate `agents/<agent-id>/` directory
+- **WHEN** a profile contains legacy agent-specific instruction files or a
+  legacy shared `AGENTS.md` beside `profile.yaml`
+- **THEN** AgentEnv reports the files and explains how to migrate their content
+  to `instructions.md`
+- **AND** it does not silently merge or discard differing instructions
 
 ### Requirement: Install AI and Git hooks
 

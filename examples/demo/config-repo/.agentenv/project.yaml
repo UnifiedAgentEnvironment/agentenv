@@ -18,6 +18,8 @@ specification:
     path: docs/arc42
   - adr: true
     path: docs/adr
+  - project: true
+    path: docs/project
   - spec-driven: true
     framework: openspec
 

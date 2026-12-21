@@ -38,13 +38,8 @@ impl Fixture {
             }
         }
         fs::write(
-            private.join(".agentenv/agents/codex/AGENTS.md"),
-            "Private Codex rules\n",
-        )
-        .unwrap();
-        fs::write(
-            private.join(".agentenv/agents/claude-code/CLAUDE.md"),
-            "@AGENTS.md\n",
+            private.join(".agentenv/agents/AGENTS.md"),
+            "Private shared rules\n",
         )
         .unwrap();
         assert!(Command::new("git")
@@ -1076,15 +1071,10 @@ fn update_without_target_requires_terminal_or_explicit_path() {
 #[test]
 fn monorepo_copies_instructions_and_detects_drift() {
     let f = Fixture::new(true);
-    let frontend = f.private.join(".agentenv/agents/codex/paths/frontend");
-    let claude_frontend = f
-        .private
-        .join(".agentenv/agents/claude-code/paths/frontend");
+    let frontend = f.private.join(".agentenv/agents/paths/frontend");
     fs::create_dir_all(&frontend).unwrap();
-    fs::create_dir_all(&claude_frontend).unwrap();
     fs::write(frontend.join("AGENTS.md"), "Frontend rules\n").unwrap();
     fs::write(frontend.join("HINTS.md"), "Hints\n").unwrap();
-    fs::write(claude_frontend.join("CLAUDE.md"), "Claude frontend rules\n").unwrap();
     f.apply();
     assert!(!f.private.join("instructions").exists());
     for path in [&f.repo, &f.repo.join("frontend"), &f.repo.join("backend")] {
@@ -1103,13 +1093,7 @@ fn monorepo_copies_instructions_and_detects_drift() {
         fs::read(repo_frontend.join("HINTS.md")).unwrap(),
         b"Hints\n"
     );
-    let claude_rules = fs::read_to_string(repo_frontend.join("CLAUDE.md")).unwrap();
-    assert!(claude_rules.starts_with("Claude frontend rules\n"));
-    assert!(claude_rules.contains("Skill rules and scope"));
-    assert_eq!(
-        fs::read(claude_frontend.join("CLAUDE.md")).unwrap(),
-        b"Claude frontend rules\n"
-    );
+    assert!(!repo_frontend.join("CLAUDE.md").exists());
     assert!(!f.repo.join("backend/AGENTS.md").exists());
     assert!(!f.repo.join("backend/CLAUDE.md").exists());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
@@ -1849,7 +1833,8 @@ fn missing_agent_cli_is_skipped_until_update_after_installation() {
             .unwrap()
             .contains("Registered claude marketplace")
     }));
-    assert!(f.repo.join("CLAUDE.md").exists());
+    assert!(f.repo.join("AGENTS.md").exists());
+    assert!(!f.repo.join("CLAUDE.md").exists());
 }
 
 #[cfg(unix)]
@@ -2147,25 +2132,16 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
 }
 
 #[test]
-fn agent_instruction_templates_precede_generated_root_guidance() {
+fn shared_instruction_templates_precede_generated_root_guidance() {
     let f = Fixture::new(true);
-    let codex = f.private.join(".agentenv/agents/codex");
-    let claude = f.private.join(".agentenv/agents/claude-code");
     let market = f.private.join("market/.agentenv");
     let profile = market.join("profiles/baseline");
-    let legacy = f.private.join("instructions");
-    for path in [&codex, &claude, &profile, &legacy] {
-        fs::create_dir_all(path).unwrap();
-    }
-    fs::write(legacy.join("AGENTS.md"), "Legacy shared rules\n").unwrap();
-    fs::write(legacy.join("HINTS.md"), "Legacy hints\n").unwrap();
-    let codex_base = codex.join("AGENTS.md");
-    let claude_base = claude.join("CLAUDE.md");
-    fs::write(&codex_base, "# Codex project base").unwrap();
-    fs::write(&claude_base, "# Claude project base\n").unwrap();
+    fs::create_dir_all(&profile).unwrap();
+    let base = f.private.join(".agentenv/agents/AGENTS.md");
+    fs::write(&base, "# Shared project base\n").unwrap();
     fs::write(
         market.join("marketplace.yaml"),
-        "apiVersion: uae@v2\nid: test-market\nprofiles:\n  - id: baseline\n    path: profiles/baseline/profile.yaml\n",
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [baseline]\n",
     )
     .unwrap();
     fs::write(
@@ -2173,66 +2149,31 @@ fn agent_instruction_templates_precede_generated_root_guidance() {
         "apiVersion: uae@v2\nid: baseline\nname: Baseline\nactivation: forced\n",
     )
     .unwrap();
-    for (agent, filename, content) in [
-        ("codex", "AGENTS.md", "Codex profile guidance\n"),
-        ("claude-code", "CLAUDE.md", "Claude profile guidance\n"),
-    ] {
-        let path = profile.join("agents").join(agent).join(filename);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
+    fs::write(profile.join("instructions.md"), "Shared profile guidance\n").unwrap();
     f.write_manifest(&manifest_text(&f).replace(
         "marketplaces: []",
-        "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false",
+        "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
     ));
-
     f.trust_and_select_forced_profiles();
     f.apply();
-    let agents = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
-    let instructions = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
-    for (output, heading, other) in [
-        (&agents, "# Codex project base", "Claude project base"),
-        (&instructions, "# Claude project base", "Codex project base"),
-    ] {
-        assert!(output.starts_with(heading));
-        assert!(!output.contains(other));
-        assert!(!output.contains("Legacy shared rules"));
-        assert!(output.contains(if heading.contains("Codex") {
-            "Codex profile guidance"
-        } else {
-            "Claude profile guidance"
-        }));
-        assert!(!output.contains(if heading.contains("Codex") {
-            "Claude profile guidance"
-        } else {
-            "Codex profile guidance"
-        }));
-        assert!(output.contains("Skill rules and scope"));
-    }
-    assert!(!f.repo.join("HINTS.md").exists());
+    let output = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(output.starts_with("# Shared project base"));
+    assert!(output.contains("Shared profile guidance"));
+    assert!(output.contains("Skill rules and scope"));
+    assert!(output.contains("docs/project"));
+    assert!(!f.repo.join("CLAUDE.md").exists());
     assert_eq!(
-        fs::read_to_string(&codex_base).unwrap(),
-        "# Codex project base"
+        fs::read_to_string(&base).unwrap(),
+        "# Shared project base\n"
     );
-    assert_eq!(
-        fs::read_to_string(&claude_base).unwrap(),
-        "# Claude project base\n"
-    );
-
-    let explicitly_imports_agents = "# Claude project base\n\n@AGENTS.md\n";
-    fs::write(&claude_base, explicitly_imports_agents).unwrap();
-    f.json(&f.private, &["--json", "apply"]);
-    let imported = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
-    assert!(imported.contains("Claude profile guidance"));
-    assert!(!imported.contains("Codex profile guidance"));
-
     f.write_manifest(
         &manifest_text(&f).replace("agents: [codex, claude-code]", "agents: [claude-code]"),
     );
     f.json(&f.private, &["--json", "apply"]);
-    let instructions = fs::read_to_string(f.repo.join("CLAUDE.md")).unwrap();
-    assert!(instructions.contains("Claude profile guidance"));
-    assert!(!instructions.contains("Codex profile guidance"));
+    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+        .unwrap()
+        .starts_with("# Shared project base"));
+    assert!(!f.repo.join("CLAUDE.md").exists());
 }
 
 #[test]
@@ -2460,7 +2401,9 @@ fn apply_recreates_speckit_directories_and_skips_disabled_documentation() {
     f.apply();
     assert!(f.private.join(".specify").is_dir());
     assert!(f.private.join("specs").is_dir());
-    assert!(!f.private.join("docs").exists());
+    assert!(!f.private.join("docs/arc42").exists());
+    assert!(!f.private.join("docs/adr").exists());
+    assert!(f.private.join("docs/project").is_dir());
     assert!(!f.repo.join(".specify").exists());
 }
 
@@ -2721,10 +2664,10 @@ fn direct_skills_copy_assets_and_compose_nested_instructions() {
     assert!(frontend_rule.contains("| service | backend |"));
     let root_rule = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
     assert!(root_rule.contains("| review | frontend |"));
-    assert_eq!(fs::read(nested.join("CLAUDE.md")).unwrap(), b"@AGENTS.md\n");
+    assert!(!nested.join("CLAUDE.md").exists());
     assert_eq!(
-        fs::read(f.private.join(".agentenv/agents/codex/AGENTS.md")).unwrap(),
-        b"Private Codex rules\n"
+        fs::read(f.private.join(".agentenv/agents/AGENTS.md")).unwrap(),
+        b"Private shared rules\n"
     );
     for agent in [".agents", ".claude"] {
         let copy = f.repo.join("frontend").join(agent).join("skills/review");
@@ -2983,8 +2926,7 @@ fn profile_fixture() -> Fixture {
     )
     .unwrap();
     fs::write(profile.join("profile.yaml"), "apiVersion: uae@v2\nid: java\nname: Java\ntags: general\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTENV_PROFILE_ROOT/scripts/context.sh\"'\n    commandWindows: 'echo context'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n    commandWindows: 'exit 0'\n").unwrap();
-    let instructions = profile.join("agents/codex/AGENTS.md");
-    fs::create_dir_all(instructions.parent().unwrap()).unwrap();
+    let instructions = profile.join("instructions.md");
     fs::write(instructions, "Use Java conventions.\n").unwrap();
     let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap()
         .replace("agents: [codex, claude-code]", "agents: [codex]")
@@ -3373,7 +3315,7 @@ fn remote_profile_marketplace_loads_git_revision() {
     let state = workspace.join("workspace.json");
     let applied_state = fs::read(&state).unwrap();
     fs::write(
-        f.private.join(".agentenv/agents/codex/AGENTS.md"),
+        f.private.join(".agentenv/agents/AGENTS.md"),
         "An unapplied change\n",
     )
     .unwrap();
@@ -3700,12 +3642,18 @@ fn moves_openspec_docs_and_ignored_content_in_both_directions() {
     ));
     fs::create_dir_all(f.private.join("openspec/architecture")).unwrap();
     fs::create_dir_all(f.private.join("docs/adr")).unwrap();
+    fs::create_dir_all(f.private.join("docs/project")).unwrap();
     fs::write(
         f.private.join("openspec/architecture/overview.md"),
         "architecture\n",
     )
     .unwrap();
     fs::write(f.private.join("docs/adr/001.md"), "decision\n").unwrap();
+    fs::write(
+        f.private.join("docs/project/context.md"),
+        "project context\n",
+    )
+    .unwrap();
     fs::write(f.private.join("openspec/ignored.bin"), [0, 1, 255]).unwrap();
     fs::write(f.private.join(".gitignore"), "/openspec/ignored.bin\n").unwrap();
     fs::write(f.repo.join("README.md"), "code\n").unwrap();
@@ -3726,11 +3674,17 @@ fn moves_openspec_docs_and_ignored_content_in_both_directions() {
     assert!(preview.contains("ignored.bin"));
     assert!(preview.contains("Review the files entering the code checkout"));
     assert!(f.repo.join("openspec").is_symlink());
+    assert!(f.repo.join("docs/project").is_symlink());
     assert_eq!(manifest_text(&f), before);
 
     assert_move(specification_move(&f, "code", "execute"));
     assert!(!f.private.join("openspec").exists());
     assert!(!f.repo.join("openspec").is_symlink());
+    assert!(!f.repo.join("docs/project").is_symlink());
+    assert_eq!(
+        fs::read_to_string(f.repo.join("docs/project/context.md")).unwrap(),
+        "project context\n"
+    );
     assert!(!f.repo.join("frontend/openspec").exists());
     assert_eq!(
         fs::read(f.repo.join("openspec/ignored.bin")).unwrap(),
@@ -3757,6 +3711,11 @@ fn moves_openspec_docs_and_ignored_content_in_both_directions() {
     assert_eq!(fs::read(f.repo.join(".git/index")).unwrap(), index);
     assert!(f.repo.join("openspec").is_symlink());
     assert!(f.repo.join("frontend/openspec").is_symlink());
+    assert!(f.repo.join("docs/project").is_symlink());
+    assert_eq!(
+        fs::read_to_string(f.private.join("docs/project/context.md")).unwrap(),
+        "project context\n"
+    );
     assert_eq!(
         fs::read_to_string(f.private.join("docs/adr/001.md")).unwrap(),
         "decision\n"
@@ -3766,7 +3725,10 @@ fn moves_openspec_docs_and_ignored_content_in_both_directions() {
         [0, 1, 255]
     );
     assert_eq!(manifest_text(&f), before);
-    git_fixture(&f.repo, &["add", "-u", "--", "openspec", "docs/adr"]);
+    git_fixture(
+        &f.repo,
+        &["add", "-u", "--", "openspec", "docs/adr", "docs/project"],
+    );
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
 }
 
@@ -4135,11 +4097,11 @@ fn profile_agent_files_are_scoped_and_legacy_files_report_migration() {
             format!("apiVersion: uae@v2\nid: {id}\nname: {id}\nactivation: {activation}\n"),
         )
         .unwrap();
-        for (agent, file) in [("codex", "AGENTS.md"), ("claude-code", "CLAUDE.md")] {
-            let path = dir.join("agents").join(agent).join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, format!("{id} {agent} instructions\n")).unwrap();
-        }
+        fs::write(
+            dir.join("instructions.md"),
+            format!("{id} shared instructions\n"),
+        )
+        .unwrap();
     }
     let manifest = manifest_text(&f)
         .replace(
@@ -4154,25 +4116,20 @@ fn profile_agent_files_are_scoped_and_legacy_files_report_migration() {
     f.write_manifest(&manifest);
     f.trust_and_select_forced_profiles();
     f.apply();
-    for (file, agent, other) in [
-        ("AGENTS.md", "codex", "claude-code"),
-        ("CLAUDE.md", "claude-code", "codex"),
-    ] {
-        let root = fs::read_to_string(f.repo.join(file)).unwrap();
-        let scoped = fs::read_to_string(f.repo.join("frontend").join(file)).unwrap();
-        assert!(root.contains(&format!("forced {agent} instructions")));
-        assert!(root.contains(&format!("root {agent} instructions")));
-        assert!(!root.contains(&format!("{other} instructions")));
-        assert!(scoped.contains(&format!("scoped {agent} instructions")));
-        assert!(!scoped.contains(&format!("{other} instructions")));
-    }
+    let root = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    let scoped = fs::read_to_string(f.repo.join("frontend/AGENTS.md")).unwrap();
+    assert!(root.contains("forced shared instructions"));
+    assert!(root.contains("root shared instructions"));
+    assert!(scoped.contains("scoped shared instructions"));
+    assert!(!f.repo.join("CLAUDE.md").exists());
+    assert!(!f.repo.join("frontend/CLAUDE.md").exists());
     let legacy = market.join("profiles/forced/AGENTS.md");
     fs::write(&legacy, "legacy").unwrap();
     let config = agentenv::config::load(&f.private).unwrap();
     assert!(agentenv::profiles::catalog(&config)
         .unwrap_err()
         .message
-        .contains("must be moved"));
+        .contains("Move legacy"));
     fs::remove_file(legacy).unwrap();
     fs::create_dir_all(market.join("agents/codex")).unwrap();
     fs::write(market.join("agents/codex/config.toml"), "model = 'legacy'").unwrap();
@@ -4991,4 +4948,135 @@ fn managed_claude_rejects_unreviewed_hook_drift_until_apply() {
         settings["hooks"]["SessionStart"][0]
     );
     assert!(f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+}
+
+#[test]
+fn project_documentation_defaults_and_explicit_choices_are_applied() {
+    let default = Fixture::new(false);
+    default.apply();
+    assert!(default.private.join("docs/project").is_dir());
+    assert!(fs::symlink_metadata(default.repo.join("docs/project"))
+        .unwrap()
+        .is_symlink());
+    assert!(fs::read_to_string(default.repo.join("AGENTS.md"))
+        .unwrap()
+        .contains("docs/project"));
+
+    let custom = Fixture::new(false);
+    let manifest = fs::read_to_string(custom.private.join(".agentenv/project.yaml")).unwrap()
+        .replace("  paths:", "  documentation:\n    arc42: {enabled: false, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n    project: {enabled: true, path: handbook/project}\n  paths:");
+    custom.write_manifest(&manifest);
+    custom.apply();
+    assert!(custom.private.join("handbook/project").is_dir());
+    let instructions = fs::read_to_string(custom.repo.join("AGENTS.md")).unwrap();
+    assert!(instructions.contains("handbook/project"));
+    assert!(!instructions.contains("docs/arc42"));
+
+    let disabled = Fixture::new(false);
+    let manifest = fs::read_to_string(disabled.private.join(".agentenv/project.yaml")).unwrap()
+        .replace("  paths:", "  documentation:\n    arc42: {enabled: false, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n    project: {enabled: false, path: docs/project}\n  paths:");
+    disabled.write_manifest(&manifest);
+    disabled.apply();
+    assert!(!disabled.private.join("docs/project").exists());
+    assert!(!fs::read_to_string(disabled.repo.join("AGENTS.md"))
+        .unwrap()
+        .contains("docs/project"));
+}
+
+#[test]
+fn project_documentation_validates_paths_and_shares_parent_projections() {
+    let f = Fixture::new(false);
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml"))
+        .unwrap()
+        .replace("  paths:", "  documentation:\n    arc42: {enabled: true, path: docs/arc42}\n    adr: {enabled: true, path: docs/adr}\n    project: {enabled: true, path: docs}\n  paths:");
+    let invalid = manifest.replace("path: docs}", "path: ../outside}");
+    let error = agentenv::config::validate_text(&f.private, &invalid).unwrap_err();
+    assert_eq!(
+        error.context.unwrap().field.as_deref(),
+        Some("project.documentation.project.path")
+    );
+    f.write_manifest(&manifest);
+    f.apply();
+    assert!(f.repo.join("docs").is_symlink());
+    assert!(f.repo.join("docs/arc42").is_dir());
+    assert!(f.repo.join("docs/adr").is_dir());
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn legacy_project_instructions_require_migration() {
+    let f = Fixture::new(false);
+    fs::write(
+        f.private.join(".agentenv/agents/codex/AGENTS.md"),
+        "Unmigrated rules\n",
+    )
+    .unwrap();
+    let result = f.run(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Move legacy codex instructions"));
+    assert!(!f.repo.join("AGENTS.md").exists());
+}
+
+#[test]
+fn legacy_claude_outputs_are_retired_only_when_owned_and_unchanged() {
+    use sha2::{Digest, Sha256};
+
+    for case in ["unchanged", "modified", "tracked", "unowned"] {
+        let f = Fixture::new(false);
+        f.apply();
+        let legacy = agentenv::config::canonical(&f.repo)
+            .unwrap()
+            .join("CLAUDE.md");
+        let original = b"@AGENTS.md\n";
+        fs::write(&legacy, original).unwrap();
+        if case != "unowned" {
+            let id =
+                agentenv::workspace::id(&agentenv::config::canonical(&f.private).unwrap()).unwrap();
+            let state_path = f
+                .home
+                .join(".agentenv/workspaces")
+                .join(id)
+                .join("workspace.json");
+            let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+            state["copies"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "path": legacy,
+                    "digest": format!("{:x}", Sha256::digest(original)),
+                }));
+            fs::write(state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+        if case == "modified" {
+            fs::write(&legacy, "Local changes\n").unwrap();
+        }
+        if case == "tracked" {
+            git_fixture(&f.repo, &["add", "--", "CLAUDE.md"]);
+        }
+        let result = f.run(&f.private, &["--json", "apply"]);
+        match case {
+            "unchanged" => {
+                assert!(result.status.success());
+                assert!(!legacy.exists());
+            }
+            "modified" | "tracked" => {
+                assert!(!result.status.success());
+                assert!(legacy.exists());
+            }
+            "unowned" => {
+                assert!(result.status.success());
+                assert_eq!(fs::read(&legacy).unwrap(), original);
+            }
+            _ => unreachable!(),
+        }
+    }
 }

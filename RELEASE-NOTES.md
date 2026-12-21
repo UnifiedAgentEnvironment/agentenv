@@ -1,5 +1,31 @@
 # AgentEnv – Release Notes
 
+## Unreleased – Shared project instructions
+
+- Project instructions now come from `.agentenv/agents/AGENTS.md` and optional
+  `.agentenv/agents/paths/<project-path>/AGENTS.md` templates. Apply generates
+  one `AGENTS.md` per scope for Codex and Claude Code.
+- Marketplace profiles use `instructions.md` beside `profile.yaml`. Native
+  settings remain under `agents/<agent-id>/`.
+- Specification adds Project documentation, enabled by default at
+  `docs/project` for existing and new projects. Configure or disable it in Config.
+  The earlier `custom` key is accepted and saved as `project`.
+- Project opens the directory browser and Spec-Driven opens the framework
+  selector. General appears first under Agents, and the shared instructions
+  editor soft-wraps long lines without changing the file.
+
+### Migration
+
+Review old per-agent instruction files and consolidate their content into the
+shared templates and profile files. Review profile agent filters when moving
+instructions because shared text applies to all agents at that scope. Remove
+obsolete private files after reviewing them. Check for project-owned
+`CLAUDE.md` and `CLAUDE.local.md` files, which can override `AGENTS.md` in
+Claude Code. Direct loading requires Claude Code 2.1.277 or newer, or 2.1.281
+or newer in some environments. Verify Project instructions in Claude's
+`/config`. Preview with `agentenv apply --dry-run`, then apply and run Doctor.
+AgentEnv preserves modified, tracked and unowned checkout files.
+
 ## 2.2 – AgentEnv release
 
 AgentEnv 2.2.0 introduces explicit Marketplace trust and per-item profile
