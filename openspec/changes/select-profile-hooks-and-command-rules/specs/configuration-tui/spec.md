@@ -2,11 +2,11 @@
 
 ### Requirement: Select profile hooks and command rules in Config
 
-The profile view SHALL list individual hooks and command rules with their selected state. Selecting an item SHALL record approval and deselecting it SHALL revoke approval. Enabling a profile SHALL leave its items unselected unless saved selections already exist. Forced profiles SHALL remain globally enabled while their items are editable. Root selections inherited by paths SHALL remain locked in path views.
+The profile view SHALL list individual hooks and command rules with their selected state and selection origin. Eligible items SHALL default to selected for trusted Marketplaces and unselected for untrusted Marketplaces. Selecting or deselecting an item SHALL record an explicit choice. Trusted forced profiles SHALL remain globally enabled, while untrusted forced profiles SHALL be explicitly selectable. Root selections inherited by paths SHALL remain locked in path views.
 
 #### Scenario: Select a command rule
 
-- **WHEN** the project lead selects a rule from a forced or optional profile at root or at a path
+- **WHEN** the project lead selects a rule from an enabled profile
 - **THEN** Config shows its command, decision, agents, and justification before saving the selection
 - **AND** the selection records the matching rule snapshot and scope
 
@@ -26,3 +26,31 @@ The profile view SHALL list individual hooks and command rules with their select
 
 - **WHEN** the user opens the global `HOOKS / COMMAND RULES` view
 - **THEN** Config omits the path notice
+
+### Requirement: Configure Marketplace trust and opt-in
+
+Config SHALL expose independent AgentEnv and trusted toggles for each project Marketplace. New entries SHALL default both toggles to false. Changing a source, ref, or sparse selection SHALL clear the old trust and source-bound selections. Existing explicit manifest values SHALL be preserved when editing unrelated fields.
+
+#### Scenario: Enable AgentEnv
+
+- **WHEN** the project lead enables AgentEnv for a new Marketplace
+- **THEN** Config allows catalog discovery with trust still disabled
+- **AND** forced profiles from that source require explicit selection
+
+#### Scenario: Trust a Marketplace
+
+- **WHEN** the project lead enables trust for an AgentEnv-enabled Marketplace
+- **THEN** forced profiles become active at root and eligible items receive selected defaults in Config
+- **AND** the project lead can deselect individual items before saving
+
+#### Scenario: Remove trust
+
+- **WHEN** the project lead disables trust for a previously trusted Marketplace
+- **THEN** Config removes trust-generated selections and preserves explicit choices for the same source
+- **AND** previously automatic forced profiles require explicit activation
+
+#### Scenario: Change a trusted source
+
+- **WHEN** the project lead changes the source, ref, or sparse selection of a trusted Marketplace
+- **THEN** Config clears the old trust and source-bound selections
+- **AND** the new source requires an explicit trust decision
