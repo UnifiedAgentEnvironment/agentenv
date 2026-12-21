@@ -72,6 +72,7 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **WHEN** the user edits agent instructions or settings
 - **THEN** the editor targets `.agentenv/agents/<agent-id>/` with `AGENTS.md` and `config.toml` for Codex or `CLAUDE.md` and `settings.json` for Claude Code
 - **AND** it validates edited settings in the native format before saving
+- **AND** Claude Code settings validate against the bundled strict settings schema, rejecting unknown top-level keys and invalid values
 - **AND** F2, Save & Exit, and Save & Apply persist changed files with the manifest, while Exit without Saving discards pending agent file changes
 
 #### Scenario: Configure two repositories

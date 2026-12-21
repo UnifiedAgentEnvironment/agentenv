@@ -1,5 +1,3 @@
-use super::marketplaces::{applies, marketplace_marker, marketplaces, read_marketplace_marker};
-use super::plugins::{plugin_marker, AppliedPlugin};
 use crate::config::{canonical, Config};
 use crate::{err, Result};
 use fs2::FileExt;
@@ -84,94 +82,47 @@ pub fn ensure_home(agent: &str, config_root: &Path) -> Result<PathBuf> {
 
 pub fn claude_home_clean(config: &Config) -> bool {
     let path = agent_home("claude", &config.root);
-    let Some(default_keys) = super::defaults::allowed_claude_keys(&path) else {
+    if super::defaults::allowed_claude_keys(&path).is_none() {
         return false;
-    };
-    let has_command_rules =
-        super::native_rules::has_marker(&super::native_rules::claude_marker(&path))
-            .unwrap_or(false);
-    if !default_keys.is_empty() {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        return fs::read(settings)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|value| value.is_object());
     }
-    if marketplaces(config, "claude").is_empty() {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        let Ok(bytes) = fs::read(settings) else {
-            return false;
-        };
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-            return false;
-        };
-        value.as_object().is_some_and(|object| {
-            object.keys().all(|key| {
-                default_keys.contains(key) || (key == "permissions" && has_command_rules)
-            })
-        })
-    } else {
-        let settings = path.join("settings.json");
-        if !settings.exists() {
-            return true;
-        }
-        let expected_plugins = config
-            .manifest
-            .project
-            .plugins
-            .iter()
-            .filter(|plugin| applies(&plugin.agents, "claude"))
-            .count();
-        let Some(value) = fs::read(&settings)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
-            return false;
-        };
-        let market_marker = marketplace_marker("claude", &config.root);
-        let Ok(markets) = read_marketplace_marker(&market_marker) else {
-            return false;
-        };
-        let allowed_markets: std::collections::BTreeSet<_> =
-            markets.iter().map(|m| m.native_name.as_str()).collect();
-        let plugin_marker = plugin_marker("claude", &config.root);
-        let installed: Vec<AppliedPlugin> = if plugin_marker.exists() {
-            let Ok(bytes) = fs::read(&plugin_marker) else {
-                return false;
-            };
-            let Ok(items) = serde_json::from_slice(&bytes) else {
-                return false;
-            };
-            items
-        } else {
-            Vec::new()
-        };
-        let allowed_plugins: std::collections::BTreeSet<_> = installed
-            .iter()
-            .filter_map(|p| p.key.split('|').next())
-            .collect();
-        value.as_object().is_some_and(|object| {
-            object.iter().all(|(key, value)| {
-                if default_keys.contains(key) || (key == "permissions" && has_command_rules) {
-                    return true;
-                }
-                let allowed = if key == "extraKnownMarketplaces" {
-                    &allowed_markets
-                } else if key == "enabledPlugins" && expected_plugins > 0 {
-                    &allowed_plugins
-                } else {
-                    return false;
-                };
-                value.as_object().is_some_and(|entries| {
-                    entries.keys().all(|entry| allowed.contains(entry.as_str()))
-                })
-            })
-        })
+    let settings = path.join("settings.json");
+    if !settings.exists() {
+        return true;
+    }
+    fs::read_to_string(settings)
+        .is_ok_and(|text| crate::profiles::validate_native_settings("claude-code", &text).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_claude_home_accepts_valid_settings_and_rejects_invalid_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::config::validate_text(
+            root.path(),
+            "apiVersion: uae@v2\nid: demo\nprojectLayout: single\nagents: [claude-code]\nproject:\n  specification: {type: openspec, path: openspec}\n",
+        )
+        .unwrap();
+        let home = agent_home("claude", &config.root);
+        fs::create_dir_all(home.join(".agentenv")).unwrap();
+        fs::write(home.join(".agentenv/default-settings-keys.json"), "[]").unwrap();
+        fs::write(
+            home.join("settings.json"),
+            r#"{"theme":"dark","cleanupPeriodDays":30}"#,
+        )
+        .unwrap();
+        assert!(claude_home_clean(&config));
+
+        fs::write(
+            home.join("settings.json"),
+            r#"{"theme":"dark","unknownSetting":true}"#,
+        )
+        .unwrap();
+        assert!(!claude_home_clean(&config));
+
+        fs::write(home.join("settings.json"), r#"{"theme":"sepia"}"#).unwrap();
+        assert!(!claude_home_clean(&config));
     }
 }
