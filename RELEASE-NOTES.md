@@ -1,43 +1,47 @@
 # AgentEnv – Release Notes
 
-## Unreleased – Managed agent homes and plugins
+## 2.3 – AgentEnv release
 
-- **Breaking:** Project-scoped native homes now live in `.agenthome/codex/`
-  and `.agenthome/claude/`. Existing homes under `.agents/` are left untouched
-  and are not migrated. Apply creates fresh homes and registrations. Existing
-  credentials and native data remain in the old locations.
-- Apply reconciles managed plugins by selector and version, including
-  removals and disabled agents. Native installations without ownership
-  evidence are preserved. Review reported conflicts and pending operations
-  before retrying.
-- Git excludes `.agenthome/` locally. Native skills and Marketplace metadata
-  remain in `.agents/`. Existing Git exclusions are preserved.
-  Include hidden runtime files in private backups when needed.
+AgentEnv 2.3.0 unifies project instructions for Codex and Claude Code,
+reconciles native plugins, and separates managed agent homes from native
+repository files. The configuration contract remains `uae@v2` and the JSON
+and workspace schemas remain at `2.0.0`.
 
-## Unreleased – Shared project instructions
+### Shared instructions and project documentation
 
-- Project instructions now come from `.agentenv/agents/AGENTS.md` and optional
+- Use `.agentenv/agents/AGENTS.md` and optional
   `.agentenv/agents/paths/<project-path>/AGENTS.md` templates. Apply generates
-  one `AGENTS.md` per scope for Codex and Claude Code.
-- Marketplace profiles use `instructions.md` beside `profile.yaml`. Native
-  settings remain under `agents/<agent-id>/`.
-- Specification adds Project documentation, enabled by default at
-  `docs/project` for existing and new projects. Configure or disable it in Config.
-  The earlier `custom` key is accepted and saved as `project`.
+  one `AGENTS.md` per scope for both agents. Marketplace profiles use
+  `instructions.md` beside `profile.yaml`; native settings remain under
+  `agents/<agent-id>/`.
+- Project documentation is enabled by default at `docs/project` for new and
+  existing projects. Configure or disable it in Config. The earlier `custom`
+  key is accepted and saved as `project`.
 - Project opens the directory browser and Spec-Driven opens the framework
   selector. General appears first under Agents, and the shared instructions
   editor soft-wraps long lines without changing the file.
 
-### Migration
+### Native plugins and managed homes
 
-Review old per-agent instruction files and consolidate their content into the
-shared templates and profile files. Review profile agent filters when moving
-instructions because shared text applies to all agents at that scope. Remove
-obsolete private files after reviewing them. Check for project-owned
-`CLAUDE.md` and `CLAUDE.local.md` files, which can override `AGENTS.md` in
-Claude Code. Direct loading requires Claude Code 2.1.277 or newer, or 2.1.281
-or newer in some environments. Verify Project instructions in Claude's
-`/config`. Preview with `agentenv apply --dry-run`, then apply and run Doctor.
+- Apply reconciles managed plugins by selector and version, including removals
+  and disabled agents. Native installations without ownership evidence are
+  preserved. Review reported conflicts and pending operations before retrying.
+- **Breaking:** Project-scoped native homes now live in `.agenthome/codex/` and
+  `.agenthome/claude/`. Apply creates fresh homes and registrations. Existing
+  credentials and native data remain under `.agents/` and are not migrated.
+- Git excludes `.agenthome/` locally. Native skills and Marketplace metadata
+  remain in `.agents/`. Existing Git exclusions are preserved. Include hidden
+  runtime files in private backups when needed.
+
+### Compatibility notes
+
+Review differing per-agent instruction templates and profile text before
+consolidating them into the shared files. Review profile agent filters when
+moving instructions because shared text applies to all agents at that scope.
+Claude Code reads `AGENTS.md` directly with version 2.1.277 or newer, or 2.1.281
+or newer in some environments. Project-owned `CLAUDE.md` and `CLAUDE.local.md`
+files can override discovery. Check Project instructions in Claude's `/config`.
+Preview with `agentenv apply --dry-run`, then apply and run `agentenv doctor`.
 AgentEnv preserves modified, tracked and unowned checkout files.
 
 ## 2.2 – AgentEnv release

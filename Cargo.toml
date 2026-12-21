@@ -1,6 +1,6 @@
 [package]
 name = "agentenv"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 description = "CLI for Unified Agent Environment workspaces"
 
