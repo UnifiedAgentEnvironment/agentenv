@@ -1449,7 +1449,7 @@ fn update_refreshes_only_unpinned_native_marketplaces() {
         assert!(!log.contains("marketplace update"));
     }
     f.json(&f.repo, &["--json", "apply"]);
-    for (agent, action) in [("codex", "upgrade"), ("claude", "apply")] {
+    for (agent, action) in [("codex", "upgrade"), ("claude", "update")] {
         let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
         assert_eq!(
             log.matches(&format!("marketplace {action} live --json"))

@@ -223,7 +223,7 @@ pub fn sync_marketplaces(
                 )
             })?;
             let action = if agent == "claude" {
-                "apply"
+                "update"
             } else {
                 "upgrade"
             };
