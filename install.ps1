@@ -1,6 +1,6 @@
 ﻿<#
 Install or update AgentEnv from a GitHub Release in Windows PowerShell or PowerShell 7.
-Examples: ./install.ps1 ; ./install.ps1 2.0 ; ./install.ps1 -Tag 2.0
+Examples: ./install.ps1 ; ./install.ps1 2.1 ; ./install.ps1 -Tag 2.1
 #>
 param(
     [Parameter(Position = 0)] [string] $Tag = 'latest',

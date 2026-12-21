@@ -3,7 +3,7 @@
 [![Build AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml)
 [![Release AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml/badge.svg?event=release)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml)
 
-**Version:** 2.1
+**Version:** 2.1.0 · Release tag `2.1`
 
 **Breaking change** AgentEnv 2.0 does not support V1 configurations. Follow the [V1 migration guide](#migrating-from-v1) before applying an existing project.
 
@@ -53,14 +53,14 @@ AgentEnv manages configuration and local policy hooks; it does not create an ope
 
 ## Install or upgrade AgentEnv
 
-The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.0` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
+The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.1` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
 curl -fL https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh 2.0
+sh install.sh 2.1
 ```
 
 It installs to `~/.local/bin/agentenv` by default. Use `--install-dir DIR` or `AGENTENV_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -70,7 +70,7 @@ On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS
 ```powershell
 Invoke-WebRequest https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 2.0
+./install.ps1 2.1
 ```
 
 Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentenv\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
@@ -79,7 +79,7 @@ After the first installation, upgrade from any directory:
 
 ```text
 agentenv upgrade
-agentenv upgrade --tag 2.0
+agentenv upgrade --tag 2.1
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -95,7 +95,7 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 In **Project Settings → Agents**, the table lists all supported agents and their activation state. Press Enter or Right on Agents to expand the list with the first agent selected. Use Space to toggle the selected agent or Enter to focus **Activate**, **Instructions**, and **Settings**. Toggle Activate with Space or Enter. Select a file and press Enter to open the multiline editor. Use Shift+Up/Down to scroll the preview. Esc returns to the preview and keeps the draft for this session. F2 or a save option in the exit dialog writes the changes to the config checkout. **Exit without Saving** discards the drafts.
 
-Interactive config, apply, doctor, workspace load, workspace cleanup, and workspace selection use the full-screen terminal UI. Config uses panes tailored to each editor. The interface expects a wide terminal and does not reflow to one column. Apply, doctor, workspace load, and workspace cleanup show a progress bar and an activity log that scrolls with Shift+Up/Down. Completed progress views and interactive reports for upgrade and workspace unload wait for Enter. On Windows, interactive upgrade shows its report in the installer's own console. `--json` returns machine-readable AgentEnv output with `schemaVersion: 2.0.0`, including errors. Config requires an interactive terminal. Workspace loading applies configuration before writing shell commands to stdout. Selector UI and completion messages use stderr.
+Interactive config, apply, doctor, workspace load, workspace cleanup, and workspace selection use the full-screen terminal UI. Config uses panes tailored to each editor. The interface expects a wide terminal and does not reflow to one column. Apply, doctor, workspace load, and workspace cleanup show a progress bar and an activity log that scrolls with Up/Down. Completed progress views and interactive reports for upgrade and workspace unload wait for Enter. On Windows, interactive upgrade shows its report in the installer's own console. `--json` returns machine-readable AgentEnv output with `schemaVersion: 2.0.0`, including errors. Config requires an interactive terminal. Workspace loading applies configuration before writing shell commands to stdout. Selector UI and completion messages use stderr.
 
 The activity log shows `WORK`, `DONE`, `WARN`, `ERROR`, and `INFO` in a fixed status column. A running step updates its original row when it finishes. Wrapped details, including the cause and next steps for a failed operation, align below the message.
 
@@ -105,7 +105,7 @@ A Marketplace profile can provide native settings under its own `agents/` direct
 
 The config checkout can also provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. JSON objects and TOML tables merge recursively. Arrays and scalar values replace matching values, and unrelated keys are preserved.
 
-Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and F10 or Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
+Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
 
 AgentEnv uses `PROJECT_CONFIG_DIR/.agents/codex/` as `CODEX_HOME` and `PROJECT_CONFIG_DIR/.agents/claude/` as `CLAUDE_CONFIG_DIR`. Apply prepares these homes and records native Marketplace and plugin registrations in them. Start uses the same homes from every configured project path. For a Git configuration checkout, AgentEnv registers `.agents/` in the checkout's local Git `info/exclude`. Archive the configuration directory with its hidden files to include agent runtime data.
 
@@ -199,9 +199,9 @@ Run `agentenv config --marketplace DIR` to edit an existing Marketplace's `DIR/.
 
 **Marketplace Settings → Information** edits the catalog ID and name. **Profiles** shows a summary for each declaration and expands into Information, Relative Path, Agents, Command Rules, and Hooks. The directory browser is bounded to the directory containing `marketplace.yaml`. Profiles with agents need a subdirectory. New directories are created immediately. Agent activation controls the presence of that profile's instruction and settings files. Applying an edit to an inactive agent's file activates it in the draft. It leaves project agent activation, hooks, and rules unchanged.
 
-Use Tab to switch pages, arrow keys and Enter to navigate, and Esc or Left to return. The profile tree stays visible while editing. Select **+ Add Profile** below the profile list to add a profile. Marketplace and profile values are edited inline, while Description opens a multiline editor below the information. Activation opens a full-panel selection. Select an agent in the tree to edit its fields and files in the right pane. F7 or a adds entries, and F8 or x removes them when available. F5 and F6 reorder profiles, command rules, or hooks. Hooks are grouped by type, and reordering stays within each group. A new hook's AI or GIT type is selected before editing and cannot be changed later. Enter opens a field or agent file for editing, Space toggles a checkbox, and F2 applies a file edit to the draft. Shift+Up/Down scrolls the preview.
+Use Tab to switch pages, arrow keys and Enter to navigate, and Esc or Left to return. The profile tree stays visible while editing. Select **+ Add Profile** below the profile list to add a profile. Marketplace and profile values are edited inline, while Description opens a multiline editor below the information. Activation opens a full-panel selection. Select an agent in the tree to edit its fields and files in the right pane. F7 or Ctrl+A adds entries, and F8 or Ctrl+D removes them when available. F5 and F6 reorder profiles, command rules, or hooks. Hooks are grouped by type, and reordering stays within each group. A new hook's AI or GIT type is selected before editing and cannot be changed later. Enter opens a field or agent file for editing, Space toggles a checkbox, and F2 applies a file edit to the draft. Shift+Up/Down scrolls the preview.
 
-F2 saves the Marketplace and exits. F10 or Ctrl+C opens the Project Config exit dialog with Save & Exit, Exit without Saving, and Continue Editing. Valid pending text and file edits are applied to the draft before the dialog. The editor validates the draft and checks for external changes before writing. Removing a declaration keeps its files. Changing an existing ID warns about project references, which remain unchanged. Editing YAML may reformat it and remove comments in the edited file. Unedited YAML files retain their original bytes.
+F2 or Ctrl+S saves the Marketplace and keeps the editor open. F10 or Ctrl+C opens the Marketplace Config exit dialog with Save & Exit, Exit without Saving, and Continue Editing. Valid pending text and file edits are applied to the draft before the dialog. The editor validates the draft and checks for external changes before writing. Removing a declaration keeps its files. Changing an existing ID warns about project references, which remain unchanged. Editing YAML may reformat it and remove comments in the edited file. Unedited YAML files retain their original bytes.
 
 ## Command rules
 
@@ -335,7 +335,7 @@ eval "$(agentenv workspace shell-init zsh)"  # zsh
 Invoke-Expression (agentenv workspace shell-init powershell | Out-String)
 ```
 
-In an interactive terminal, run `agentenv workspace` or `agentenv workspace load` to see all loadable workspaces, even if only one is available. The selector shows the active workspace first, separated by a blank line from the remaining workspaces, which are sorted by project ID. The selector shows workspace metadata on the right. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` plus `AGENTENV_WORKSPACE_NAME`. F10 or Esc exits without loading. Pass a directory or project ID to `agentenv workspace load` to preselect an entry in the terminal or load it directly in a script.
+In an interactive terminal, run `agentenv workspace` or `agentenv workspace load` to see all loadable workspaces, even if only one is available. The selector shows the active workspace first, separated by a blank line from the remaining workspaces, which are sorted by project ID. The selector shows workspace metadata on the right. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` plus `AGENTENV_WORKSPACE_NAME`. Esc exits without loading. Pass a directory or project ID to `agentenv workspace load` to preselect an entry in the terminal or load it directly in a script.
 
 Run `agentenv workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. If no workspace is loaded, `agentenv start codex` or `agentenv start claude` opens the same selector. With shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
