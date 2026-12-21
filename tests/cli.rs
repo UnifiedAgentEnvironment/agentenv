@@ -183,6 +183,7 @@ impl Fixture {
         agentenv::profiles::save_selections(&config, &selections).unwrap();
     }
 
+    #[cfg(unix)]
     fn select_profile(&self, selector: &str, scope: &str) {
         let text = fs::read_to_string(self.private.join(".agentenv/project.yaml")).unwrap();
         let text = if scope == "." {
