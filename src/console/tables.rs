@@ -141,7 +141,12 @@ fn render_activation_table(
     if let Some(notice) = notice {
         let lines = wrap_diagnostic(notice, usize::from(content.width.saturating_sub(2)));
         let [message, remaining] = Layout::vertical([
-            Constraint::Length(lines.len().min(usize::from(content.height)) as u16),
+            Constraint::Length(
+                lines
+                    .len()
+                    .saturating_add(1)
+                    .min(usize::from(content.height)) as u16,
+            ),
             Constraint::Min(0),
         ])
         .areas(content);

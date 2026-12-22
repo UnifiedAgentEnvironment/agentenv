@@ -8245,6 +8245,15 @@ mod profile_trust_view_tests {
             assert!(rendered.contains("HOOKS / COMMAND RULES"));
             assert_eq!(rendered.contains("project-wide."), path);
             if path {
+                let last_notice_line = lines
+                    .iter()
+                    .position(|line| line.contains("project-wide."))
+                    .unwrap();
+                let header_line = lines
+                    .iter()
+                    .position(|line| line.contains("STATUS"))
+                    .unwrap();
+                assert_eq!(header_line, last_notice_line + 2);
                 let red = (0..buffer.area.height)
                     .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
                     .any(|position| {
