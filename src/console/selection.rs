@@ -1,4 +1,26 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::borrow::Cow;
+
+/// Keep Escape at the left edge of a shortcut legend when it is present.
+pub(super) fn prioritize_escape(keys: &str) -> Cow<'_, str> {
+    let mut hints = keys
+        .split('·')
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+        .collect::<Vec<_>>();
+    let Some(index) = hints
+        .iter()
+        .position(|hint| *hint == "Esc" || hint.starts_with("Esc "))
+    else {
+        return Cow::Borrowed(keys);
+    };
+    if index == 0 {
+        return Cow::Borrowed(keys);
+    }
+    let escape = hints.remove(index);
+    hints.insert(0, escape);
+    Cow::Owned(hints.join("  ·  "))
+}
 
 pub(super) fn collection_shortcut(mut key: KeyEvent) -> KeyEvent {
     if key.modifiers == KeyModifiers::CONTROL {
@@ -98,6 +120,21 @@ impl AvailableActions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_is_first_only_when_present() {
+        assert_eq!(
+            prioritize_escape("Tab Pages · Enter Select · Space Toggle · Esc Back"),
+            "Esc Back  ·  Tab Pages  ·  Enter Select  ·  Space Toggle"
+        );
+        assert_eq!(
+            prioritize_escape("Enter Select · Esc / ← Back"),
+            "Esc / ← Back  ·  Enter Select"
+        );
+        for keys in ["Esc Preview · Ctrl+U Clear", "Enter Select · Space Toggle"] {
+            assert_eq!(prioritize_escape(keys), keys);
+        }
+    }
 
     #[test]
     fn collection_shortcuts_require_control() {

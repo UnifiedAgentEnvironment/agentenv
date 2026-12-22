@@ -200,7 +200,7 @@ impl Tui {
                     section,
                     "EDIT FIELD",
                     &labels[selected],
-                    "← / Esc Back  ·  Enter Save  ·  Backspace Delete",
+                    "Esc / ← Back  ·  Enter Select  ·  Backspace Delete",
                     "Project configuration",
                     "Editing",
                 );
@@ -271,9 +271,9 @@ impl Tui {
                     "SELECT OPTION",
                     &labels[selected],
                     if multi {
-                        "↑↓ Move  ·  Enter Save  ·  Space Toggle  ·  ← / Esc Back"
+                        "↑↓ Move  ·  Enter Select  ·  Space Toggle  ·  Esc / ← Back"
                     } else {
-                        "↑↓ Move  ·  Enter Select  ·  ← / Esc Back"
+                        "↑↓ Move  ·  Enter Select  ·  Esc / ← Back"
                     },
                     "Project configuration",
                     "Selecting",
@@ -362,7 +362,7 @@ impl Tui {
                 let body = config_shell(
                     frame,
                     "CONFIG",
-                    "Enter / Esc Continue Editing",
+                    "Enter Select  ·  Esc Back",
                     workspace,
                     config_dir,
                     "Configuration was not saved",
@@ -413,7 +413,7 @@ impl Tui {
             "Specification Move Preview",
             "Specifications",
             preview,
-            "Enter Continue  ·  Esc Cancel",
+            "Enter Select  ·  Esc Cancel",
         )? {
             return Ok(false);
         }
@@ -524,7 +524,7 @@ impl Tui {
                     "INPUT",
                     "",
                     label,
-                    "Type value  ·  Backspace Delete  ·  Enter Confirm  ·  Esc Cancel",
+                    "Type value  ·  Backspace Delete  ·  Enter Select  ·  Esc Cancel",
                     "Current project",
                     "Editing",
                 );
@@ -571,7 +571,7 @@ impl Tui {
                     "BROWSE",
                     "",
                     question,
-                    "↑↓ Directory  ·  Enter Open/Select  ·  ← Parent  ·  n New  ·  Esc Back",
+                    "↑↓ Directory  ·  Enter Select  ·  ← Parent  ·  n New  ·  Esc Back",
                     &current.display().to_string(),
                     "Browsing",
                 );
@@ -652,7 +652,7 @@ impl Tui {
                     "",
                     title,
                     if multi {
-                        "↑↓ Move  ·  Enter Confirm  ·  Space Toggle  ·  Esc Back"
+                        "↑↓ Move  ·  Enter Select  ·  Space Toggle  ·  Esc Back"
                     } else {
                         "↑↓ Move  ·  Enter Select  ·  Esc Back"
                     },
@@ -1061,7 +1061,7 @@ impl Progress {
         let activity = &mut self.activity;
         let finished = self.finished.clone();
         let keys = if finished.is_some() {
-            "↑/↓ Scroll  ·  Enter Close"
+            "↑/↓ Scroll  ·  Enter Select"
         } else {
             "↑/↓ Scroll"
         };
@@ -1549,6 +1549,7 @@ pub fn shell(
     workspace: &str,
     status: &str,
 ) -> Rect {
+    let keys = selection::prioritize_escape(keys);
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     let vertical = Layout::default()
@@ -1616,32 +1617,29 @@ pub fn shell(
     );
     let footer_inner = below_top_edge(vertical[3]);
     chrome_background(frame, vertical[3], FOOTER, false);
-    let [context, legend, _] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(footer_inner);
+    let [context, legend] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(footer_inner);
     frame.render_widget(
         Paragraph::new(format!("Workspace  {workspace}"))
             .style(Style::default().fg(TEXT).bg(FOOTER)),
         context,
     );
     frame.render_widget(
-        Paragraph::new(footer_legend(keys)).style(Style::default().bg(FOOTER)),
+        Paragraph::new(footer_legend_text(&keys, legend.width))
+            .wrap(Wrap { trim: true })
+            .style(Style::default().bg(FOOTER)),
         legend,
     );
     vertical[2]
 }
 
 fn footer_legend(keys: &str) -> Line<'_> {
+    footer_legend_hints(keys.split('·').map(str::trim).filter(|s| !s.is_empty()))
+}
+
+fn footer_legend_hints<'a>(labels: impl IntoIterator<Item = &'a str>) -> Line<'a> {
     let mut hints = Vec::new();
-    for (i, hint) in keys
-        .split('·')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .enumerate()
-    {
+    for (i, hint) in labels.into_iter().enumerate() {
         if i > 0 {
             hints.push(Span::styled("  ·  ", Style::default().fg(DIM)));
         }
@@ -1664,6 +1662,31 @@ fn footer_legend(keys: &str) -> Line<'_> {
         }
     }
     Line::from(hints)
+}
+
+fn footer_legend_text(keys: &str, width: u16) -> Text<'_> {
+    if keys.contains("Space Toggle") {
+        let mut lines = Vec::new();
+        let mut hints = Vec::new();
+        let mut used = 0;
+        for hint in keys
+            .split('·')
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty())
+        {
+            let hint_width = Span::raw(hint).width();
+            let next_width = used + usize::from(!hints.is_empty()) * 5 + hint_width;
+            if !hints.is_empty() && next_width > usize::from(width) {
+                lines.push(footer_legend_hints(hints.drain(..)));
+                used = 0;
+            }
+            used += usize::from(!hints.is_empty()) * 5 + hint_width;
+            hints.push(hint);
+        }
+        lines.push(footer_legend_hints(hints));
+        return Text::from(lines);
+    }
+    Text::from(footer_legend(keys))
 }
 
 pub fn config_id(root: &Path, id: Option<&str>) -> String {
@@ -1701,6 +1724,7 @@ pub(super) fn config_shell_with_metadata(
     status: &str,
     metadata: Option<MetadataFooter<'_>>,
 ) -> Rect {
+    let keys = selection::prioritize_escape(keys);
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
     let regions = Layout::default()
@@ -1848,14 +1872,25 @@ pub(super) fn config_shell_with_metadata(
         } else {
             Line::styled(refresh_label, Style::default().fg(DIM))
         };
-        let width = (shortcut.width() as u16).min(legend_area.width);
+        let toggle_needs_space = keys.split_once("Space Toggle").is_some_and(|(prefix, _)| {
+            Span::raw(format!("{prefix}Space Toggle")).width()
+                > usize::from(legend_area.width).saturating_sub(shortcut.width() + 1)
+        });
+        let shortcut_row = if toggle_needs_space {
+            footer_rows[1]
+        } else {
+            legend_area
+        };
+        let width = (shortcut.width() as u16).min(shortcut_row.width);
         let shortcut_area = Rect::new(
-            legend_area.right().saturating_sub(width),
-            legend_area.y,
+            shortcut_row.right().saturating_sub(width),
+            shortcut_row.y,
             width,
-            legend_area.height,
+            1.min(shortcut_row.height),
         );
-        legend_area.width = legend_area.width.saturating_sub(width + 1);
+        if !toggle_needs_space {
+            legend_area.width = legend_area.width.saturating_sub(width + 1);
+        }
         frame.render_widget(
             Paragraph::new(shortcut)
                 .alignment(ratatui::layout::Alignment::Right)
@@ -1868,7 +1903,9 @@ pub(super) fn config_shell_with_metadata(
         context_area,
     );
     frame.render_widget(
-        Paragraph::new(footer_legend(keys)).style(Style::default().bg(CHROME)),
+        Paragraph::new(footer_legend_text(&keys, legend_area.width))
+            .wrap(Wrap { trim: true })
+            .style(Style::default().bg(CHROME)),
         legend_area,
     );
     regions[2]
@@ -3433,6 +3470,79 @@ mod settings_layout_tests {
 mod chrome_border_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn toggle_hints_remain_visible_on_narrow_terminals() {
+        let keys =
+            "Tab Pages  ·  Enter Select  ·  Space Toggle  ·  F2 Save  ·  Esc Back  ·  F10 Exit";
+        for width in [40, 50, 60, 80, 100] {
+            for metadata in [false, true] {
+                let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        config_shell_with_metadata(
+                            frame,
+                            "config",
+                            keys,
+                            "Workspace",
+                            "sample",
+                            "Ready",
+                            metadata.then_some(MetadataFooter {
+                                updated: "Updated",
+                                can_refresh: true,
+                            }),
+                        );
+                    })
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let rows = (0..30)
+                    .map(|y| {
+                        (0..width)
+                            .map(|x| buffer[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    rows.iter().any(|row| row.contains("Space Toggle")),
+                    "width {width}, metadata {metadata}"
+                );
+                assert!(
+                    rows.iter()
+                        .any(|row| row.trim_start().starts_with("Esc Back")),
+                    "width {width}, metadata {metadata}"
+                );
+                if metadata {
+                    assert!(rows.iter().any(|row| row.contains("F11 Refresh Metadata")));
+                }
+            }
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            terminal
+                .draw(|frame| {
+                    shell(frame, "SELECT", "", "Options", keys, "Workspace", "Ready");
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert!(
+                (0..30).any(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .contains("Space Toggle")
+                }),
+                "shell width {width}"
+            );
+            assert!(
+                (0..30).any(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_start()
+                        .starts_with("Esc Back")
+                }),
+                "shell width {width}"
+            );
+        }
+    }
 
     #[test]
     fn tree_selection_stays_in_the_first_position() {

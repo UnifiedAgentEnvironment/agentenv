@@ -210,6 +210,10 @@ Config SHALL use the shared Deep Petrol & Electric Lime theme. The header and fo
 - **AND** the footer shows modification state, white shortcut keys, muted explanations, and a cyan status, using the config directory name if the ID is unavailable
 - **AND** new configurations set their ID automatically, context-specific shortcuts appear when available, Ctrl+C opens the exit dialog, and saving validates the draft
 - **AND** when a focused control supports toggling, the shortcut legend shows `Space Toggle` after the Enter action when present and before function-key actions
+- **AND** Enter is labeled `Select` consistently in shortcut legends
+- **AND** when Escape appears in a shortcut legend, it appears first
+- **AND** editable profile, hook, and plugin selections show the same shortcut
+- **AND** on narrow terminals the toggle hint remains visible, using another footer row when needed
 
 #### Scenario: Resize the terminal
 

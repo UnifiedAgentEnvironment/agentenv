@@ -478,7 +478,7 @@ fn edit_node(
                         "CONFIG",
                         &format!("{}  /  {}", context, field),
                         &format!("Configure {field}"),
-                        "↑↓ Field  ·  Enter / → Edit  ·  ← / Esc Back",
+                        "↑↓ Field  ·  Enter Select  ·  → Select  ·  Esc / ← Back",
                         root.file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
@@ -592,7 +592,7 @@ fn edit_node(
                         "CONFIG",
                         &format!("{}  /  entries", context),
                         &format!("Configure {context}"),
-                        "↑↓ Entry  ·  Enter / → Open  ·  a Add  ·  x Remove  ·  ← / Esc Back",
+                        "↑↓ Entry  ·  Enter Select  ·  → Select  ·  a Add  ·  x Remove  ·  Esc / ← Back",
                         root.file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
@@ -1052,7 +1052,7 @@ fn refresh_catalogs(
             "Catalog refresh failed for some sources",
             workspace,
             &report.errors,
-            "Enter / Esc Continue Editing",
+            "Enter Select  ·  Esc Back",
             tui::RED,
         )?;
     }
@@ -2168,6 +2168,43 @@ fn scoped_hook_rows(
         ));
     }
     (rows, locked, hook_scope)
+}
+
+fn path_can_toggle(
+    yaml: &Value,
+    profile: Option<&ProfileOption>,
+    scope: Option<usize>,
+    focus: (usize, usize),
+    hook_cursor: usize,
+    plugin_available: bool,
+    choices: &ProfileChoices,
+) -> bool {
+    match focus {
+        (2, 1) => profile.is_some_and(|profile| {
+            !scoped_profiles(yaml, std::slice::from_ref(profile), scope)[0].1
+        }),
+        (3, 1) => {
+            let (rows, locked, _) = scoped_hook_rows(yaml, profile, scope, choices);
+            !locked && hook_cursor < rows.len()
+        }
+        (2, 3) => scope.is_none() && plugin_available,
+        _ => false,
+    }
+}
+
+fn project_legend(actions: &AvailableActions, editing_rule: bool, editing_agent: bool) -> String {
+    let mut keys = if editing_rule {
+        vec!["Enter Select", "Esc Back"]
+    } else if editing_agent {
+        vec!["Esc Preview", "Ctrl+U Clear"]
+    } else {
+        vec!["Tab Pages", "Enter Select"]
+    };
+    actions.edit_hints(&mut keys);
+    keys.push("F2 Save");
+    actions.collection_hints(&mut keys);
+    keys.push("F10 Exit");
+    selection::prioritize_escape(&keys.join("  ·  ")).into_owned()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4403,36 +4440,44 @@ pub fn run(
         } else {
             (can_new, can_delete)
         };
-        let mut legend = if rule_editor.is_some() {
-            vec!["Enter Edit/Select", "Esc Back"]
-        } else if agents.editing() {
-            vec!["Esc Preview", "Ctrl+U Clear"]
-        } else {
-            vec!["Tab Pages", "Enter Select"]
-        };
         let specification_toggle = active_tab == 0
             && selected_section == 3
             && column_focus == 1
             && matches!(inspector, InspectorState::View)
-            && field_cursor >= usize::from(!single_repository(&yaml));
+            && matches!(
+                specification_entry(field_cursor, single_repository(&yaml)),
+                Some(SpecificationEntry::Document(_) | SpecificationEntry::Framework)
+            );
+        let path_toggle = active_tab == 2
+            && matches!(inspector, InspectorState::View)
+            && path_can_toggle(
+                &yaml,
+                profile_catalog.get(path_profile_cursor),
+                path_selected.checked_sub(1),
+                (path_focus, path_field_cursor),
+                path_hook_cursor,
+                path_focus == 2
+                    && path_field_cursor == 3
+                    && plugin_options(&infos).get(path_plugin_cursor).is_some(),
+                &choices,
+            );
         let actions = AvailableActions {
             toggle: rule_editor
                 .as_ref()
                 .is_some_and(CommandRuleEditor::can_toggle)
                 || matches!(inspector, InspectorState::MarketplaceToggle(_))
                 || specification_toggle
+                || path_toggle
                 || (active_tab == 0
                     && selected_section == 1
-                    && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))),
+                    && matches!(inspector, InspectorState::View)
+                    && (agents.can_toggle()
+                        || (column_focus == 1 && !agents.is_open() && field_cursor > 0))),
             add: can_new,
             delete: can_delete,
             reorder: false,
         };
-        actions.edit_hints(&mut legend);
-        legend.push("F2 Save");
-        actions.collection_hints(&mut legend);
-        legend.push("F10 Exit");
-        let keys = legend.join("  ·  ");
+        let keys = project_legend(&actions, rule_editor.is_some(), agents.editing());
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
             path_skill_entries(&yaml, path_selected.checked_sub(1))
                 .get(path_skill_cursor)
@@ -5118,7 +5163,7 @@ pub fn run(
                                                 "Specification Move Completed",
                                                 "Specifications",
                                                 &pending_deletions,
-                                                "Enter / Esc Continue Editing",
+                                                "Enter Select  ·  Esc Back",
                                             )?;
                                         }
                                     }
@@ -6141,7 +6186,7 @@ pub fn run(
                                         "Review command rule",
                                         "Command rules",
                                         &details,
-                                        "Enter Continue · Esc Cancel",
+                                        "Enter Select · Esc Cancel",
                                     )? {
                                         continue;
                                     }
@@ -6543,19 +6588,19 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                 &page_label,
                 question,
                 if page == 1 && market_focus == 0 {
-                    "Tab Pane  ·  ↑↓ Browse  ·  Enter / e Edit  ·  a Add  ·  x Remove  ·  g AgentEnv  ·  p Plugins  ·  ←/→ Page"
+                    "Tab Pane  ·  ↑↓ Browse  ·  Enter Select  ·  e Edit  ·  a Add  ·  x Remove  ·  g AgentEnv  ·  p Plugins  ·  ←/→ Page"
                 } else if page == 1 {
                     "Tab Pane  ·  ↑↓ Scroll  ·  ←/→ Page  ·  f Finish"
                 } else if page == 2 {
-                    "↑↓ Path  ·  Enter Edit  ·  a Add  ·  x Remove  ·  ←/→ Page  ·  f Finish"
+                    "↑↓ Path  ·  Enter Select  ·  a Add  ·  x Remove  ·  ←/→ Page  ·  f Finish"
                 } else if page == 3 && !focus_right {
-                    "↑↓ / Tab Switch tab  ·  Enter Details  ·  ←/→ Page  ·  f Finish"
+                    "↑↓ / Tab Switch tab  ·  Enter Select  ·  ←/→ Page  ·  f Finish"
                 } else if focus_right && collection {
-                    "↑↓ Entry  ·  Enter Open  ·  a Add  ·  x Remove  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
+                    "↑↓ Entry  ·  Enter Select  ·  a Add  ·  x Remove  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else if focus_right {
-                    "↑↓ Field  ·  Enter Edit  ·  Space Toggle  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
+                    "↑↓ Field  ·  Enter Select  ·  Space Toggle  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else {
-                    "↑↓ Section  ·  Enter Details  ·  ←/→ Page  ·  f Finish  ·  Esc Cancel"
+                    "↑↓ Section  ·  Enter Select  ·  ←/→ Page  ·  f Finish  ·  Esc Cancel"
                 },
                 get(&yaml, "id").map(string).unwrap_or_default().as_str(),
                 &summary_status,
@@ -8231,6 +8276,106 @@ mod layout_design_tests {
 #[cfg(test)]
 mod hook_view_tests {
     use super::*;
+
+    #[test]
+    fn toggle_legend_follows_editable_profiles_hooks_and_plugins() {
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  profiles: [{id: review@market}]\n  paths: [{path: frontend}]\n",
+        )
+        .unwrap();
+        let profile = ProfileOption {
+            id: "review@market".into(),
+            name: "Review".into(),
+            category: String::new(),
+            description: String::new(),
+            market: "market".into(),
+            source: "market".into(),
+            forced: false,
+            declared_forced: false,
+            trusted: false,
+            native_settings: Vec::new(),
+            hooks: vec![("ai:audit".into(), "PreToolUse".into())],
+            hook_details: BTreeMap::new(),
+            agents: Vec::new(),
+            rules: Vec::new(),
+        };
+        let choices = ProfileChoices::new();
+        let can_toggle = |scope, focus, cursor, plugin| {
+            path_can_toggle(
+                &yaml,
+                Some(&profile),
+                scope,
+                focus,
+                cursor,
+                plugin,
+                &choices,
+            )
+        };
+        for enabled in [
+            can_toggle(None, (2, 1), 0, false),
+            can_toggle(None, (3, 1), 0, false),
+            can_toggle(None, (2, 3), 0, true),
+        ] {
+            assert!(enabled);
+            let actions = AvailableActions {
+                toggle: enabled,
+                ..Default::default()
+            };
+            let legend = project_legend(&actions, false, false);
+            assert!(legend.contains("Enter Select  ·  Space Toggle  ·  F2 Save"));
+            assert!(project_legend(&actions, true, false)
+                .starts_with("Esc Back  ·  Enter Select  ·  Space Toggle"));
+        }
+        assert!(!can_toggle(Some(0), (2, 1), 0, false));
+        assert!(!can_toggle(Some(0), (3, 1), 0, false));
+        assert!(!can_toggle(None, (3, 1), 1, false));
+        assert!(!can_toggle(None, (2, 3), 0, false));
+        let scoped: Value = serde_yaml::from_str(
+            "project:\n  profiles: []\n  paths: [{path: frontend, profiles: [{id: review@market}]}]\n",
+        ).unwrap();
+        assert!(path_can_toggle(
+            &scoped,
+            Some(&profile),
+            Some(0),
+            (3, 1),
+            0,
+            false,
+            &choices
+        ));
+        assert!(!path_can_toggle(
+            &scoped,
+            Some(&profile),
+            None,
+            (3, 1),
+            0,
+            false,
+            &choices
+        ));
+        let forced = ProfileOption {
+            forced: true,
+            ..profile.clone()
+        };
+        assert!(!path_can_toggle(
+            &yaml,
+            Some(&forced),
+            None,
+            (2, 1),
+            0,
+            false,
+            &choices
+        ));
+        assert!(path_can_toggle(
+            &yaml,
+            Some(&forced),
+            None,
+            (3, 1),
+            0,
+            false,
+            &choices
+        ));
+        let legend = project_legend(&AvailableActions::default(), false, false);
+        assert!(!legend.contains("Space Toggle"));
+    }
 
     #[test]
     fn hook_view_resolves_configured_marketplace_and_hook_agents() {

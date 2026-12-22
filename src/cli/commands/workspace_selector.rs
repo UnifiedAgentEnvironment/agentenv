@@ -155,7 +155,7 @@ pub(super) fn pick(entries: &[Workspace], initial: Option<usize>) -> Result<Opti
             let body = console::tui::config_shell(
                 frame,
                 "WORKSPACE LOAD",
-                "↑↓ Navigate  ·  PgUp/PgDn Scroll  ·  Enter Load  ·  Esc Exit",
+                "↑↓ Navigate  ·  PgUp/PgDn Scroll  ·  Enter Select  ·  Esc Exit",
                 "",
                 "",
                 &format!("{} workspaces", entries.len()),

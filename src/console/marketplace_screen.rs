@@ -990,7 +990,7 @@ fn available_actions(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) ->
 
 fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
     if matches!(mode, Mode::Browser(_)) {
-        return "Enter Select  ·  ← Parent  ·  N New Directory  ·  Esc Cancel".into();
+        return "Esc Cancel  ·  Enter Select  ·  ← Parent  ·  N New Directory".into();
     }
     if let Mode::Document(target, ..) = mode {
         let back = if target.creates_agent(draft) {
@@ -1002,11 +1002,7 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
     }
     let actions = available_actions(nav, draft, mode);
     let mut keys = if mode.editing() {
-        if actions.toggle {
-            vec!["Enter Select"]
-        } else {
-            vec!["Enter Accept/Edit"]
-        }
+        vec!["Enter Select"]
     } else {
         vec!["Tab Pages", "Enter Select"]
     };
@@ -1018,7 +1014,7 @@ fn legend(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) -> String {
         actions.collection_hints(&mut keys);
         keys.push("F10 Exit");
     }
-    keys.join("  ·  ")
+    selection::prioritize_escape(&keys.join("  ·  ")).into_owned()
 }
 
 fn rule_details(rule: &CommandRule) -> Vec<(String, String)> {
@@ -2492,6 +2488,8 @@ mod tests {
         }
         let keys = legend(&nav, &draft, &Mode::Rule(0, None, rule));
         assert!(keys.contains("Enter Select  ·  Space Toggle"));
+        assert!(legend(&nav, &draft, &Mode::Activation(0, 0))
+            .starts_with("Esc Cancel  ·  Enter Select"));
     }
 
     #[test]
