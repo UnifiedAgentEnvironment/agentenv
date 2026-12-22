@@ -177,12 +177,7 @@ pub(crate) fn previous_skill_source(
             )
         })
         .filter(|(_, skill)| {
-            crate::sources::SourceKey::new(
-                &skill.source_type,
-                &skill.source,
-                skill.reference.as_deref(),
-            )
-            .is_ok_and(|candidate| candidate == *key)
+            crate::sources::SourceKey::skill(skill).is_ok_and(|candidate| candidate == *key)
         })
         .map(|(scope, skill)| {
             let selected = workspace
@@ -200,8 +195,13 @@ pub(crate) fn previous_skill_source(
             {
                 return None;
             }
-            let directory = canonical(&git_cache(remote, commit).ok()?).ok()?;
-            verify_git_cache(&directory, commit).ok()?;
+            let directory = if skill.sparse.is_some() {
+                crate::sources::verified_snapshot(&config.root, key, commit).ok()?
+            } else {
+                let directory = canonical(&git_cache(remote, commit).ok()?).ok()?;
+                verify_git_cache(&directory, commit).ok()?;
+                directory
+            };
             Some((directory, commit.to_owned()))
         });
     let (directory, commit) = matched.next()??;
@@ -234,6 +234,7 @@ fn source(
                 },
                 name: entry.name.clone(),
                 reference: market.reference.clone(),
+                sparse: None,
             };
             let installed = if matches!(mode, ResolveMode::Installed(_)) {
                 match source(config, &declaration, mode, progress) {
@@ -321,6 +322,61 @@ fn source(
     } else {
         parsed.source
     };
+    if let Some(sparse) = entry.sparse.as_deref() {
+        let key = crate::sources::SourceKey::skill(entry)?;
+        let installed_commit = |selections: &[Selection]| {
+            selections.iter()
+                .filter_map(|selection| selection.skills.get(&entry.name))
+                .find_map(|skill| skill.revision.strip_prefix(&remote)?.strip_prefix('#'))
+                .filter(|commit| matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .map(str::to_owned)
+                .ok_or_else(|| err(11, format!("No installed Git revision recorded for skill {:?}. Run 'agentenv apply'.", entry.name)))
+        };
+        if let ResolveMode::Installed(selections) = mode {
+            let commit = installed_commit(selections)?;
+            let directory = crate::sources::verified_snapshot(&config.root, &key, &commit)?;
+            return Ok(Source {
+                inspected: directory.clone(),
+                mapped: directory,
+                revision: format!("{remote}#{commit}"),
+                _staging: None,
+            });
+        }
+        if let ResolveMode::Setup(sources) = mode {
+            let snapshot = sources.snapshot_for(&key)?;
+            let commit = snapshot.commit.as_deref().expect("Git source snapshot");
+            return Ok(Source {
+                inspected: snapshot.directory.clone(),
+                mapped: snapshot.directory.clone(),
+                revision: format!("{remote}#{commit}"),
+                _staging: None,
+            });
+        }
+        let subject = format!("skill {}", entry.name);
+        progress(crate::progress::Update::task(
+            &subject,
+            &crate::sources::source_action(true, &subject),
+        ))?;
+        let staging =
+            tempfile::tempdir().map_err(|e| err(11, format!("Cannot stage skill source: {e}")))?;
+        let (commit, limited) =
+            crate::sources::fetch_checkout(staging.path(), &remote, reference, Some(sparse))?;
+        if limited {
+            progress(crate::progress::Update::Warning(
+                crate::sources::SPARSE_FILTER_WARNING,
+            ))?;
+        }
+        let mapped = crate::sources::snapshot_location(&config.root, &key, &commit)?;
+        if mapped.exists() {
+            crate::sources::verified_snapshot(&config.root, &key, &commit)?;
+        }
+        return Ok(Source {
+            inspected: staging.path().to_path_buf(),
+            mapped,
+            revision: format!("{remote}#{commit}"),
+            _staging: Some(staging),
+        });
+    }
     if let ResolveMode::Installed(selections) = mode {
         let commit = selections
             .iter()
@@ -575,7 +631,35 @@ fn read_skill(
     declaration: &SkillDeclaration,
 ) -> Result<(Skill, BTreeMap<PathBuf, Vec<u8>>)> {
     let mut candidates = Vec::new();
-    find_candidates(&source.inspected, name, &mut candidates)?;
+    if let Some(sparse) = &declaration.sparse {
+        let directory = crate::sources::sparse_directory(&source.inspected, sparse)?;
+        let path = directory.join("SKILL.md");
+        if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err(err(
+                11,
+                format!(
+                    "Sparse skill {} must contain a regular SKILL.md.",
+                    directory.display()
+                ),
+            ));
+        }
+        let bytes = fs::read(&path)
+            .map_err(|error| err(11, format!("Cannot read {}: {error}", path.display())))?;
+        let metadata = frontmatter(&bytes)
+            .filter(|metadata| metadata.name == name)
+            .ok_or_else(|| {
+                err(
+                    11,
+                    format!(
+                        "Sparse skill {} must have frontmatter name {name:?}.",
+                        path.display()
+                    ),
+                )
+            })?;
+        candidates.push((path, metadata));
+    } else {
+        find_candidates(&source.inspected, name, &mut candidates)?;
+    }
     if candidates.len() > 1 {
         let paths = candidates
             .iter()
@@ -669,7 +753,7 @@ struct Resolver<'a> {
     config: &'a Config,
     mode: ResolveMode<'a>,
     diagnostics: ConfigSource<'a>,
-    sources: BTreeMap<(MarketplaceType, String), Source>,
+    sources: BTreeMap<(MarketplaceType, String, Option<String>), Source>,
     selected: BTreeMap<String, Skill>,
     files: BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>,
 }
@@ -701,6 +785,7 @@ impl Resolver<'_> {
                     entry.source,
                     entry.reference.as_deref().unwrap_or("")
                 ),
+                entry.sparse.clone(),
             );
             if !self.sources.contains_key(&key) {
                 let source = source(self.config, entry, self.mode, progress).map_err(|cause| {

@@ -40,9 +40,9 @@ The archived [managed home and plugin reconciliation change](changes/archive/202
 records the Windows runtime verification review in its
 [tasks](changes/archive/2026-12-22-reconcile-plugins-and-relocate-agent-home/tasks.md).
 
-The proposed [sparse checkout for Git skills](changes/add-sparse-skill-checkout/proposal.md)
-is under consideration. Its design and tasks describe a possible implementation;
-the current skill contract remains unchanged.
+The [sparse checkout for Git skills](changes/add-sparse-skill-checkout/proposal.md)
+is implemented in the [standalone skill contract](specs/standalone-skills/spec.md).
+The change records its design and verification tasks.
 
 The [Marketplace trust and profile selections change](changes/archive/2026-12-21-select-profile-hooks-and-command-rules/proposal.md)
 is implemented. Its [verification tasks](changes/archive/2026-12-21-select-profile-hooks-and-command-rules/tasks.md)

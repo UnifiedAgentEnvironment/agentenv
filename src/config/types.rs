@@ -232,6 +232,7 @@ pub struct SkillDeclaration {
     pub name: String,
     #[serde(rename = "ref")]
     pub reference: Option<String>,
+    pub sparse: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

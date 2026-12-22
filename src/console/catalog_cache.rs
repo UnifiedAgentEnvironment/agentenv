@@ -36,9 +36,26 @@ impl CatalogSource {
             MarketplaceType::Remote
         };
         match crate::sources::SourceKey::new(&kind, &self.source, self.reference.as_deref())
+            .and_then(|key| key.with_sparse(self.sparse.as_deref()))
             .and_then(|key| crate::sources::fetch_for_catalog(root, &key))
         {
-            Ok(snapshot) => catalog::inspect(&snapshot.directory, String::new()),
+            Ok((snapshot, filter_limited)) => {
+                let mut info = match self.sparse.as_deref().map_or_else(
+                    || Ok(snapshot.directory.clone()),
+                    |path| crate::sources::sparse_directory(&snapshot.directory, path),
+                ) {
+                    Ok(directory) => catalog::inspect(&directory, String::new()),
+                    Err(error) => MarketplaceInfo {
+                        status: error.message,
+                        ..Default::default()
+                    },
+                };
+                if filter_limited {
+                    info.output
+                        .push(crate::sources::SPARSE_FILTER_WARNING.into());
+                }
+                info
+            }
             Err(error) => MarketplaceInfo {
                 status: error.message,
                 ..Default::default()
@@ -55,12 +72,11 @@ impl CatalogSource {
         else {
             return self.clone();
         };
-        // Sparse paths control native plugin registration. The editor indexes the full catalog.
         Self {
             kind: "remote".into(),
             source,
             reference: Some(reference),
-            sparse: None,
+            sparse: self.sparse.clone(),
         }
     }
 
@@ -146,6 +162,7 @@ pub(super) struct CatalogCache {
 pub(super) struct RefreshReport {
     pub refreshed: usize,
     pub errors: Vec<String>,
+    pub filter_limited: bool,
 }
 
 impl RefreshReport {
@@ -153,7 +170,12 @@ impl RefreshReport {
         if total == 0 {
             return "No catalog sources to refresh".into();
         }
-        format!("Refreshed {} of {total} sources", self.refreshed)
+        let mut summary = format!("Refreshed {} of {total} sources", self.refreshed);
+        if self.filter_limited {
+            summary.push_str(" · ");
+            summary.push_str(crate::sources::SPARSE_FILTER_WARNING);
+        }
+        summary
     }
 }
 
@@ -167,7 +189,7 @@ fn marketplace_label(cache: &mut CatalogCache, market: &crate::config::Marketpla
         kind: kind.into(),
         source: market.source.clone(),
         reference: market.reference.clone(),
-        sparse: market.sparse.clone(),
+        sparse: None,
     }
     .fetch_key();
     cache
@@ -193,7 +215,8 @@ pub fn refresh_metadata_for_apply(
 ) -> crate::Result<crate::sources::PreparedSources> {
     let source_for =
         |kind: &MarketplaceType, source: &str, reference: Option<&str>, sparse: Option<&str>| {
-            let source_key = crate::sources::SourceKey::new(kind, source, reference);
+            let source_key = crate::sources::SourceKey::new(kind, source, reference)
+                .and_then(|key| key.with_sparse(sparse));
             let kind = match kind {
                 MarketplaceType::Local => "local",
                 MarketplaceType::Github => "github",
@@ -221,7 +244,7 @@ pub fn refresh_metadata_for_apply(
                 &entry.source_type,
                 &entry.source,
                 entry.reference.as_deref(),
-                entry.sparse.as_deref(),
+                None,
             )
         })
         .chain(
@@ -234,7 +257,7 @@ pub fn refresh_metadata_for_apply(
                         &entry.source_type,
                         &entry.source,
                         entry.reference.as_deref(),
-                        None,
+                        entry.sparse.as_deref(),
                     )
                 }),
         )
@@ -251,7 +274,12 @@ pub fn refresh_metadata_for_apply(
         let key = key?;
         if prepared.refreshed(&key) {
             let snapshot = prepared.snapshot_for(&key)?;
-            let info = catalog::inspect(&snapshot.directory, String::new());
+            let directory = source.sparse.as_deref().map_or_else(
+                || Ok(snapshot.directory.clone()),
+                |path| crate::sources::sparse_directory(&snapshot.directory, path),
+            );
+            let Ok(directory) = directory else { continue };
+            let info = catalog::inspect(&directory, String::new());
             if info.status == "Ready" {
                 if let Err(error) = cache.persist(&source, &Snapshot::new(info)) {
                     let warning = format!(
@@ -352,6 +380,7 @@ impl CatalogCache {
         let mut report = RefreshReport {
             refreshed: 0,
             errors: Vec::new(),
+            filter_limited: false,
         };
         for source in sources {
             let mut info = fetch(source)?;
@@ -369,6 +398,10 @@ impl CatalogCache {
             }
 
             report.refreshed += 1;
+            report.filter_limited |= info
+                .output
+                .iter()
+                .any(|line| line == crate::sources::SPARSE_FILTER_WARNING);
             // Command output belongs to the current session and can include credentials.
             info.output.clear();
             info.signature.clear();
@@ -401,6 +434,28 @@ impl CatalogCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_reports_sparse_filter_limit_without_persisting_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut catalogs = cache(directory.path());
+        let source = remote();
+        let report = catalogs
+            .refresh(&BTreeSet::from([source.clone()]), |_| {
+                Ok(MarketplaceInfo {
+                    status: "Ready".into(),
+                    output: vec![crate::sources::SPARSE_FILTER_WARNING.into()],
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        assert!(report.summary(1).contains("did not support blob filtering"));
+        assert!(cache(directory.path())
+            .cached(&source)
+            .unwrap()
+            .output
+            .is_empty());
+    }
 
     fn cache(directory: &Path) -> CatalogCache {
         CatalogCache {

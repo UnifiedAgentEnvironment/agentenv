@@ -171,6 +171,13 @@ Path Configuration SHALL retain the nonremovable `/ (global)` scope. Other paths
 
 Config SHALL load an existing manifest or use framework defaults. On save it SHALL validate and serialize the public shape, prepare config-owned directories, and synchronize profile and hook selections. Save & Apply SHALL verify available sources before saving and use the same reconciliation as apply.
 
+#### Scenario: Edit a Git skill directory
+
+- **WHEN** a user edits a GitHub or remote standalone skill
+- **THEN** Config offers an optional repository-relative `sparse` directory and validates its path
+- **AND** saving preserves the directory and other skill fields
+- **AND** changing the source type to local or Marketplace removes `sparse`
+
 #### Scenario: Save and apply when a remote fetch fails
 
 - **WHEN** Save & Apply cannot refresh a Marketplace or standalone skill source

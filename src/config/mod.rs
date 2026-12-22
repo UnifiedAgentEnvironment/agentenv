@@ -19,7 +19,9 @@ pub(crate) use parser::valid_native_name;
 pub use parser::{
     load, normalize_manifest, public_manifest, serialize_manifest, valid_identifier, validate_text,
 };
-pub(crate) use source::{agent_directory, local_repository_path, read_agent_file};
+pub(crate) use source::{
+    agent_directory, local_repository_path, read_agent_file, safe_git_directory,
+};
 pub use source::{
     canonical, git_source, inside, local_repository, marketplace_source, repository_source,
     safe_relative,

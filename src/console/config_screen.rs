@@ -886,7 +886,8 @@ fn load_marketplace_infos(
     marketplace_entries(yaml)
         .iter()
         .map(|entry| {
-            let source = catalog_source(entry);
+            let mut source = catalog_source(entry);
+            source.sparse = None;
             let mut info = cache
                 .get(root, &source)
                 .cloned()
@@ -922,7 +923,12 @@ fn project_skill_entries(yaml: &Value) -> impl Iterator<Item = (Option<usize>, &
 }
 
 fn indexable_source(entry: &Value) -> Option<CatalogSource> {
-    let source = catalog_source(entry);
+    let mut source = catalog_source(entry);
+    // Marketplace sparse paths govern native registration, while catalog
+    // metadata is indexed in full. Skill sparse paths select a directory.
+    if get(entry, "name").is_none() {
+        source.sparse = None;
+    }
     (matches!(source.kind.as_str(), "github" | "remote" | "local") && !source.source.is_empty())
         .then(|| source.fetch_key())
 }
@@ -1903,12 +1909,24 @@ fn is_marketplace_skill(yaml: &Value, skill: &PathSkillEntry) -> bool {
         == Some("marketplace")
 }
 
+fn skill_detail_fields(yaml: &Value, entry: &PathSkillEntry) -> &'static [&'static str] {
+    let kind = skill_list_mut_ref(yaml, entry.scope)
+        .and_then(|list| list.get(entry.index))
+        .and_then(|skill| get(skill, "type"))
+        .and_then(Value::as_str);
+    if matches!(kind, Some("github" | "remote")) {
+        &["type", "source", "ref", "sparse", "name"]
+    } else {
+        &["type", "source", "ref", "name"]
+    }
+}
+
 fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
     let Some(skill) = skill_list_mut_ref(yaml, entry.scope).and_then(|list| list.get(entry.index))
     else {
         return Vec::new();
     };
-    let rows = ["type", "source", "ref", "name"]
+    let rows = skill_detail_fields(yaml, entry)
         .iter()
         .map(|field| {
             let value = get(skill, field)
@@ -1919,6 +1937,7 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
                 "type" => "Type",
                 "source" => "Source",
                 "ref" => "Ref",
+                "sparse" => "Sparse",
                 _ => "Name",
             };
             (label, value)
@@ -2579,7 +2598,7 @@ fn render_project_paths(
                 }
             }),
             &detail_lines,
-            skill_detail_cursor.min(3),
+            skill_detail_cursor.min(detail_lines.len().saturating_sub(1)),
             focus == 3 && selected_skill.is_some_and(|skill| !skill.inherited),
             skill_description,
         );
@@ -4049,7 +4068,7 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
                 return;
             };
             if let Some(map) = entry.as_mapping_mut() {
-                if field == "ref" && form.values[0].is_empty() {
+                if matches!(field.as_str(), "ref" | "sparse") && form.values[0].is_empty() {
                     map.remove(key(field));
                 } else {
                     map.insert(key(field), key(&form.values[0]));
@@ -4976,6 +4995,16 @@ pub fn run(
                 match key_event.code {
                     KeyCode::Enter => {
                         form.accept_buffer();
+                        if matches!(&form.target, FormTarget::PathSkill(_, _, field) if field == "sparse")
+                            && !form.values[0].is_empty()
+                            && !crate::config::safe_git_directory(&form.values[0])
+                        {
+                            notice =
+                                "Enter a repository-relative directory without unsafe components"
+                                    .into();
+                            form.begin_typing();
+                            continue;
+                        }
                         if !matches!(form.target, FormTarget::Environment(_)) {
                             apply_form(&mut yaml, form);
                             changed_catalog_sources.extend(catalog_request_for_form(&yaml, form));
@@ -5176,6 +5205,12 @@ pub fn run(
                             {
                                 if let Some(map) = entry.as_mapping_mut() {
                                     map.insert(key("type"), key(&choice.options[choice.selected]));
+                                    if !matches!(
+                                        choice.options[choice.selected].as_str(),
+                                        "github" | "remote"
+                                    ) {
+                                        map.remove(key("sparse"));
+                                    }
                                 }
                             }
                         }
@@ -5818,7 +5853,11 @@ pub fn run(
                     path_skill_detail_cursor = path_skill_detail_cursor.saturating_sub(1)
                 }
                 KeyCode::Down if path_focus == 3 && path_field_cursor == 2 => {
-                    path_skill_detail_cursor = (path_skill_detail_cursor + 1).min(3)
+                    let count = skills
+                        .get(path_skill_cursor)
+                        .map_or(0, |skill| skill_detail_fields(&yaml, skill).len());
+                    path_skill_detail_cursor =
+                        (path_skill_detail_cursor + 1).min(count.saturating_sub(1))
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 0 => path_focus = 1,
                 KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor == 0 => {
@@ -5901,8 +5940,8 @@ pub fn run(
                         .get(path_skill_cursor)
                         .filter(|skill| !skill.inherited)
                     {
-                        let field =
-                            ["type", "source", "ref", "name"][path_skill_detail_cursor.min(3)];
+                        let fields = skill_detail_fields(&yaml, skill);
+                        let field = fields[path_skill_detail_cursor.min(fields.len() - 1)];
                         if field == "type" {
                             let current = skill_list_mut_ref(&yaml, skill.scope)
                                 .and_then(|items| items.get(skill.index))
@@ -5932,7 +5971,11 @@ pub fn run(
                                 .unwrap_or_default();
                             inspector = InspectorState::Input(InputForm::scalar(
                                 FormTarget::PathSkill(skill.scope, skill.index, field.into()),
-                                field,
+                                if field == "sparse" {
+                                    "Sparse · repository-relative directory"
+                                } else {
+                                    field
+                                },
                                 value,
                             ));
                         }
@@ -7085,6 +7128,71 @@ mod global_plugin_tests {
 #[cfg(test)]
 mod skill_display_tests {
     use super::*;
+
+    #[test]
+    fn git_skill_sparse_field_round_trips_in_editor() {
+        let mut yaml: Value = serde_yaml::from_str(
+            "project:\n  skills:\n    - type: github\n      source: acme/skills\n      name: review\n",
+        )
+        .unwrap();
+        let skill = &path_skill_entries(&yaml, None)[0];
+        assert_eq!(
+            skill_detail_fields(&yaml, skill),
+            &["type", "source", "ref", "sparse", "name"]
+        );
+        let form = InputForm::scalar(
+            FormTarget::PathSkill(None, 0, "sparse".into()),
+            "Sparse",
+            "skills/review".into(),
+        );
+        apply_form(&mut yaml, &form);
+        let saved = serde_yaml::to_string(&yaml).unwrap();
+        let mut restored: Value = serde_yaml::from_str(&saved).unwrap();
+        let skill = &path_skill_entries(&restored, None)[0];
+        assert!(skill_detail_rows(&restored, skill)[3].contains("skills/review"));
+        let clear = InputForm::scalar(
+            FormTarget::PathSkill(None, 0, "sparse".into()),
+            "Sparse",
+            String::new(),
+        );
+        apply_form(&mut restored, &clear);
+        let entry = skill_list_mut_ref(&restored, None)
+            .unwrap()
+            .first()
+            .unwrap();
+        assert!(get(entry, "sparse").is_none());
+        assert_eq!(
+            get(entry, "source").and_then(Value::as_str),
+            Some("acme/skills")
+        );
+    }
+
+    #[test]
+    fn marketplace_sparse_keeps_full_catalog_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let yaml: Value = serde_yaml::from_str(
+            "marketplaces:\n  - {type: github, source: acme/catalog, sparse: plugins}\n",
+        )
+        .unwrap();
+        let source = indexable_source(&yaml["marketplaces"][0]).unwrap();
+        assert!(source.sparse.is_none());
+        let mut cache = CatalogCache::new(root.path());
+        cache
+            .refresh(&BTreeSet::from([source]), |_| {
+                Ok(MarketplaceInfo {
+                    name: Some("catalog".into()),
+                    status: "Ready".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            load_marketplace_infos(root.path(), &yaml, &mut cache)[0]
+                .name
+                .as_deref(),
+            Some("catalog")
+        );
+    }
 
     #[test]
     fn local_skill_details_use_frontmatter_description() {

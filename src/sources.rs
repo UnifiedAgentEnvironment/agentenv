@@ -9,10 +9,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub(crate) const SPARSE_FILTER_WARNING: &str =
+    "Git server did not support blob filtering; the working tree remains sparse.";
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub(crate) enum SourceKey {
     Local(String),
-    Git { remote: String, reference: String },
+    Git {
+        remote: String,
+        reference: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sparse: Option<String>,
+    },
 }
 
 impl SourceKey {
@@ -37,7 +45,33 @@ impl SourceKey {
             .map(str::to_owned)
             .or(parsed.reference)
             .unwrap_or_else(|| "HEAD".into());
-        Ok(Self::Git { remote, reference })
+        Ok(Self::Git {
+            remote,
+            reference,
+            sparse: None,
+        })
+    }
+
+    pub fn with_sparse(mut self, directory: Option<&str>) -> Result<Self> {
+        if let Some(directory) = directory {
+            if !crate::config::safe_git_directory(directory) {
+                return Err(err(11, "Invalid sparse Git directory"));
+            }
+            match &mut self {
+                Self::Git { sparse, .. } => *sparse = Some(directory.to_owned()),
+                Self::Local(_) => return Err(err(11, "Local sources cannot set sparse")),
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn skill(skill: &crate::config::SkillDeclaration) -> Result<Self> {
+        Self::new(
+            &skill.source_type,
+            &skill.source,
+            skill.reference.as_deref(),
+        )?
+        .with_sparse(skill.sparse.as_deref())
     }
 }
 
@@ -105,22 +139,28 @@ pub(crate) fn configured(
         .chain(project.paths.iter().flat_map(|path| &path.skills))
         .filter(|skill| skill.source_type != MarketplaceType::Marketplace)
     {
-        keys.entry(SourceKey::new(
-            &skill.source_type,
-            &skill.source,
-            skill.reference.as_deref(),
-        )?)
-        .or_default()
-        .insert(format!("skill {}", skill.name));
+        keys.entry(SourceKey::skill(skill)?)
+            .or_default()
+            .insert(format!("skill {}", skill.name));
     }
     Ok(keys)
 }
 
-pub(crate) fn fetch_for_catalog(root: &Path, key: &SourceKey) -> Result<SourceSnapshot> {
-    let SourceKey::Git { remote, reference } = key else {
+pub(crate) fn fetch_for_catalog(root: &Path, key: &SourceKey) -> Result<(SourceSnapshot, bool)> {
+    let SourceKey::Git {
+        remote,
+        reference,
+        sparse,
+    } = key
+    else {
         return Err(err(11, "Expected a Git source"));
     };
-    refresh_git(&source_directory(root, key)?, remote, reference)
+    refresh_git(
+        &source_directory(root, key)?,
+        remote,
+        reference,
+        sparse.as_deref(),
+    )
 }
 
 pub(crate) fn local_directory(root: &Path, source: &str) -> Result<PathBuf> {
@@ -206,15 +246,25 @@ impl PreparedSources {
                     commit: None,
                     refreshed: true,
                 }),
-                SourceKey::Git { remote, reference } => {
+                SourceKey::Git {
+                    remote,
+                    reference,
+                    sparse,
+                } => {
                     let directory = source_directory(&config.root, key)?;
-                    match refresh_git(&directory, remote, reference) {
-                        Ok(snapshot) => Some(snapshot),
+                    match refresh_git(&directory, remote, reference, sparse.as_deref()) {
+                        Ok((snapshot, filter_limited)) => {
+                            if filter_limited {
+                                prepared.warnings.push(format!("Git server did not support blob filtering for {subject}; the working tree remains sparse."));
+                            }
+                            Some(snapshot)
+                        }
                         Err(refresh_error) => {
-                            let cached = cached_git(&directory).or_else(|cache_error| {
-                                crate::workspace::previous_skill_source(config, key)
-                                    .ok_or(cache_error)
-                            });
+                            let cached =
+                                cached_git(&directory, sparse.as_deref()).or_else(|cache_error| {
+                                    crate::workspace::previous_skill_source(config, key)
+                                        .ok_or(cache_error)
+                                });
                             match cached {
                                 Ok(snapshot) => {
                                     prepared.warnings.push(format!(
@@ -318,14 +368,7 @@ fn native_only(config: &Config, key: &SourceKey) -> bool {
         .skills
         .iter()
         .chain(project.paths.iter().flat_map(|path| &path.skills))
-        .any(|entry| {
-            SourceKey::new(
-                &entry.source_type,
-                &entry.source,
-                entry.reference.as_deref(),
-            )
-            .is_ok_and(|candidate| candidate == *key)
-        })
+        .any(|entry| SourceKey::skill(entry).is_ok_and(|candidate| candidate == *key))
 }
 
 fn source_directory(root: &Path, key: &SourceKey) -> Result<PathBuf> {
@@ -335,6 +378,41 @@ fn source_directory(root: &Path, key: &SourceKey) -> Result<PathBuf> {
         .join(crate::workspace::id(root)?)
         .join("git-sources-v1")
         .join(format!("{:x}", Sha256::digest(bytes))))
+}
+
+pub(crate) fn verified_snapshot(root: &Path, key: &SourceKey, commit: &str) -> Result<PathBuf> {
+    let SourceKey::Git { sparse, .. } = key else {
+        return Err(err(11, "Expected a Git source"));
+    };
+    checked_git(&source_directory(root, key)?, commit, sparse.as_deref())
+}
+
+pub(crate) fn snapshot_location(root: &Path, key: &SourceKey, commit: &str) -> Result<PathBuf> {
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(err(11, "Invalid revision in source cache"));
+    }
+    Ok(source_directory(root, key)?.join(commit))
+}
+
+/// Resolve a selected directory without following links from the checkout.
+pub(crate) fn sparse_directory(root: &Path, sparse: &str) -> Result<PathBuf> {
+    if !crate::config::safe_git_directory(sparse) {
+        return Err(err(11, "Invalid sparse Git directory"));
+    }
+    let mut directory = root.to_path_buf();
+    for component in sparse.split('/') {
+        directory.push(component);
+        if !fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(err(
+                11,
+                format!(
+                    "Sparse skill directory {} is missing or unsafe.",
+                    directory.display()
+                ),
+            ));
+        }
+    }
+    Ok(directory)
 }
 
 fn git(directory: &Path, args: &[&str]) -> Result<String> {
@@ -367,11 +445,26 @@ fn io_error(error: std::io::Error) -> crate::AppError {
     err(11, format!("Cannot maintain local source cache: {error}"))
 }
 
-fn checked_git(directory: &Path, commit: &str) -> Result<PathBuf> {
+fn checked_git(directory: &Path, commit: &str, sparse: Option<&str>) -> Result<PathBuf> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(err(11, "Invalid revision in source cache"));
     }
     let checkout = canonical(&directory.join(commit))?;
+    if let Some(expected) = sparse {
+        let actual = git(
+            &checkout,
+            &["-c", "core.quotePath=false", "sparse-checkout", "list"],
+        )?;
+        if actual != expected {
+            return Err(err(
+                11,
+                format!(
+                    "Sparse checkout at {} no longer matches {expected}.",
+                    checkout.display()
+                ),
+            ));
+        }
+    }
     if git(&checkout, &["rev-parse", "HEAD"])? != commit
         || !git(
             &checkout,
@@ -392,53 +485,114 @@ fn checked_git(directory: &Path, commit: &str) -> Result<PathBuf> {
     Ok(checkout)
 }
 
-fn refresh_git(directory: &Path, remote: &str, reference: &str) -> Result<SourceSnapshot> {
+/// Fetch and materialize a checkout in an empty staging directory.
+pub(crate) fn fetch_checkout(
+    directory: &Path,
+    remote: &str,
+    reference: &str,
+    sparse: Option<&str>,
+) -> Result<(String, bool)> {
+    let (commit, filter_limited) = fetch_objects(directory, remote, reference, sparse)?;
+    materialize_checkout(directory, &commit, sparse)?;
+    Ok((commit, filter_limited))
+}
+
+fn fetch_objects(
+    directory: &Path,
+    remote: &str,
+    reference: &str,
+    sparse: Option<&str>,
+) -> Result<(String, bool)> {
+    if sparse.is_some_and(|path| !crate::config::safe_git_directory(path)) {
+        return Err(err(11, "Invalid sparse Git directory"));
+    }
+    git(directory, &["init", "--quiet"])?;
+    let mut args = vec!["fetch", "--quiet", "--depth", "1", "--no-tags"];
+    if sparse.is_some() {
+        args.push("--filter=blob:none");
+    }
+    args.extend(["--", remote, reference]);
+    let fetch = |args: &[&str]| {
+        Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .arg("-C")
+            .arg(directory)
+            .args(args)
+            .output()
+            .map_err(|error| err(11, format!("Cannot run Git: {error}")))
+    };
+    let mut output = fetch(&args)?;
+    let diagnostic = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let unsupported = sparse.is_some()
+        && (diagnostic.contains("filtering not recognized")
+            || (diagnostic.contains("filter")
+                && (diagnostic.contains("not supported")
+                    || diagnostic.contains("does not support")
+                    || diagnostic.contains("unknown option"))));
+    if unsupported && !output.status.success() {
+        args.retain(|arg| *arg != "--filter=blob:none");
+        output = fetch(&args)?;
+    }
+    if !output.status.success() {
+        return Err(err(
+            11,
+            format!(
+                "Git fetch failed ({}). Check the remote, network and Git credential helper.",
+                output.status
+            ),
+        ));
+    }
+    let commit = git(directory, &["rev-parse", "FETCH_HEAD^{commit}"])?;
+    Ok((commit, unsupported))
+}
+
+fn materialize_checkout(directory: &Path, commit: &str, sparse: Option<&str>) -> Result<()> {
+    if let Some(path) = sparse {
+        git(directory, &["sparse-checkout", "set", "--cone", "--", path])?;
+    }
+    git(directory, &["checkout", "--quiet", "--detach", commit])?;
+    Ok(())
+}
+
+fn refresh_git(
+    directory: &Path,
+    remote: &str,
+    reference: &str,
+    sparse: Option<&str>,
+) -> Result<(SourceSnapshot, bool)> {
     fs::create_dir_all(directory).map_err(io_error)?;
     let staging = tempfile::tempdir_in(directory).map_err(io_error)?;
-    git(staging.path(), &["init", "--quiet"])?;
-    git(
-        staging.path(),
-        &[
-            "fetch",
-            "--quiet",
-            "--depth",
-            "1",
-            "--no-tags",
-            "--",
-            remote,
-            reference,
-        ],
-    )?;
-    let commit = git(staging.path(), &["rev-parse", "FETCH_HEAD^{commit}"])?;
+    let (commit, filter_limited) = fetch_objects(staging.path(), remote, reference, sparse)?;
     let checkout = directory.join(&commit);
     if !checkout.exists() {
-        git(
-            staging.path(),
-            &["checkout", "--quiet", "--detach", &commit],
-        )?;
+        materialize_checkout(staging.path(), &commit, sparse)?;
         match fs::rename(staging.path(), &checkout) {
             Ok(()) => {}
             Err(_) if checkout.is_dir() => {} // A concurrent refresh published the same commit.
             Err(error) => return Err(io_error(error)),
         }
     }
-    let checkout = checked_git(directory, &commit)?;
+    let checkout = checked_git(directory, &commit, sparse)?;
     let mut revision = tempfile::NamedTempFile::new_in(directory).map_err(io_error)?;
     revision.write_all(commit.as_bytes()).map_err(io_error)?;
     revision
         .persist(directory.join("revision"))
         .map_err(|error| io_error(error.error))?;
-    Ok(SourceSnapshot {
-        directory: checkout,
-        commit: Some(commit),
-        refreshed: true,
-    })
+    Ok((
+        SourceSnapshot {
+            directory: checkout,
+            commit: Some(commit),
+            refreshed: true,
+        },
+        filter_limited,
+    ))
 }
 
-fn cached_git(directory: &Path) -> Result<SourceSnapshot> {
+fn cached_git(directory: &Path, sparse: Option<&str>) -> Result<SourceSnapshot> {
     let commit = fs::read_to_string(directory.join("revision")).map_err(io_error)?;
     Ok(SourceSnapshot {
-        directory: checked_git(directory, &commit)?,
+        directory: checked_git(directory, &commit, sparse)?,
         commit: Some(commit),
         refreshed: false,
     })

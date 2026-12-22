@@ -504,6 +504,20 @@ fn validate_skills(
 ) -> Result<()> {
     for (index, skill) in skills.iter().enumerate() {
         let field = format!("{prefix}.skills[{index}]");
+        if let Some(sparse) = &skill.sparse {
+            if !matches!(
+                skill.source_type,
+                MarketplaceType::Github | MarketplaceType::Remote
+            ) || !super::source::safe_git_directory(sparse)
+            {
+                return Err(source.issue(
+                    &format!("{field}.sparse"), sparse,
+                    "a safe repository-relative directory for a Git skill",
+                    "Invalid sparse skill directory",
+                    "Use a Git source and a path such as skills/review without absolute or parent components.",
+                ));
+            }
+        }
         if matches!(
             skill.source_type,
             MarketplaceType::Local | MarketplaceType::Marketplace

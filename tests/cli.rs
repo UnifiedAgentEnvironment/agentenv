@@ -5637,3 +5637,244 @@ fn managed_home_rejects_tracked_files_and_symlinks() {
         "apiVersion: uae@v2\nid: demo\nprojectLayout: single\nagents: [codex]\nproject:\n  specification: {type: openspec, path: openspec}\n").unwrap();
     assert!(agentenv::runtime::ensure_home("codex", &config.root).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn sparse_git_skills_keep_separate_verified_caches() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    let source = f.private.join("large-repository");
+    for name in ["alpha", "beta", "gamma"] {
+        create_skill(&source.join("skills").join(name), name, name);
+    }
+    fs::create_dir_all(source.join("skills/alpha/assets/nested")).unwrap();
+    fs::write(
+        source.join("skills/alpha/assets/nested/data.bin"),
+        [0, 255, 17],
+    )
+    .unwrap();
+    git_fixture(&source, &["init", "-q"]);
+    git_fixture(&source, &["config", "uploadpack.allowFilter", "true"]);
+    commit_fixture(&source);
+    let commit = git_fixture(&source, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", source.display());
+    let manifest = manifest_text(&f).replace(
+        "  paths:",
+        &format!("  skills:\n    - {{type: remote, source: {url}, ref: HEAD, name: alpha, sparse: skills/alpha}}\n    - {{type: remote, source: {url}, ref: HEAD, name: beta, sparse: skills/beta}}\n    - {{type: remote, source: {url}, ref: HEAD, name: gamma}}\n  paths:"),
+    );
+    f.write_manifest(&manifest);
+    let applied = f.apply();
+    assert!(
+        applied["warnings"].as_array().unwrap().is_empty(),
+        "{applied}"
+    );
+    for name in ["alpha", "beta", "gamma"] {
+        assert!(f
+            .repo
+            .join(".agents/skills")
+            .join(name)
+            .join("SKILL.md")
+            .is_file());
+    }
+    assert_eq!(
+        fs::read(f.repo.join(".agents/skills/alpha/assets/nested/data.bin")).unwrap(),
+        [0, 255, 17]
+    );
+    let id = agentenv::workspace::id(&fs::canonicalize(&f.private).unwrap()).unwrap();
+    let cache = f
+        .home
+        .join(".agentenv/workspaces")
+        .join(id)
+        .join("git-sources-v1");
+    let mut sparse_paths = Vec::new();
+    let mut alpha_cache = None;
+    let mut full = 0;
+    for entry in fs::read_dir(cache).unwrap() {
+        let directory = entry.unwrap().path().join(&commit);
+        if !directory.is_dir() {
+            continue;
+        }
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&directory)
+            .args(["sparse-checkout", "list"])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            let path = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+            let other = if path == "skills/alpha" {
+                "beta"
+            } else {
+                "alpha"
+            };
+            assert!(!directory.join("skills").join(other).exists());
+            if path == "skills/alpha" {
+                alpha_cache = Some(directory.join("skills/alpha/SKILL.md"));
+            }
+            sparse_paths.push(path);
+        } else {
+            assert!(directory.join("skills/alpha/SKILL.md").is_file());
+            assert!(directory.join("skills/beta/SKILL.md").is_file());
+            full += 1;
+        }
+    }
+    sparse_paths.sort();
+    assert_eq!(sparse_paths, ["skills/alpha", "skills/beta"]);
+    assert_eq!(full, 1);
+    assert_eq!(f.apply()["changes"].as_array().unwrap().len(), 0);
+
+    let agent = f.bin.join("codex");
+    fs::write(&agent, "#!/bin/sh\necho native-started\n").unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let offline = f.private.join("offline-repository");
+    fs::rename(&source, &offline).unwrap();
+    let started = f.run_loaded(&f.repo, &["start", "codex"]);
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(started.stdout, b"native-started\n");
+    let offline_apply = f.json(&f.private, &["--json", "apply"]);
+    assert!(offline_apply["warnings"]
+        .to_string()
+        .contains("Using local revision"));
+    assert_eq!(offline_apply["changes"].as_array().unwrap().len(), 0);
+
+    let cached_skill = alpha_cache.unwrap();
+    let original = fs::read(&cached_skill).unwrap();
+    fs::write(&cached_skill, "modified cache").unwrap();
+    assert!(!f.run_loaded(&f.repo, &["start", "codex"]).status.success());
+    assert_eq!(
+        f.run(&f.private, &["--json", "apply"]).status.code(),
+        Some(11)
+    );
+    fs::write(cached_skill, original).unwrap();
+
+    // A different sparse directory or ref cannot reuse another cached tree.
+    f.write_manifest(&manifest.replace("sparse: skills/alpha", "sparse: skills/missing"));
+    assert_eq!(
+        f.run(&f.private, &["--json", "apply"]).status.code(),
+        Some(11)
+    );
+    f.write_manifest(&manifest.replace("ref: HEAD, name: alpha", "ref: unknown, name: alpha"));
+    assert_eq!(
+        f.run(&f.private, &["--json", "apply"]).status.code(),
+        Some(11)
+    );
+    f.write_manifest(&manifest);
+    fs::rename(&offline, &source).unwrap();
+
+    fs::write(
+        source.join("skills/alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Updated alpha.\n---\nUpdated.\n",
+    )
+    .unwrap();
+    commit_fixture(&source);
+    assert_eq!(
+        f.run(&f.repo, &["--json", "doctor"]).status.code(),
+        Some(17)
+    );
+    f.apply();
+    assert!(
+        fs::read_to_string(f.repo.join(".agents/skills/alpha/SKILL.md"))
+            .unwrap()
+            .contains("Updated alpha")
+    );
+}
+
+#[test]
+fn sparse_skill_declarations_reject_unsafe_paths_and_non_git_sources() {
+    let f = Fixture::new(false);
+    let manifest = manifest_text(&f);
+    for (kind, source, sparse) in [
+        ("github", "acme/skills", "../escape"),
+        ("github", "acme/skills", "/absolute"),
+        ("github", "acme/skills", "skills//review"),
+        ("github", "acme/skills", "skills/.git"),
+        ("github", "acme/skills", "skills/../review"),
+        ("github", "acme/skills", ""),
+        ("local", "./skills", "skills/review"),
+        ("marketplace", "catalog", "skills/review"),
+    ] {
+        f.write_manifest(&manifest.replace("  paths:", &format!(
+            "  skills:\n    - {{type: {kind}, source: {source}, name: review, sparse: '{sparse}'}}\n  paths:"
+        )));
+        let error = agentenv::config::load(&f.private).unwrap_err();
+        assert!(
+            error.message.contains("Invalid sparse skill directory"),
+            "{}",
+            error.message
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sparse_skills_reject_missing_mismatched_and_linked_assets() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new(false);
+    let source = f.private.join("repository");
+    create_skill(&source.join("skills/review"), "review", "Review.");
+    fs::create_dir_all(source.join("skills/empty")).unwrap();
+    fs::write(source.join("skills/empty/README.md"), "No skill").unwrap();
+    fs::write(source.join("skills/review/asset"), "asset").unwrap();
+    symlink("../empty/README.md", source.join("skills/review/link")).unwrap();
+    symlink("review", source.join("skills/alias")).unwrap();
+    git_fixture(&source, &["init", "-q"]);
+    commit_fixture(&source);
+    let manifest = manifest_text(&f);
+    let url = format!("file://{}", source.display());
+
+    for (name, path) in [
+        ("review", "skills/missing"),
+        ("wrong-name", "skills/review"),
+        ("review", "skills/empty"),
+        ("review", "skills/alias"),
+        ("review", "skills/review"),
+    ] {
+        f.write_manifest(&manifest.replace("  paths:", &format!(
+            "  skills:\n    - {{type: remote, source: {url}, name: {name}, sparse: {path}}}\n  paths:"
+        )));
+        let result = f.run(
+            &f.private,
+            &["--json", "apply", "--target", f.repo.to_str().unwrap()],
+        );
+        assert_eq!(
+            result.status.code(),
+            Some(11),
+            "{name} {path}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(!f.repo.join("AGENTS.md").exists());
+        assert!(!f.repo.join(".agents/skills/review").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sparse_checkout_warns_when_server_ignores_blob_filter() {
+    let f = Fixture::new(false);
+    let source = f.private.join("repository");
+    create_skill(&source.join("skills/review"), "review", "Review.");
+    create_skill(&source.join("skills/other"), "other", "Other.");
+    git_fixture(&source, &["init", "-q"]);
+    git_fixture(&source, &["config", "uploadpack.allowFilter", "false"]);
+    commit_fixture(&source);
+    let commit = git_fixture(&source, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", source.display());
+    f.write_manifest(&manifest_text(&f).replace("  paths:", &format!(
+        "  skills:\n    - {{type: remote, source: {url}, ref: {commit}, name: review, sparse: skills/review}}\n  paths:"
+    )));
+    let result = f.apply();
+    assert!(
+        result["warnings"]
+            .to_string()
+            .contains("did not support blob filtering"),
+        "{result}"
+    );
+    assert!(f.repo.join(".agents/skills/review/SKILL.md").is_file());
+    assert_eq!(f.apply()["changes"].as_array().unwrap().len(), 0);
+}

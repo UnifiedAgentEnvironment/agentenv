@@ -391,12 +391,15 @@ skills:
   - type: remote
     source: https://github.com/github/awesome-copilot
     name: git-commit
+    sparse: skills/git-commit
   - type: local
     source: ./skills
     name: hello-world
 ```
 
 AgentEnv finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, at the repository root or configured path. Relative local sources resolve from `PROJECT_CONFIG_DIR`, so project configuration skills can live under `PROJECT_CONFIG_DIR/skills/`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants.
+
+For `github` and `remote` skills, optional `sparse` names the repository-relative directory containing `SKILL.md`. AgentEnv checks the declared name and copies its regular assets. Without `sparse`, AgentEnv searches the repository by name. Git requests blob filtering for sparse sources when supported and warns when the server ignores it. Local and Marketplace skills cannot set `sparse`.
 
 ## Private instruction templates
 

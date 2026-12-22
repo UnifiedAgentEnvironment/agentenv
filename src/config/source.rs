@@ -3,6 +3,21 @@ use crate::{err, home, Result};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+/// A Git sparse directory is a portable repository-relative path.
+pub(crate) fn safe_git_directory(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | ':' | '"'))
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.eq_ignore_ascii_case(".git")
+                && part.trim() == part
+        })
+}
+
 pub fn safe_relative(value: &str, label: &str) -> Result<PathBuf> {
     let path = Path::new(value);
     if value.is_empty()
