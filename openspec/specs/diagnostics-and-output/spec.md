@@ -91,8 +91,10 @@ Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL str
 
 - **WHEN** a process runs in console mode on a capable terminal
 - **THEN** the header and separator fit the terminal width and activity is appended to terminal history
-- **AND** an inset `Progress:` bar uses light-gray blocks and a right-aligned percentage with two spaces before the three-character number and a trailing `%`
-- **AND** a separator in the AgentEnv brand color precedes the footer with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
+- **AND** a `Progress:` bar starts at the same left edge as the current step and uses light-gray blocks and a right-aligned percentage with two spaces before the three-character number and a trailing `%`
+- **AND** when both completed blocks and the remaining line are visible, one blank cell separates them to prevent glyph overlap
+- **AND** the current `Step x/y: Phase › Task` and progress bar appear above the AgentEnv brand-colored separator, with at least two blank rows after the log and one blank row before the separator
+- **AND** workspace and configuration context appears below the separator
 - **AND** completion clears the fixed footer and leaves the output and summary visible without waiting for input
 
 #### Scenario: Read a completed operation in the full-screen view

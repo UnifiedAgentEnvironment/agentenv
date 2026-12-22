@@ -159,7 +159,9 @@ impl Level {
     }
 }
 
-const FOOTER_ROWS: u16 = 4;
+const LOG_PADDING: u16 = 2;
+const RULE_PADDING: u16 = 1;
+const FOOTER_ROWS: u16 = LOG_PADDING + 2 + RULE_PADDING + 2;
 
 pub(super) struct ConsoleProgress {
     output: Output,
@@ -305,6 +307,8 @@ impl ConsoleProgress {
             }
             let width = usize::from(columns);
             let top = rows - FOOTER_ROWS;
+            let step_row = top + LOG_PADDING;
+            let rule_row = step_row + 2 + RULE_PADDING;
             let stderr = self.output.stderr;
             let paint = |text: &str, tone| format::paint(text, tone, stderr);
             let percent = agentenv::progress::percentage(
@@ -321,14 +325,15 @@ impl ConsoleProgress {
                 self.output,
                 MoveUp(FOOTER_ROWS),
                 SavePosition,
-                MoveTo(0, top),
-                crossterm::style::Print(rule),
-                MoveTo(0, top + 1),
-                crossterm::style::Print(context),
-                MoveTo(0, top + 2),
+                Clear(ClearType::FromCursorDown),
+                MoveTo(0, step_row),
                 crossterm::style::Print(step),
-                MoveTo(0, top + 3),
+                MoveTo(0, step_row + 1),
                 crossterm::style::Print(bar),
+                MoveTo(0, rule_row),
+                crossterm::style::Print(rule),
+                MoveTo(0, rule_row + 1),
+                crossterm::style::Print(context),
                 RestorePosition
             )?;
             self.footer_visible = true;
@@ -379,25 +384,21 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 fn progress_bar(width: usize, percent: u16, stderr: bool) -> String {
-    let indent = 2.min(width / 2);
     let percent = percent.min(100);
     let count = format!("  {percent:>3}%");
-    let available = width.saturating_sub(2 * indent);
-    let bar_width = available.saturating_sub("Progress: ".len() + count.len());
+    let bar_width = width.saturating_sub("Progress: ".len() + count.len());
     if bar_width == 0 {
-        return format!(
-            "{}{}",
-            " ".repeat(indent),
-            fit(&format!("Progress:{count}"), available),
-        );
+        return fit(&format!("Progress:{count}"), width);
     }
     let filled = bar_width.saturating_mul(usize::from(percent)) / 100;
+    // Box-drawing glyphs can extend into the preceding cell in some fonts.
+    let gap = usize::from(filled > 0 && filled < bar_width);
     format!(
-        "{}{} {}{}{count}",
-        " ".repeat(indent),
+        "{} {}{}{}{count}",
         format::paint("Progress:", Tone::Brand, stderr),
         format::paint(&"█".repeat(filled), Tone::LightGray, stderr),
-        format::paint(&"─".repeat(bar_width - filled), Tone::Muted, stderr),
+        " ".repeat(gap),
+        format::paint(&"─".repeat(bar_width - filled - gap), Tone::Muted, stderr),
     )
 }
 
@@ -459,16 +460,18 @@ mod tests {
     }
 
     #[test]
-    fn progress_bar_is_inset_and_tracks_completed_steps() {
+    fn progress_bar_starts_at_the_left_edge_and_tracks_completed_steps() {
         for width in 0..100 {
             let bar = without_colors(&progress_bar(width, 50, false));
             assert!(Span::raw(&bar).width() <= width);
             if width >= 24 {
-                assert!(bar.starts_with("  Progress: "));
+                assert!(bar.starts_with("Progress: "));
                 assert!(bar.ends_with("   50%"));
-                assert_eq!(Span::raw(&bar).width(), width - 2);
+                assert_eq!(Span::raw(&bar).width(), width);
                 assert!(bar.contains('█'));
                 assert!(bar.contains('─'));
+                assert!(bar.contains("█ ─"));
+                assert!(!bar.contains("█─"));
             }
         }
         let empty = without_colors(&progress_bar(40, 0, false));
@@ -479,7 +482,7 @@ mod tests {
         for percent in [0, 1, 9, 10, 99, 100] {
             assert_eq!(
                 Span::raw(without_colors(&progress_bar(40, percent, false))).width(),
-                38
+                40
             );
         }
     }
