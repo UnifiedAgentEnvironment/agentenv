@@ -361,6 +361,48 @@ fn doctor(
             ),
         ],
     );
+    print!("{}", doctor_findings_summary(checks));
+}
+
+fn doctor_findings_summary(checks: &[Value]) -> String {
+    let mut output = format!(
+        "  {}\n",
+        format::paint("Findings summary", Tone::Strong, false)
+    );
+    let mut found = false;
+    for (status, marker, tone) in [
+        ("FAIL", "[ERROR]", Tone::Error),
+        ("INFO", "[INFO] ", Tone::Info),
+    ] {
+        for check in checks
+            .iter()
+            .filter(|check| check["status"].as_str() == Some(status))
+        {
+            found = true;
+            let id = check["id"].as_str().unwrap_or("?");
+            let mut lines = check["message"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty());
+            let message = lines.next().unwrap_or_default();
+            let continuation = if lines.next().is_some() {
+                " … (details above)"
+            } else {
+                ""
+            };
+            output.push_str(&format!(
+                "  {} {id} · {message}{continuation}\n",
+                format::paint(marker, tone, false)
+            ));
+        }
+    }
+    if !found {
+        output.push_str("  No errors or informational findings.\n");
+    }
+    output.push('\n');
+    agentenv::git_url::redact(&output)
 }
 
 pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
@@ -402,4 +444,36 @@ pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
         &fields,
         true,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_summary_lists_failures_and_info_compactly() {
+        let checks = [
+            json!({"status": "INFO", "id": "doctor.codex", "message": "Native doctor completed.\nLong report"}),
+            json!({"status": "PASS", "id": "passing", "message": "ok"}),
+            json!({"status": "SKIP", "id": "skipped", "message": "unavailable"}),
+            json!({"status": "FAIL", "id": "copy.AGENTS.md", "message": "Run agentenv apply."}),
+            json!({"status": "INFO", "id": "source", "message": "See https://user:secret@example.com/path"}),
+        ];
+        let summary = doctor_findings_summary(&checks);
+        assert!(summary.find("copy.AGENTS.md").unwrap() < summary.find("doctor.codex").unwrap());
+        assert!(summary.contains("Run agentenv apply."));
+        assert!(summary.contains("Native doctor completed. … (details above)"));
+        assert!(summary.contains("source"));
+        assert!(!summary.contains("Long report"));
+        assert!(!summary.contains("passing"));
+        assert!(!summary.contains("skipped"));
+        assert!(!summary.contains("secret"));
+    }
+
+    #[test]
+    fn doctor_summary_reports_no_findings() {
+        let summary =
+            doctor_findings_summary(&[json!({"status": "PASS"}), json!({"status": "SKIP"})]);
+        assert!(summary.contains("No errors or informational findings."));
+    }
 }

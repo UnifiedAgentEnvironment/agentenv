@@ -2080,6 +2080,36 @@ fn requested_plugin_version_reports_native_mismatch() {
     assert!(!native.join("plugins/frontend-react@native-market").exists());
 }
 
+#[test]
+fn doctor_summarizes_failed_and_informational_checks_after_counts() {
+    let f = Fixture::new(false);
+    f.apply();
+    fs::remove_file(f.repo.join("AGENTS.md")).unwrap();
+
+    let json = f.run(&f.repo, &["--json", "doctor"]);
+    assert_eq!(json.status.code(), Some(17));
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|check| check["status"] == "FAIL"));
+    assert!(checks.iter().any(|check| check["status"] == "INFO"));
+
+    let result = f.run(&f.repo, &["doctor", "--console"]);
+    assert_eq!(result.status.code(), Some(17));
+    let text = String::from_utf8_lossy(&result.stdout);
+    let title = text.rfind("Workspace needs attention").unwrap();
+    let counts = text[title..].find("Checks").unwrap() + title;
+    let (count_line, rest) = text[counts..].split_once('\n').unwrap();
+    assert!(count_line.contains("failed"), "{text}");
+    assert!(rest.starts_with("\n  Findings summary"), "{text}");
+    for check in checks {
+        let status = check["status"].as_str().unwrap();
+        if matches!(status, "FAIL" | "INFO") {
+            let id = check["id"].as_str().unwrap();
+            assert!(rest.contains(id), "Missing {id} in summary: {rest}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_accepts_unknown_claude_settings_but_rejects_invalid_json() {

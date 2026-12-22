@@ -147,6 +147,14 @@ A human-readable configuration error SHALL show `Project configuration error` in
 - **AND** it checks Marketplace and project-wide plugin state, resolved standalone skill identities, copied skill assets, generated instructions, and managed Claude settings
 - **AND** it includes the configured agents' native doctor output as informational diagnostics when their CLIs are available
 
+#### Scenario: Review findings at the end of the report
+
+- **WHEN** Doctor finishes its human-readable report
+- **THEN** a blank line after the check counts separates a findings summary listing every failed and informational check
+- **AND** each entry includes its check ID and message
+- **AND** multiline messages show their first nonempty line and refer to the detailed log
+- **AND** the summary indicates when there are no failed or informational checks
+
 Native doctor results SHALL be informational and SHALL NOT change the workspace
 doctor exit code or run during apply and start verification.
 
