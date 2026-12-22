@@ -1060,7 +1060,9 @@ pub fn apply_reporting(
         "Plan changes",
         "Plan changes to managed files, links and native hook settings",
     ))?;
-    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)?;
+    let mut planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)?;
+    let paths = crate::placeholders::RepositoryPaths::new(&config.root, &target)?;
+    paths.render_files(&mut planned)?;
     let native_plan =
         super::hook_settings::plan(&available, &target, &active_profiles, workspace, git)?;
     crate::runtime::preflight_hooks(&config, &target, &active_profiles)?;

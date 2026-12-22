@@ -2173,8 +2173,8 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
         "apiVersion: uae@v2\nid: base\nname: Base\nactivation: forced\n",
     )
     .unwrap();
-    fs::write(market.join("profiles/base/agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
-    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"env":{"AGENTENV_MARKET_PATH":"<PROJECT REPOSITORY DIR>","AGENTENV_MARKET_KEEP":"true"},"permissions":{"allow":["Read"]}}"#).unwrap();
+    fs::write(market.join("profiles/base/agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<AGENTENV_CONFIG_PATH>\"]\ntrust_level = \"trusted\"\n[projects.\"<AGENTENV_CODE_PATH>\"]\ntrust_level = \"trusted\"\n").unwrap();
+    fs::write(market.join("profiles/base/agents/claude-code/settings.json"), r#"{"env":{"AGENTENV_MARKET_PATH":"<AGENTENV_CODE_PATH>","AGENTENV_MARKET_KEEP":"true"},"permissions":{"allow":["Read"]}}"#).unwrap();
     let original = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentenv: true\n    plugins: false"));
     let codex = f.private.join(".agenthome/codex");
@@ -2324,12 +2324,12 @@ fn project_agent_settings_override_marketplaces_on_every_apply() {
     .unwrap();
     fs::write(
         &codex_template,
-        "[features]\nmode = 'project'\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = 'trusted'\n",
+        "[features]\nmode = 'project'\n[projects.\"<AGENTENV_CODE_PATH>\"]\ntrust_level = 'trusted'\n",
     )
     .unwrap();
     fs::write(
         &claude_template,
-        r#"{"permissions":{"allow":["Read"],"additionalDirectories":["<PROJECT CONFIG DIR>"]}}"#,
+        r#"{"permissions":{"allow":["Read"],"additionalDirectories":["<AGENTENV_CONFIG_PATH>"]}}"#,
     )
     .unwrap();
     f.write_manifest(&manifest_text(&f).replace(
@@ -3547,7 +3547,7 @@ fn single_checkout_derives_all_roots_without_origin() {
     f.write_manifest(&format!("projectLayout: single\n{single}"));
     fs::write(
         f.private.join(".agentenv/agents/codex/config.toml"),
-        "config_dir = \"<PROJECT CONFIG DIR>\"\ncode_dir = \"<PROJECT REPOSITORY DIR>\"\n",
+        "config_dir = \"<AGENTENV_CONFIG_PATH>\"\ncode_dir = \"<AGENTENV_CODE_PATH>\"\n",
     )
     .unwrap();
     let wrong = f.run(
@@ -5877,4 +5877,167 @@ fn sparse_checkout_warns_when_server_ignores_blob_filter() {
     );
     assert!(f.repo.join(".agents/skills/review/SKILL.md").is_file());
     assert_eq!(f.apply()["changes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn placeholders_render_in_managed_files_and_native_settings_without_changing_sources() {
+    let mut f = Fixture::new(false);
+    let config_dir = f.private.with_file_name("config space & é");
+    let code_dir = f.repo.with_file_name("code space & é");
+    fs::rename(&f.private, &config_dir).unwrap();
+    fs::rename(&f.repo, &code_dir).unwrap();
+    f.private = config_dir;
+    f.repo = code_dir;
+
+    let template = f.private.join(".agentenv/agents/AGENTS.md");
+    let codex = f.private.join(".agentenv/agents/codex/config.toml");
+    let claude = f.private.join(".agentenv/agents/claude-code/settings.json");
+    let market = f.private.join("market/.agentenv");
+    let profile = market.join("profiles/browser");
+    fs::create_dir_all(profile.join("assets")).unwrap();
+    fs::write(
+        market.join("marketplace.yaml"),
+        "apiVersion: uae@v2\nid: test-market\nprofiles: [browser]\n",
+    )
+    .unwrap();
+    fs::write(profile.join("profile.yaml"), "apiVersion: uae@v2\nid: browser\nname: Browser\nactivation: forced\nassets: [assets/data.json, assets/data.toml]\n").unwrap();
+    let instructions = "Profile: <AGENTENV_CODE_PATH> and <AGENTENV_CONFIG_PATH>\n";
+    fs::write(profile.join("instructions.md"), instructions).unwrap();
+    fs::write(
+        profile.join("assets/data.json"),
+        r#"{"<AGENTENV_CONFIG_PATH>":"<AGENTENV_CODE_PATH>"}"#,
+    )
+    .unwrap();
+    fs::write(
+        profile.join("assets/data.toml"),
+        "[paths.\"<AGENTENV_CODE_PATH>\"]\nconfig = \"<AGENTENV_CONFIG_PATH>\"\n",
+    )
+    .unwrap();
+    let source_md =
+        "Project: <AGENTENV_CONFIG_PATH> / <AGENTENV_CODE_PATH> / <AGENTENV_CONFIG_PATH>\n";
+    let source_toml = "[projects.\"<AGENTENV_CONFIG_PATH>\"]\ntrust_level = 'trusted'\n[projects.\"<AGENTENV_CODE_PATH>\"]\ntrust_level = 'trusted'\n";
+    let source_json = r#"{"<AGENTENV_CONFIG_PATH>":"<AGENTENV_CODE_PATH>"}"#;
+    fs::write(&template, source_md).unwrap();
+    fs::write(&codex, source_toml).unwrap();
+    fs::write(&claude, source_json).unwrap();
+    let manifest = fs::read_to_string(f.private.join(".agentenv/project.yaml")).unwrap();
+    f.write_manifest(&manifest.replace(
+        "marketplaces: []",
+        "marketplaces:\n  - {type: local, source: market, agentenv: true, plugins: false}",
+    ));
+    f.trust_and_select_forced_profiles();
+
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert!(preview["changes"].to_string().contains("AGENTS.md"));
+    assert!(preview["changes"]
+        .to_string()
+        .contains("Would merge codex project settings"));
+    assert!(!f.repo.join("AGENTS.md").exists());
+    assert!(!f.private.join(".agenthome").exists());
+
+    f.apply();
+    let config = agentenv::config::canonical(&f.private)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let code = agentenv::config::canonical(&f.repo)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let output = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(output.contains(&format!("Project: {config} / {code} / {config}")));
+    assert!(output.contains(&format!("Profile: {code} and {config}")));
+    let settings: Value = serde_json::from_slice(
+        &fs::read(f.private.join(".agenthome/claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settings[&config], code);
+    let settings: toml_edit::DocumentMut =
+        fs::read_to_string(f.private.join(".agenthome/codex/config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert_eq!(
+        settings["projects"][config.as_str()]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    assert_eq!(
+        settings["projects"][code.as_str()]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    let assets = fs::read_dir(f.repo.join(".agentenv/profile-assets"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("browser/assets");
+    let json: Value = serde_json::from_slice(&fs::read(assets.join("data.json")).unwrap()).unwrap();
+    assert_eq!(json[&config], code);
+    let toml: toml_edit::DocumentMut = fs::read_to_string(assets.join("data.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        toml["paths"][code.as_str()]["config"].as_str(),
+        Some(config.as_str())
+    );
+    assert_eq!(fs::read_to_string(&template).unwrap(), source_md);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), source_toml);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), source_json);
+    assert_eq!(
+        fs::read_to_string(profile.join("instructions.md")).unwrap(),
+        instructions
+    );
+
+    let tracked = [
+        f.repo.join("AGENTS.md"),
+        f.private.join(".agenthome/codex/config.toml"),
+        f.private.join(".agenthome/claude/settings.json"),
+        f.private
+            .join(".agenthome/claude/.agentenv/default-settings-keys.json"),
+        assets.join("data.json"),
+        assets.join("data.toml"),
+    ];
+    let snapshots: Vec<_> = tracked
+        .iter()
+        .map(|path| {
+            (
+                fs::read(path).unwrap(),
+                fs::metadata(path).unwrap().modified().unwrap(),
+            )
+        })
+        .collect();
+    let preview = f.json(&f.private, &["--json", "apply", "--dry-run"]);
+    assert!(!preview["changes"]
+        .to_string()
+        .contains("Would merge codex project settings"));
+    let repeated = f.json(&f.private, &["--json", "apply"]);
+    assert!(!repeated["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|change| change
+            .as_str()
+            .is_some_and(|text| text.starts_with("Copy "))));
+    for (path, (bytes, modified)) in tracked.iter().zip(snapshots) {
+        assert_eq!(fs::read(path).unwrap(), bytes, "{}", path.display());
+        assert_eq!(
+            fs::metadata(path).unwrap().modified().unwrap(),
+            modified,
+            "{}",
+            path.display()
+        );
+    }
 }

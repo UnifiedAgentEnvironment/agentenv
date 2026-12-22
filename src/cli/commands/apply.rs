@@ -289,7 +289,7 @@ fn reconcile(
                 marketplace.source
             ));
         }
-        changes.extend(runtime::preview_project_settings(config)?);
+        changes.extend(runtime::preview_defaults(&updated, config)?);
         changes.extend(runtime::preview_command_rules(&updated, config)?);
         changes.extend(runtime::preview_hooks(&updated, config)?);
         for native in ["codex", "claude"] {

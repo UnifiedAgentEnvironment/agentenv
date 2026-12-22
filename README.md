@@ -105,7 +105,15 @@ The activity log shows `WORK`, `DONE`, `WARN`, `ERROR`, and `INFO` in a fixed st
 
 A teammate with a fresh machine can run `agentenv apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentenv/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive apply from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the project lead's choices.
 
-A Marketplace profile can provide native settings under its own `agents/` directory. Apply merges settings from forced and root-selected profiles in Marketplace declaration and catalog order, then merges project settings with highest precedence. Path-only settings are skipped and reported because the agent home is shared. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in native settings for canonical paths. The target option is `--target`.
+A Marketplace profile can provide native settings under its own `agents/` directory. Apply merges settings from forced and root-selected profiles in Marketplace declaration and catalog order, then merges project settings with highest precedence. Path-only settings are skipped and reported because the agent home is shared. Use `<AGENTENV_CONFIG_PATH>` and `<AGENTENV_CODE_PATH>` for canonical paths in managed Markdown, JSON and TOML files, including profile instructions and native settings. The target option is `--target`.
+
+Apply expands `<AGENTENV_CONFIG_PATH>` to the canonical configuration
+repository path and `<AGENTENV_CODE_PATH>` to the canonical code checkout
+path. Single Repository uses the same path for both. Expansion applies to
+managed `.md`, `.json` and `.toml` outputs, including JSON and TOML keys.
+JSON and TOML paths are escaped for their format. Source files stay unchanged,
+and `apply --dry-run` plans the same rendered content without writing it.
+Other placeholders and environment variables remain unchanged.
 
 The config checkout can also provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. JSON objects and TOML tables merge recursively. Arrays and scalar values replace matching values, and unrelated keys are preserved.
 
@@ -129,7 +137,7 @@ AgentEnv 2.0 cannot load V1 configurations using `uae@v1`. Back up the project c
 
 ## Project layout and specification location
 
-Under **Project Settings → Information**, **Project Layout** defaults to **Dual Repository**. Choose **Single Repository** before the first save to make the config directory the target. For a single repository, run `agentenv apply PROJECT_CONFIG_DIR`. The code, configuration, and specification share that root, and the two agent settings placeholders expand to the same canonical path. The layout is read-only after saving. Single Repository projects and Dual Repository projects with a `local` source can use directories without Git. Apply warns and skips Git exclusions and Git hooks there while configuring the remaining files and agent settings.
+Under **Project Settings → Information**, **Project Layout** defaults to **Dual Repository**. Choose **Single Repository** before the first save to make the config directory the target. For a single repository, run `agentenv apply PROJECT_CONFIG_DIR`. The code, configuration, and specification share that root, and the two placeholders expand to the same canonical path. The layout is read-only after saving. Single Repository projects and Dual Repository projects with a `local` source can use directories without Git. Apply warns and skips Git exclusions and Git hooks there while configuring the remaining files and agent settings.
 
 For Dual Repository, set the source and target under **Repository**. **Specification → Specification Location** defaults to **Config** and can be set to **Code**. Arc42, ADR and Project paths are selected under the specification root. Project defaults to `docs/project` and is enabled for existing projects unless disabled. Spec-Driven offers **None**, **openspec**, and **spec-kit**. Its path is fixed to `openspec/` or `specs/`, with Spec Kit also using `.specify/` for tool metadata. `agentenv --json apply --dry-run` reports the layout and the planned work. Once applied, `doctor` checks the recorded layout, location, and target.
 
@@ -320,6 +328,27 @@ Before reconciliation, **Apply** and **Save & Apply** try to refresh the configu
 `apply` reads this file without asking again. It resolves active profiles and uses saved hook and rule selections. New items stay inactive until Config saves them. Removing trust invalidates automatic selections while preserving explicit choices for explicitly active profiles. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Apply reconciles managed plugins by selector and constraint. It removes deselected plugins, repairs missing installations and replaces incompatible versions using the native CLI. Unowned installations are preserved. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
 `forced` activates the profile at root when the Marketplace is trusted and AgentEnv is enabled. Both flags default to false. Review existing sources and save selections in Config when migrating from implicit activation. Changing a source, ref, or sparse selection in Config clears its trust and source-bound choices. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
+
+### Project-specific profile paths
+
+Select a profile at the directory where its instructions apply. The project
+chooses the directory in `project.paths`, for example
+
+```yaml
+project:
+  paths:
+    - path: qa/browser-tests
+      profiles:
+        - id: playwright@team-marketplace
+```
+
+A Playwright profile can instruct agents to work from the selected directory
+and inspect its `package.json`. The project can add details in
+`.agentenv/agents/paths/qa/browser-tests/AGENTS.md`. Native settings from
+profiles apply at the repository root only. Put project-specific native
+values in `.agentenv/agents/<agent-id>/config.toml` or `settings.json` to
+override profile defaults. Use `<AGENTENV_CODE_PATH>` when an absolute
+checkout path is required.
 
 ### Native hook configuration and trust
 

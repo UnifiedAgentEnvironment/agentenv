@@ -47,74 +47,6 @@ pub(super) fn write_settings(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn expanded(text: &str, config: &Config, repository: &Path) -> String {
-    // Both placeholders occur inside quoted TOML/JSON strings. Escape path separators
-    // so the resulting file remains valid on Windows as well.
-    let path = |value: &Path| {
-        let quoted =
-            serde_json::to_string(value.to_string_lossy().as_ref()).expect("path is serializable");
-        quoted[1..quoted.len() - 1].to_owned()
-    };
-    text.replace("<PROJECT CONFIG DIR>", &path(&config.root))
-        .replace("<PROJECT REPOSITORY DIR>", &path(repository))
-}
-
-fn expanded_settings(
-    text: &str,
-    agent: &str,
-    config: &Config,
-    repository: &Path,
-) -> Result<String> {
-    let expanded_text = expanded(text, config, repository);
-    if agent != "codex" || expanded_text.parse::<DocumentMut>().is_ok() {
-        return Ok(expanded_text);
-    }
-    // A single repository resolves both placeholders to the same table key.
-    // Merge those tables before expanding string values.
-    fn overlay(current: &mut Item, incoming: &Item) {
-        match (current.as_table_like_mut(), incoming.as_table_like()) {
-            (Some(current), Some(incoming)) => {
-                for (key, value) in incoming.iter() {
-                    if let Some(existing) = current.get_mut(key) {
-                        overlay(existing, value);
-                    } else {
-                        current.insert(key, value.clone());
-                    }
-                }
-            }
-            _ => *current = incoming.clone(),
-        }
-    }
-    fn expand_keys(item: &mut Item, config: &Config, repository: &Path) {
-        let Some(table) = item.as_table_like_mut() else {
-            return;
-        };
-        let keys = table
-            .iter()
-            .map(|(key, _)| key.to_owned())
-            .collect::<Vec<_>>();
-        for key in keys {
-            let Some(mut value) = table.remove(&key) else {
-                continue;
-            };
-            expand_keys(&mut value, config, repository);
-            let name = key
-                .replace("<PROJECT CONFIG DIR>", &config.root.to_string_lossy())
-                .replace("<PROJECT REPOSITORY DIR>", &repository.to_string_lossy());
-            if let Some(existing) = table.get_mut(&name) {
-                overlay(existing, &value);
-            } else {
-                table.insert(&name, value);
-            }
-        }
-    }
-    let mut document = text
-        .parse::<DocumentMut>()
-        .map_err(|e| err(11, format!("Invalid Codex settings: {e}")))?;
-    expand_keys(document.as_item_mut(), config, repository);
-    Ok(expanded(&document.to_string(), config, repository))
-}
-
 struct JsonPlan {
     before: Value,
     current: Value,
@@ -306,7 +238,7 @@ fn merge_json(
     key_marker: &Path,
     rules: &[CommandRule],
 ) -> Result<()> {
-    merge_json_with_hooks(destination, sources, key_marker, rules, None)
+    merge_json_with_hooks(destination, sources, key_marker, rules, None).map(|_| ())
 }
 
 fn merge_json_with_hooks(
@@ -315,7 +247,7 @@ fn merge_json_with_hooks(
     key_marker: &Path,
     rules: &[CommandRule],
     hooks: Option<&Groups>,
-) -> Result<()> {
+) -> Result<bool> {
     let JsonPlan {
         before,
         current,
@@ -359,10 +291,10 @@ fn merge_json_with_hooks(
         }
     }
     if !sources.is_empty() && (!keys.is_empty() || key_marker.exists()) {
-        writes.push((
-            key_marker.to_path_buf(),
-            serde_json::to_vec(&keys).map_err(|e| err(11, e.to_string()))?,
-        ));
+        let bytes = serde_json::to_vec(&keys).map_err(|e| err(11, e.to_string()))?;
+        if fs::read(key_marker).ok().as_deref() != Some(bytes.as_slice()) {
+            writes.push((key_marker.to_path_buf(), bytes));
+        }
     }
 
     // Snapshot ownership files before any write so a failed update can be retried.
@@ -425,10 +357,10 @@ fn merge_json_with_hooks(
         }
     }
 
-    Ok(())
+    Ok(!writes.is_empty())
 }
 
-fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<()> {
+fn plan_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<Option<String>> {
     fn overlay(current: &mut Item, incoming: &Item) {
         match (current.as_table_like_mut(), incoming.as_table_like()) {
             (Some(current), Some(incoming)) => {
@@ -461,10 +393,16 @@ fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<()> {
         overlay(current.as_item_mut(), incoming.as_item());
     }
     let merged = current.to_string();
-    if merged != original || !destination.exists() {
+    Ok((merged != original || !destination.exists()).then_some(merged))
+}
+
+fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<bool> {
+    if let Some(merged) = plan_toml(destination, sources)? {
         write_settings(destination, merged.as_bytes())?;
+        Ok(true)
+    } else {
+        Ok(false)
     }
-    Ok(())
 }
 
 fn settings_filename(agent_id: &str) -> &'static str {
@@ -473,21 +411,6 @@ fn settings_filename(agent_id: &str) -> &'static str {
     } else {
         "config.toml"
     }
-}
-
-pub fn preview_project_settings(config: &Config) -> Result<Vec<String>> {
-    let mut changes = Vec::new();
-    for agent_id in &config.manifest.agents {
-        if let Some((path, _)) =
-            read_agent_file(&config.root, agent_id, settings_filename(agent_id))?
-        {
-            changes.push(format!(
-                "Would merge {agent_id} project settings from {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(changes)
 }
 
 struct NativeDefaults {
@@ -507,6 +430,11 @@ fn collect_defaults(
         "codex"
     };
     let filename = settings_filename(agent_id);
+    let paths = crate::placeholders::RepositoryPaths::new(&config.root, repository)?;
+    let expand = |text: &str| -> Result<String> {
+        let bytes = paths.render(Path::new(filename), text.as_bytes())?;
+        String::from_utf8(bytes).map_err(|e| err(11, format!("Invalid {filename}: {e}")))
+    };
     let home = agent_home(agent, &config.root);
     let destination = home.join(filename);
     let mut sources = Vec::new();
@@ -545,10 +473,7 @@ fn collect_defaults(
             "profile {}@{}/agents/{agent_id}/{filename}",
             profile.profile.id, profile.profile.marketplace
         ));
-        sources.push((
-            label,
-            expanded_settings(text, agent_id, config, repository)?,
-        ));
+        sources.push((label, expand(text)?));
         changes.push(format!(
             "Applied {agent_id} settings from profile {} to {}",
             profile.profile.id,
@@ -561,12 +486,84 @@ fn collect_defaults(
             path.display(),
             destination.display()
         ));
-        sources.push((
-            path,
-            expanded_settings(&source, agent_id, config, repository)?,
-        ));
+        sources.push((path, expand(&source)?));
     }
     Ok(NativeDefaults { sources, changes })
+}
+
+/// Plan native settings using the same expanded sources and merge logic as Apply.
+pub fn preview_defaults(workspace: &Workspace, config: &Config) -> Result<Vec<String>> {
+    let repository = workspace
+        .target_root
+        .as_deref()
+        .ok_or_else(|| err(11, "Workspace has no target for settings preview."))?;
+    let mut changes = Vec::new();
+    for agent_id in &config.manifest.agents {
+        let native = if agent_id == "claude-code" {
+            "claude"
+        } else {
+            "codex"
+        };
+        if crate::find_executable(native).is_none() {
+            continue;
+        }
+        let defaults = collect_defaults(native, repository, config, &workspace.active_profiles)?;
+        changes.extend(
+            defaults
+                .changes
+                .into_iter()
+                .filter(|change| change.starts_with("Skipped ")),
+        );
+        let home = agent_home(native, &config.root);
+        let destination = home.join(settings_filename(agent_id));
+        let rules = command_rules::resolve(config, &workspace.active_profiles, agent_id).rules;
+        let changed = if native == "claude" {
+            let settings = profiles::ai_hook_settings(
+                config,
+                repository,
+                &workspace.active_profiles,
+                agent_id,
+            )?;
+            let desired = hook_settings::groups(settings.as_ref());
+            if !defaults.sources.is_empty()
+                || !rules.is_empty()
+                || native_rules::has_marker(&native_rules::claude_marker(&home))?
+                || !desired.is_empty()
+                || native_rules::has_marker(&hook_marker(&home))?
+            {
+                let plan = plan_json_with_hooks(
+                    &destination,
+                    &defaults.sources,
+                    &home.join(".agentenv/default-settings-keys.json"),
+                    &rules,
+                    Some(&desired),
+                )?;
+                plan.before != plan.current
+            } else {
+                false
+            }
+        } else if defaults.sources.is_empty() {
+            false
+        } else {
+            plan_toml(&destination, &defaults.sources)?.is_some()
+        };
+        if changed {
+            if let Some((source, _)) =
+                read_agent_file(&config.root, agent_id, settings_filename(agent_id))?
+            {
+                changes.push(format!(
+                    "Would merge {agent_id} project settings from {}",
+                    source.display()
+                ));
+            } else {
+                changes.push(format!(
+                    "Would update {agent_id} settings at {}",
+                    destination.display()
+                ));
+            }
+        }
+    }
+    Ok(changes)
 }
 
 pub(super) fn sync_defaults(
@@ -583,7 +580,7 @@ pub(super) fn sync_defaults(
     } else {
         "codex"
     }));
-    if agent == "claude" {
+    let changed = if agent == "claude" {
         let key_marker = home.join(".agentenv/default-settings-keys.json");
         let settings = profiles::ai_hook_settings(config, repository, active, "claude-code")?;
         let desired = hook_settings::groups(settings.as_ref());
@@ -593,15 +590,20 @@ pub(super) fn sync_defaults(
             || !desired.is_empty()
             || native_rules::has_marker(&hook_marker(&home))?
         {
-            merge_json_with_hooks(&destination, &sources, &key_marker, rules, Some(&desired))?;
+            merge_json_with_hooks(&destination, &sources, &key_marker, rules, Some(&desired))?
+        } else {
+            false
         }
     } else {
         native_rules::plan_codex(&home, rules)?;
-        if !sources.is_empty() {
-            merge_toml(&destination, &sources)?;
-        }
+        let changed = !sources.is_empty() && merge_toml(&destination, &sources)?;
         native_rules::sync_codex(&home, rules)?;
-    }
+        changed
+    };
+    let changes = changes
+        .into_iter()
+        .filter(|change| changed || change.starts_with("Skipped "))
+        .collect();
     Ok(changes)
 }
 
@@ -636,12 +638,6 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
             "codex"
         };
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
-        changes.extend(
-            collect_defaults(native, repository, config, &workspace.active_profiles)?
-                .changes
-                .into_iter()
-                .filter(|message| message.starts_with("Skipped ")),
-        );
         changes.extend(
             resolution
                 .activated_at_root
@@ -1284,18 +1280,5 @@ mod tests {
         assert!(result.is_err() && missing_result.is_err());
         assert_eq!(restored, original);
         assert!(!created);
-    }
-    #[test]
-    fn single_repository_expands_and_merges_project_tables() {
-        let root = tempfile::tempdir().unwrap();
-        let root = crate::config::canonical(root.path()).unwrap();
-        let manifest = "apiVersion: uae@v2\nid: demo\nname: Demo\nprojectLayout: single\nagents: [codex]\nmarketplaces: []\nproject:\n  specification: {type: openspec, path: openspec}\n  paths: []\n";
-        let config = crate::config::validate_text(&root, manifest).unwrap();
-        let source = "[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = 'trusted'\n[projects.\"<PROJECT REPOSITORY DIR>\"]\nother = true\n";
-        let text = expanded_settings(source, "codex", &config, &root).unwrap();
-        let document: DocumentMut = text.parse().unwrap();
-        let project = &document["projects"][root.to_str().unwrap()];
-        assert_eq!(project["trust_level"].as_str(), Some("trusted"));
-        assert_eq!(project["other"].as_bool(), Some(true));
     }
 }

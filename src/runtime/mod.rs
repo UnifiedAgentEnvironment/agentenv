@@ -10,8 +10,8 @@ pub(crate) use defaults::{codex_hooks_enabled, preflight_hooks};
 pub(crate) use doctor::agent_doctor;
 
 pub use defaults::{
-    claude_hooks_current, command_rules_current, preview_command_rules, preview_hooks,
-    preview_project_settings,
+    claude_hooks_current, command_rules_current, preview_command_rules, preview_defaults,
+    preview_hooks,
 };
 pub use home::{agent_home, claude_home_clean, ensure_home};
 pub use launch::{

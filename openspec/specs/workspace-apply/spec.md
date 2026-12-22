@@ -138,13 +138,41 @@ path.
 #### Scenario: Supplemental Markdown
 
 - **WHEN** enabled agent directories provide supplemental Markdown
-- **THEN** AgentEnv copies it byte for byte and reports conflicting copies
+- **THEN** AgentEnv copies it after expanding the supported repository placeholders and reports conflicting copies
 
 #### Scenario: Legacy private instructions
 
 - **WHEN** legacy project instruction files contain text absent from the shared source
 - **THEN** apply reports the paths and requests explicit migration before
   discarding their guidance
+
+### Requirement: Expand repository paths in managed outputs
+
+Apply SHALL replace every `<AGENTENV_CONFIG_PATH>` with the canonical absolute
+configuration repository path and every `<AGENTENV_CODE_PATH>` with the
+canonical absolute code repository path in managed Markdown, JSON and TOML
+outputs. It SHALL expand keys and values, escaping paths for the output
+format. Other placeholders and environment variables SHALL remain unchanged.
+Source files SHALL remain unchanged.
+
+#### Scenario: Render a single repository
+
+- **WHEN** configuration and code share a repository
+- **THEN** both placeholders resolve to the same canonical path
+- **AND** overlapping JSON objects and TOML tables are merged recursively
+
+#### Scenario: Render a dual repository
+
+- **WHEN** configuration and code use separate repositories
+- **THEN** each placeholder resolves to its respective canonical path
+- **AND** repeated occurrences in instructions, native settings and other
+  managed files are expanded
+
+#### Scenario: Preview and repeat Apply
+
+- **WHEN** a user runs `apply --dry-run` or repeats a successful Apply
+- **THEN** the preview compares the same rendered content without writing files
+- **AND** repeated Apply leaves unchanged outputs untouched
 
 ### Requirement: Record only machine-local checkout paths
 

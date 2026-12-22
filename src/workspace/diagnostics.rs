@@ -255,12 +255,12 @@ fn check_workspace(
     };
     enter_phase!(files);
     progress(Update::task("Compare desired state", "Compare managed copies, links, skill selections and native hook settings with their sources"))?;
-    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git).map_err(
-        |mut error| {
+    let mut planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)
+        .map_err(|mut error| {
             error.code = 17;
             error
-        },
-    )?;
+        })?;
+    crate::placeholders::RepositoryPaths::new(&config.root, target)?.render_files(&mut planned)?;
     match super::hook_settings::plan(&available, target, &active_profiles, workspace, git) {
         Ok(plan) => {
             let mut current = plan.ownership == workspace.hook_settings
