@@ -17,7 +17,9 @@ Path Configuration SHALL use a 40-character navigation column beside a details c
 - **WHEN** a user opens a path's Profiles or Skills
 - **THEN** Profiles reserves eight detail rows separated from the list by a blank row, shows ID and name together and leaves a blank row after the heading
 - **AND** Enter or Right on a profile replaces the list with hooks and command rules and shows the selected hook below
-- **AND** Skills combines global and scoped skills in one table with `[G]` or `[P]` in the Scope column and reserves 13 detail rows after a blank row
+- **AND** Skills combines global and scoped skills in one table with `[G]` or `[P]` in the Scope column and reserves 15 detail rows after a blank row
+- **AND** Skill Details always shows Type, Source, Ref, Sparse, and Name, displaying `-` for unset values
+- **AND** Sparse is editable for GitHub and remote skills and the details pane leaves room for the description
 
 #### Scenario: Expand path settings
 

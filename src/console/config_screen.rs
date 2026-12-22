@@ -1909,16 +1909,14 @@ fn is_marketplace_skill(yaml: &Value, skill: &PathSkillEntry) -> bool {
         == Some("marketplace")
 }
 
-fn skill_detail_fields(yaml: &Value, entry: &PathSkillEntry) -> &'static [&'static str] {
+const SKILL_DETAIL_FIELDS: [&str; 5] = ["type", "source", "ref", "sparse", "name"];
+
+fn skill_supports_sparse(yaml: &Value, entry: &PathSkillEntry) -> bool {
     let kind = skill_list_mut_ref(yaml, entry.scope)
         .and_then(|list| list.get(entry.index))
         .and_then(|skill| get(skill, "type"))
         .and_then(Value::as_str);
-    if matches!(kind, Some("github" | "remote")) {
-        &["type", "source", "ref", "sparse", "name"]
-    } else {
-        &["type", "source", "ref", "name"]
-    }
+    matches!(kind, Some("github" | "remote"))
 }
 
 fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
@@ -1926,11 +1924,13 @@ fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let rows = skill_detail_fields(yaml, entry)
+    let rows = SKILL_DETAIL_FIELDS
         .iter()
         .map(|field| {
             let value = get(skill, field)
-                .filter(|value| !value.is_null())
+                .filter(|value| {
+                    !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
+                })
                 .map(string)
                 .unwrap_or_else(|| "-".into());
             let label = match *field {
@@ -2300,7 +2300,7 @@ fn render_project_paths(
         [
             Constraint::Fill(1),
             Constraint::Length(1),
-            Constraint::Length(13),
+            Constraint::Length(15),
         ]
     } else {
         [
@@ -2618,7 +2618,13 @@ fn render_project_paths(
             .unwrap_or_default();
         let selected_skill = skills.get(skill_cursor);
         let detail_lines = if detail.is_empty() {
-            aligned_rows(&[("Type", "-"), ("Source", "-"), ("Ref", "-"), ("Name", "-")])
+            aligned_rows(&[
+                ("Type", "-"),
+                ("Source", "-"),
+                ("Ref", "-"),
+                ("Sparse", "-"),
+                ("Name", "-"),
+            ])
         } else {
             detail
         };
@@ -5900,7 +5906,7 @@ pub fn run(
                 KeyCode::Down if path_focus == 3 && path_field_cursor == 2 => {
                     let count = skills
                         .get(path_skill_cursor)
-                        .map_or(0, |skill| skill_detail_fields(&yaml, skill).len());
+                        .map_or(0, |_| SKILL_DETAIL_FIELDS.len());
                     path_skill_detail_cursor =
                         (path_skill_detail_cursor + 1).min(count.saturating_sub(1))
                 }
@@ -5985,8 +5991,12 @@ pub fn run(
                         .get(path_skill_cursor)
                         .filter(|skill| !skill.inherited)
                     {
-                        let fields = skill_detail_fields(&yaml, skill);
-                        let field = fields[path_skill_detail_cursor.min(fields.len() - 1)];
+                        let field = SKILL_DETAIL_FIELDS
+                            [path_skill_detail_cursor.min(SKILL_DETAIL_FIELDS.len() - 1)];
+                        if field == "sparse" && !skill_supports_sparse(&yaml, skill) {
+                            notice = "Sparse is available for GitHub and remote skills.".into();
+                            continue;
+                        }
                         if field == "type" {
                             let current = skill_list_mut_ref(&yaml, skill.scope)
                                 .and_then(|items| items.get(skill.index))
@@ -7181,10 +7191,7 @@ mod skill_display_tests {
         )
         .unwrap();
         let skill = &path_skill_entries(&yaml, None)[0];
-        assert_eq!(
-            skill_detail_fields(&yaml, skill),
-            &["type", "source", "ref", "sparse", "name"]
-        );
+        assert!(skill_supports_sparse(&yaml, skill));
         let form = InputForm::scalar(
             FormTarget::PathSkill(None, 0, "sparse".into()),
             "Sparse",
@@ -7210,6 +7217,32 @@ mod skill_display_tests {
             get(entry, "source").and_then(Value::as_str),
             Some("acme/skills")
         );
+        let skill = &path_skill_entries(&restored, None)[0];
+        assert!(skill_detail_rows(&restored, skill)[3].ends_with('-'));
+    }
+
+    #[test]
+    fn skill_details_always_show_ref_and_sparse() {
+        let yaml: Value = serde_yaml::from_str(
+            "project:\n  skills:\n    - {type: local, source: skills, name: local}\n    - {type: github, source: acme/skills, ref: main, sparse: skills/review, name: review}\n    - {type: remote, source: 'https://example.com/skills.git', ref: '', sparse: null, name: remote}\n    - {type: marketplace, source: catalog, name: catalog-skill}\n",
+        )
+        .unwrap();
+        let skills = path_skill_entries(&yaml, None);
+        for (index, skill) in skills.iter().enumerate() {
+            let rows = skill_detail_rows(&yaml, skill);
+            assert_eq!(rows.len(), 5);
+            assert!(rows[2].starts_with("Ref "));
+            assert!(rows[3].starts_with("Sparse "));
+            assert!(rows[4].starts_with("Name "));
+            assert_eq!(skill_supports_sparse(&yaml, skill), matches!(index, 1 | 2));
+            if index == 1 {
+                assert!(rows[2].ends_with("main"));
+                assert!(rows[3].ends_with("skills/review"));
+            } else {
+                assert!(rows[2].ends_with('-'));
+                assert!(rows[3].ends_with('-'));
+            }
+        }
     }
 
     #[test]
@@ -8270,6 +8303,52 @@ mod layout_design_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn skill_details_reserve_space_for_sparse_and_description() {
+        let yaml: Value = serde_yaml::from_str(
+            "project: {skills: [{type: local, source: skills, name: review}]}",
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_project_paths(
+                    frame,
+                    frame.area(),
+                    &yaml,
+                    Path::new("."),
+                    None,
+                    &[],
+                    &[],
+                    0,
+                    0,
+                    3,
+                    2,
+                    0,
+                    0,
+                    0,
+                    0,
+                    3,
+                    Some("First line\nSecond line\nThird line"),
+                    &BTreeMap::new(),
+                    &InspectorState::View,
+                    None,
+                );
+            })
+            .unwrap();
+        let rendered = screen(&terminal);
+        assert_eq!(
+            rendered
+                .lines()
+                .position(|line| line.contains("SKILL DETAILS")),
+            Some(18)
+        );
+        assert!(rendered
+            .lines()
+            .any(|line| line.contains("▸ Sparse") && line.trim_end().ends_with('-')));
+        assert!(rendered.contains("Third line"));
     }
 }
 
