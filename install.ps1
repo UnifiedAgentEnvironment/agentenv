@@ -223,6 +223,17 @@ try {
     } elseif ($InstallDir -notin @($env:PATH -split [regex]::Escape([string][System.IO.Path]::PathSeparator))) {
         $shellNote = "Add $InstallDir to PATH or open a new terminal"
     }
+
+    if ($operation -eq 'UPGRADE' -and -not $reportQuiet) {
+        try {
+            & $destination workspace migrate
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning 'Workspace migration needs attention. Run agentenv workspace migrate.'
+            }
+        } catch {
+            Write-Warning 'Workspace migration could not be checked. Run agentenv workspace migrate.'
+        }
+    }
     if (-not $NoShellIntegration) {
         $profilePath = $PROFILE.CurrentUserAllHosts
         if ((Test-Path -LiteralPath $profilePath) -and -not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {

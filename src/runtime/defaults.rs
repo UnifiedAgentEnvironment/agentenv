@@ -1,4 +1,4 @@
-use super::home::agent_home;
+use super::home::{agent_home, agent_state};
 use super::native_rules::{self, OwnedPermissions};
 use crate::command_rules::{self, CommandRule};
 use crate::config::{read_agent_file, Config};
@@ -6,11 +6,34 @@ use crate::hook_settings::{self, Groups};
 use crate::workspace::Workspace;
 use crate::{err, profiles, Result};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item};
+
+fn project_dir(agent: &str, repository: &Path) -> PathBuf {
+    repository.join(if agent == "claude" {
+        ".claude"
+    } else {
+        ".codex"
+    })
+}
+
+fn ensure_project_dir(agent: &str, repository: &Path) -> Result<PathBuf> {
+    let directory = project_dir(agent, repository);
+    crate::workspace::validate_parent(&directory.join("settings"), repository)?;
+    if !directory.exists() {
+        fs::create_dir(&directory).map_err(|error| {
+            err(
+                11,
+                format!("Cannot create {}: {error}", directory.display()),
+            )
+        })?;
+    }
+    Ok(directory)
+}
 
 pub(super) fn regular_destination(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
@@ -360,22 +383,22 @@ fn merge_json_with_hooks(
     Ok(!writes.is_empty())
 }
 
-fn plan_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<Option<String>> {
-    fn overlay(current: &mut Item, incoming: &Item) {
-        match (current.as_table_like_mut(), incoming.as_table_like()) {
-            (Some(current), Some(incoming)) => {
-                for (key, value) in incoming.iter() {
-                    if let Some(existing) = current.get_mut(key) {
-                        overlay(existing, value);
-                    } else {
-                        current.insert(key, value.clone());
-                    }
+fn overlay_toml(current: &mut Item, incoming: &Item) {
+    match (current.as_table_like_mut(), incoming.as_table_like()) {
+        (Some(current), Some(incoming)) => {
+            for (key, value) in incoming.iter() {
+                if let Some(existing) = current.get_mut(key) {
+                    overlay_toml(existing, value);
+                } else {
+                    current.insert(key, value.clone());
                 }
             }
-            _ => *current = incoming.clone(),
         }
+        _ => *current = incoming.clone(),
     }
+}
 
+fn plan_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<Option<String>> {
     regular_destination(destination)?;
     let original = if destination.exists() {
         fs::read_to_string(destination)
@@ -390,7 +413,7 @@ fn plan_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<Option
         let incoming: DocumentMut = text
             .parse()
             .map_err(|e| err(11, format!("Invalid {}: {e}", path.display())))?;
-        overlay(current.as_item_mut(), incoming.as_item());
+        overlay_toml(current.as_item_mut(), incoming.as_item());
     }
     let merged = current.to_string();
     Ok((merged != original || !destination.exists()).then_some(merged))
@@ -403,6 +426,471 @@ fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<bool>
     } else {
         Ok(false)
     }
+}
+
+fn overlay_json(current: &mut Value, incoming: Value) {
+    match (current, incoming) {
+        (Value::Object(current), Value::Object(incoming)) => {
+            for (key, value) in incoming {
+                overlay_json(current.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (current, incoming) => *current = incoming,
+    }
+}
+
+fn merge_migrated_claude(previous: &mut Value, current: Value, path: &Path) -> Result<()> {
+    let hooks = previous.get("hooks").cloned();
+    overlay_json(previous, current);
+    if let Some(hooks) = hooks {
+        let events = hooks.as_object().ok_or_else(|| {
+            err(
+                11,
+                format!("Claude hooks in {} must be an object", path.display()),
+            )
+        })?;
+        let target = previous
+            .as_object_mut()
+            .and_then(|object| {
+                object
+                    .entry("hooks")
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+            })
+            .ok_or_else(|| err(11, "Claude hooks must be an object"))?;
+        for (event, groups) in events {
+            let groups = groups
+                .as_array()
+                .ok_or_else(|| err(11, format!("Claude {event} hooks must be an array")))?;
+            let target = target
+                .entry(event.clone())
+                .or_insert_with(|| serde_json::json!([]))
+                .as_array_mut()
+                .ok_or_else(|| err(11, format!("Claude {event} hooks must be an array")))?;
+            for group in groups {
+                if !target.contains(group) {
+                    target.push(group.clone());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn legacy_settings_present(config: &Config) -> bool {
+    [("codex", "config.toml"), ("claude", "settings.json")]
+        .iter()
+        .any(|(agent, file)| agent_home(agent, &config.root).join(file).exists())
+        || native_rules::legacy_codex_rules(&agent_home("codex", &config.root))
+            .is_ok_and(|rules| rules.is_some())
+        || [
+            "command-rules.json",
+            "default-settings-keys.json",
+            "hooks.json",
+        ]
+        .iter()
+        .any(|name| {
+            agent_home("claude", &config.root)
+                .join(".agentenv")
+                .join(name)
+                .exists()
+        })
+        || config
+            .root
+            .join(".agentenv/.homedirs/.git-exclusions.json")
+            .exists()
+        || ["codex", "claude"].iter().any(|agent| {
+            let state = agent_home(agent, &config.root).join(".agentenv");
+            [
+                "plugins.json",
+                "marketplaces.json",
+                "marketplace-intent.json",
+            ]
+            .iter()
+            .any(|name| state.join(name).exists())
+        })
+}
+
+fn legacy_settings_preview(config: &Config, repository: &Path) -> Result<Vec<String>> {
+    let mut changes = Vec::new();
+    for (old, new) in [
+        (".agenthome", ".agentenv/.homedirs"),
+        (".agentenv-state", ".agentenv/.states"),
+        (".agentenv-states", ".agentenv/.states"),
+    ] {
+        if fs::symlink_metadata(config.root.join(old)).is_ok() {
+            changes.push(format!(
+                "Would move {} to {}",
+                config.root.join(old).display(),
+                config.root.join(new).display()
+            ));
+        }
+    }
+    for (agent, filename) in [("codex", "config.toml"), ("claude", "settings.json")] {
+        let legacy = agent_home(agent, &config.root).join(filename);
+        crate::workspace::validate_parent(&legacy, &config.root)?;
+        regular_destination(&legacy)?;
+        if legacy.exists() {
+            changes.push(format!(
+                "Would move {} to {} and retain a migration backup",
+                legacy.display(),
+                project_dir(agent, repository).join(filename).display()
+            ));
+        }
+    }
+    let rules = agent_home("codex", &config.root).join("rules/agentenv-managed.rules");
+    crate::workspace::validate_parent(&rules, &config.root)?;
+    if native_rules::legacy_codex_rules(&agent_home("codex", &config.root))?.is_some() {
+        changes.push(format!(
+            "Would move {} to the project Codex rules",
+            rules.display()
+        ));
+    }
+    let legacy_claude = agent_home("claude", &config.root).join(".agentenv");
+    if [
+        "command-rules.json",
+        "default-settings-keys.json",
+        "hooks.json",
+    ]
+    .iter()
+    .any(|name| legacy_claude.join(name).exists())
+    {
+        changes
+            .push("Would move legacy Claude ownership records to the project configuration".into());
+    }
+    if config
+        .root
+        .join(".agentenv/.homedirs/.git-exclusions.json")
+        .exists()
+        || ["codex", "claude"].iter().any(|agent| {
+            let state = agent_home(agent, &config.root).join(".agentenv");
+            [
+                "plugins.json",
+                "marketplaces.json",
+                "marketplace-intent.json",
+            ]
+            .iter()
+            .any(|name| state.join(name).exists())
+        })
+    {
+        changes.push("Would move legacy AgentEnv ownership records to .agentenv/.states".into());
+    }
+    Ok(changes)
+}
+
+const CODEX_SESSION_KEYS: &[&str] = &[
+    "projects",
+    "openai_base_url",
+    "chatgpt_base_url",
+    "apps_mcp_product_sku",
+    "model_provider",
+    "model_providers",
+    "notify",
+    "profile",
+    "profiles",
+    "experimental_realtime_ws_base_url",
+    "otel",
+];
+
+fn overlay_session_keys(values: &mut DocumentMut, path: &Path, text: &str) -> Result<()> {
+    let document = text
+        .parse::<DocumentMut>()
+        .map_err(|error| err(11, format!("Invalid {}: {error}", path.display())))?;
+    for &key in CODEX_SESSION_KEYS {
+        if let Some(item) = document.get(key) {
+            if let Some(existing) = values.get_mut(key) {
+                overlay_toml(existing, item);
+            } else {
+                values.as_table_mut().insert(key, item.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Codex reads these options only from the user or session layer. Supply the
+/// configured project values for this invocation without writing its home.
+pub(crate) fn codex_session_overrides(
+    config: &Config,
+    repository: &Path,
+    active: &[profiles::ActiveProfile],
+) -> Result<Vec<String>> {
+    let defaults = collect_defaults("codex", repository, config, active)?;
+    let mut values = DocumentMut::new();
+    // Preserve user-layer options from a migrated home only while the backup
+    // still matches the record in the private configuration checkout.
+    let digest_path = agent_state("codex", &config.root).join("legacy-config.sha256");
+    crate::workspace::validate_parent(&digest_path, &config.root)?;
+    regular_destination(&digest_path)?;
+    if digest_path.exists() {
+        let backup = project_dir("codex", repository).join(".agentenv/legacy-config.toml");
+        crate::workspace::validate_parent(&backup, repository)?;
+        regular_destination(&backup)?;
+        let bytes = fs::read(&backup)
+            .map_err(|error| err(11, format!("Cannot read {}: {error}", backup.display())))?;
+        let expected =
+            fs::read_to_string(&digest_path).map_err(|error| err(11, error.to_string()))?;
+        if format!("{:x}", Sha256::digest(&bytes)) != expected {
+            return Err(err(11, format!("Migration backup {} changed. Review it and move desired Codex settings to the project template.", backup.display())));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|error| err(11, error.to_string()))?;
+        overlay_session_keys(&mut values, &backup, text)?;
+    }
+    for (path, text) in defaults.sources {
+        overlay_session_keys(&mut values, &path, &text)?;
+    }
+    values
+        .as_table()
+        .iter()
+        .map(|(key, item)| {
+            let value = item
+                .clone()
+                .into_value()
+                .map_err(|_| err(11, format!("Cannot render Codex setting {key}")))?;
+            Ok(format!("{key}={value}"))
+        })
+        .collect()
+}
+
+/// Move the old managed settings into the checkout before reconciling new settings.
+/// Keep the original in the project for recovery if an existing file has conflicting values.
+pub(crate) fn migrate_legacy_settings(config: &Config, repository: &Path) -> Result<Vec<String>> {
+    let mut changes = Vec::new();
+    for (agent, filename, backup_name) in [
+        ("codex", "config.toml", "legacy-config.toml"),
+        ("claude", "settings.json", "legacy-settings.json"),
+    ] {
+        let legacy_home = agent_home(agent, &config.root);
+        let legacy = legacy_home.join(filename);
+        crate::workspace::validate_parent(&legacy, &config.root)?;
+        regular_destination(&legacy)?;
+        if !legacy.exists() {
+            continue;
+        }
+        let bytes = fs::read(&legacy)
+            .map_err(|error| err(11, format!("Cannot read {}: {error}", legacy.display())))?;
+        let directory = ensure_project_dir(agent, repository)?;
+        let state = directory.join(".agentenv");
+        crate::workspace::validate_parent(&state.join(backup_name), repository)?;
+        if !state.exists() {
+            fs::create_dir(&state)
+                .map_err(|error| err(11, format!("Cannot create {}: {error}", state.display())))?;
+        }
+        let backup = state.join(backup_name);
+        regular_destination(&backup)?;
+        if backup.exists() {
+            if fs::read(&backup).map_err(|error| err(11, error.to_string()))? != bytes {
+                return Err(err(
+                    11,
+                    format!(
+                        "Existing migration backup {} differs from {}. Review both files.",
+                        backup.display(),
+                        legacy.display()
+                    ),
+                ));
+            }
+        } else {
+            write_settings(&backup, &bytes)?;
+        }
+        if agent == "codex" {
+            let digest_path = agent_state("codex", &config.root).join("legacy-config.sha256");
+            crate::workspace::validate_parent(&digest_path, &config.root)?;
+            regular_destination(&digest_path)?;
+            let digest = format!("{:x}", Sha256::digest(&bytes));
+            if digest_path.exists()
+                && fs::read_to_string(&digest_path).map_err(|error| err(11, error.to_string()))?
+                    != digest
+            {
+                return Err(err(
+                    11,
+                    format!("Conflicting migration record {}.", digest_path.display()),
+                ));
+            }
+            write_settings(&digest_path, digest.as_bytes())?;
+        }
+        let destination = directory.join(filename);
+        regular_destination(&destination)?;
+        if agent == "codex" {
+            let legacy_text =
+                String::from_utf8(bytes).map_err(|error| err(11, error.to_string()))?;
+            let mut sources = vec![(legacy.clone(), legacy_text)];
+            if destination.exists() {
+                sources.push((
+                    destination.clone(),
+                    fs::read_to_string(&destination).map_err(|error| err(11, error.to_string()))?,
+                ));
+            }
+            merge_toml(&destination, &sources)?;
+        } else {
+            let mut previous: Value = serde_json::from_slice(&bytes)
+                .map_err(|error| err(11, format!("Invalid {}: {error}", legacy.display())))?;
+            let old_hooks = read_hooks(&legacy_home)?;
+            if !old_hooks.is_empty() {
+                (previous, _) = hook_settings::reconcile_claude(
+                    &legacy,
+                    &previous,
+                    &old_hooks,
+                    &Groups::new(),
+                )?;
+            }
+            if !previous.is_object() {
+                return Err(err(
+                    11,
+                    format!("{} must contain a JSON object", legacy.display()),
+                ));
+            }
+            if destination.exists() {
+                let current: Value = serde_json::from_slice(
+                    &fs::read(&destination).map_err(|error| err(11, error.to_string()))?,
+                )
+                .map_err(|error| err(11, format!("Invalid {}: {error}", destination.display())))?;
+                merge_migrated_claude(&mut previous, current, &legacy)?;
+            }
+            write_settings(
+                &destination,
+                &serde_json::to_vec_pretty(&previous)
+                    .map_err(|error| err(11, error.to_string()))?,
+            )?;
+            for name in ["command-rules.json", "default-settings-keys.json"] {
+                let source = legacy_home.join(".agentenv").join(name);
+                regular_destination(&source)?;
+                if source.exists() {
+                    let target = state.join(name);
+                    regular_destination(&target)?;
+                    let data = fs::read(&source).map_err(|error| err(11, error.to_string()))?;
+                    if target.exists()
+                        && fs::read(&target).map_err(|error| err(11, error.to_string()))? != data
+                    {
+                        return Err(err(
+                            11,
+                            format!(
+                                "Conflicting ownership records {} and {}",
+                                source.display(),
+                                target.display()
+                            ),
+                        ));
+                    }
+                    if !target.exists() {
+                        write_settings(&target, &data)?;
+                    }
+                }
+            }
+        }
+        fs::remove_file(&legacy).map_err(|error| {
+            err(
+                11,
+                format!("Cannot remove migrated {}: {error}", legacy.display()),
+            )
+        })?;
+        changes.push(format!(
+            "Moved {} to {}",
+            legacy.display(),
+            destination.display()
+        ));
+        if agent == "claude" {
+            for name in [
+                "command-rules.json",
+                "default-settings-keys.json",
+                "hooks.json",
+            ] {
+                let source = legacy_home.join(".agentenv").join(name);
+                regular_destination(&source)?;
+                if source.exists() {
+                    fs::remove_file(&source).map_err(|error| {
+                        err(11, format!("Cannot remove {}: {error}", source.display()))
+                    })?;
+                }
+            }
+        }
+    }
+    // Older homes may contain ownership records even if settings.json is gone.
+    let legacy_claude = agent_home("claude", &config.root).join(".agentenv");
+    for name in [
+        "command-rules.json",
+        "default-settings-keys.json",
+        "hooks.json",
+    ] {
+        let source = legacy_claude.join(name);
+        crate::workspace::validate_parent(&source, &config.root)?;
+        regular_destination(&source)?;
+        if !source.exists() {
+            continue;
+        }
+        let directory = ensure_project_dir("claude", repository)?.join(".agentenv");
+        crate::workspace::validate_parent(&directory.join(name), repository)?;
+        if !directory.exists() {
+            fs::create_dir(&directory).map_err(|error| err(11, error.to_string()))?;
+        }
+        let destination = directory.join(name);
+        regular_destination(&destination)?;
+        let bytes = fs::read(&source).map_err(|error| err(11, error.to_string()))?;
+        if destination.exists() {
+            if fs::read(&destination).map_err(|error| err(11, error.to_string()))? != bytes {
+                return Err(err(
+                    11,
+                    format!(
+                        "Conflicting ownership records {} and {}",
+                        source.display(),
+                        destination.display()
+                    ),
+                ));
+            }
+        } else {
+            write_settings(&destination, &bytes)?;
+        }
+        fs::remove_file(&source)
+            .map_err(|error| err(11, format!("Cannot remove {}: {error}", source.display())))?;
+        changes.push(format!(
+            "Moved {} to {}",
+            source.display(),
+            destination.display()
+        ));
+    }
+    let home = agent_home("codex", &config.root);
+    crate::workspace::validate_parent(&home.join("rules/agentenv-managed.rules"), &config.root)?;
+    if let Some(content) = native_rules::legacy_codex_rules(&home)? {
+        let old_path = home.join("rules/agentenv-managed.rules");
+        let project = ensure_project_dir("codex", repository)?;
+        let target = native_rules::plan_codex(&project, &[])?;
+        if target
+            .original
+            .as_ref()
+            .is_some_and(|existing| existing != &content)
+        {
+            let state = project.join(".agentenv");
+            let backup = state.join("legacy-managed.rules");
+            crate::workspace::validate_parent(&backup, repository)?;
+            if !state.exists() {
+                fs::create_dir(&state).map_err(|error| err(11, error.to_string()))?;
+            }
+            regular_destination(&backup)?;
+            if backup.exists() {
+                if fs::read(&backup).map_err(|error| err(11, error.to_string()))?
+                    != content.as_bytes()
+                {
+                    return Err(err(
+                        11,
+                        format!("Conflicting migration backup {}.", backup.display()),
+                    ));
+                }
+            } else {
+                write_settings(&backup, content.as_bytes())?;
+            }
+        } else if target.original.is_none() {
+            let directory = project.join("rules");
+            if !directory.exists() {
+                fs::create_dir(&directory).map_err(|error| err(11, error.to_string()))?;
+            }
+            write_settings(&target.path, content.as_bytes())?;
+        }
+        fs::remove_file(&old_path)
+            .map_err(|error| err(11, format!("Cannot remove {}: {error}", old_path.display())))?;
+        changes.push(format!(
+            "Moved managed Codex rules to {}",
+            target.path.display()
+        ));
+    }
+    Ok(changes)
 }
 
 fn settings_filename(agent_id: &str) -> &'static str {
@@ -435,8 +923,7 @@ fn collect_defaults(
         let bytes = paths.render(Path::new(filename), text.as_bytes())?;
         String::from_utf8(bytes).map_err(|e| err(11, format!("Invalid {filename}: {e}")))
     };
-    let home = agent_home(agent, &config.root);
-    let destination = home.join(filename);
+    let destination = project_dir(agent, repository).join(filename);
     let mut sources = Vec::new();
     let mut changes = Vec::new();
     let mut ordered = active.iter().collect::<Vec<_>>();
@@ -497,7 +984,7 @@ pub fn preview_defaults(workspace: &Workspace, config: &Config) -> Result<Vec<St
         .target_root
         .as_deref()
         .ok_or_else(|| err(11, "Workspace has no target for settings preview."))?;
-    let mut changes = Vec::new();
+    let mut changes = legacy_settings_preview(config, repository)?;
     for agent_id in &config.manifest.agents {
         let native = if agent_id == "claude-code" {
             "claude"
@@ -514,7 +1001,7 @@ pub fn preview_defaults(workspace: &Workspace, config: &Config) -> Result<Vec<St
                 .into_iter()
                 .filter(|change| change.starts_with("Skipped ")),
         );
-        let home = agent_home(native, &config.root);
+        let home = project_dir(native, repository);
         let destination = home.join(settings_filename(agent_id));
         let rules = command_rules::resolve(config, &workspace.active_profiles, agent_id).rules;
         let changed = if native == "claude" {
@@ -574,7 +1061,7 @@ pub(super) fn sync_defaults(
     active: &[profiles::ActiveProfile],
 ) -> Result<Vec<String>> {
     let NativeDefaults { sources, changes } = collect_defaults(agent, repository, config, active)?;
-    let home = agent_home(agent, &config.root);
+    let home = ensure_project_dir(agent, repository)?;
     let destination = home.join(settings_filename(if agent == "claude" {
         "claude-code"
     } else {
@@ -656,7 +1143,7 @@ pub fn preview_command_rules(workspace: &Workspace, config: &Config) -> Result<V
             ));
             continue;
         }
-        let home = agent_home(native, &config.root);
+        let home = project_dir(native, repository);
         if native == "claude" {
             if resolution.rules.is_empty()
                 && !native_rules::has_marker(&native_rules::claude_marker(&home))?
@@ -756,17 +1243,7 @@ pub(crate) fn codex_hooks_enabled(
         return Ok(true);
     }
     let states = hook_settings::codex_states(&root.join(".codex/hooks.json"), settings.as_ref())?;
-    let home = agent_home("codex", &config.root);
-    let home_path = home.join("config.toml");
-    crate::workspace::validate_parent(&home_path, &config.root)?;
-    regular_destination(&home_path)?;
     let mut enabled = true;
-    if home_path.exists() {
-        let text = fs::read_to_string(&home_path)
-            .map_err(|e| err(11, format!("Cannot read {}: {e}", home_path.display())))?;
-        enabled = codex_feature_value(&text, &home_path)?.unwrap_or(enabled);
-        hook_settings::reconcile_codex(&home_path, &text, &Default::default(), &states)?;
-    }
     for (path, text) in collect_defaults("codex", root, config, active)?.sources {
         enabled = codex_feature_value(&text, &path)?.unwrap_or(enabled);
         hook_settings::reconcile_codex(&path, &text, &Default::default(), &states)?;
@@ -817,8 +1294,8 @@ pub(crate) fn validate_hook_launch(
                     let sources = inline
                         .or_else(|| iter.next().map(String::as_str))
                         .ok_or_else(|| blocker(flag))?;
-                    if sources != "user" {
-                        return Err(blocker("--setting-sources must remain user"));
+                    if sources != "project" {
+                        return Err(blocker("--setting-sources must remain project"));
                     }
                 }
                 "--settings" => {
@@ -902,13 +1379,13 @@ pub(crate) fn preflight_hooks(
     {
         return Err(err(11, "Codex features.hooks=false prevents configured hooks from running. Enable hooks before applying."));
     }
-    let home = agent_home("claude", &config.root);
+    let home = project_dir("claude", root);
     if config.manifest.agents.iter().any(|a| a == "claude-code")
         && crate::find_executable("claude").is_some()
     {
         let settings = profiles::ai_hook_settings(config, root, active, "claude-code")?;
         let desired = hook_settings::groups(settings.as_ref());
-        crate::workspace::validate_parent(&home.join(".agentenv/hooks.json"), &config.root)?;
+        crate::workspace::validate_parent(&home.join(".agentenv/hooks.json"), root)?;
         if !desired.is_empty() || native_rules::has_marker(&hook_marker(&home))? {
             let NativeDefaults { sources, .. } = collect_defaults("claude", root, config, active)?;
             let rules = command_rules::resolve(config, active, "claude-code").rules;
@@ -921,15 +1398,15 @@ pub(crate) fn preflight_hooks(
             )?;
         }
     } else if !config.manifest.agents.iter().any(|a| a == "claude-code") {
-        claude_cleanup_plan(config)?;
+        claude_cleanup_plan(root)?;
     }
     Ok(())
 }
 
-fn claude_cleanup_plan(config: &Config) -> Result<Option<(PathBuf, Vec<u8>, Value)>> {
-    let home = agent_home("claude", &config.root);
+fn claude_cleanup_plan(root: &Path) -> Result<Option<(PathBuf, Vec<u8>, Value)>> {
+    let home = project_dir("claude", root);
     let marker = hook_marker(&home);
-    crate::workspace::validate_parent(&marker, &config.root)?;
+    crate::workspace::validate_parent(&marker, root)?;
     let prior = read_hooks(&home)?;
     if prior.is_empty() {
         return Ok(None);
@@ -944,8 +1421,8 @@ fn claude_cleanup_plan(config: &Config) -> Result<Option<(PathBuf, Vec<u8>, Valu
     Ok(Some((path, bytes, next)))
 }
 
-pub(crate) fn cleanup_claude_hooks(config: &Config) -> Result<()> {
-    let Some((path, original, next)) = claude_cleanup_plan(config)? else {
+pub(crate) fn cleanup_claude_hooks(root: &Path) -> Result<()> {
+    let Some((path, original, next)) = claude_cleanup_plan(root)? else {
         return Ok(());
     };
     let marker = hook_marker(path.parent().unwrap());
@@ -974,7 +1451,7 @@ fn claude_hook_plan(workspace: &Workspace, config: &Config) -> Result<(bool, Pat
     let settings =
         profiles::ai_hook_settings(config, root, &workspace.active_profiles, "claude-code")?;
     let desired = hook_settings::groups(settings.as_ref());
-    let home = agent_home("claude", &config.root);
+    let home = project_dir("claude", root);
     let path = home.join("settings.json");
     regular_destination(&path)?;
     let original: Value = if path.exists() {
@@ -1021,7 +1498,6 @@ pub fn preview_hooks(workspace: &Workspace, config: &Config) -> Result<Vec<Strin
 pub(crate) fn codex_hook_override(
     workspace: &Workspace,
     config: &Config,
-    home: &Path,
 ) -> Result<Option<String>> {
     let Some(root) = workspace.target_root.as_deref() else {
         return Ok(None);
@@ -1031,7 +1507,7 @@ pub(crate) fn codex_hook_override(
     if desired.is_empty() {
         return Ok(None);
     }
-    let path = home.join("config.toml");
+    let path = project_dir("codex", root).join("config.toml");
     regular_destination(&path)?;
     if path.exists() {
         let original = fs::read_to_string(&path)
@@ -1055,13 +1531,13 @@ pub(crate) fn codex_hook_override(
 }
 
 /// Check rendered output and ownership without contacting native agents.
-pub fn command_rules_current(agent: &str, config: &Config, rules: &[CommandRule]) -> Result<bool> {
+pub fn command_rules_current(agent: &str, root: &Path, rules: &[CommandRule]) -> Result<bool> {
     let native = if agent == "claude-code" {
         "claude"
     } else {
         "codex"
     };
-    let home = agent_home(native, &config.root);
+    let home = project_dir(native, root);
     if native == "claude" {
         let marker = native_rules::claude_marker(&home);
         let plan = plan_json(

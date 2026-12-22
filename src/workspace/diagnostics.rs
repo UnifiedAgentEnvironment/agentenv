@@ -510,7 +510,7 @@ fn check_workspace(
             ));
         }
         let (current, detail) =
-            match crate::runtime::command_rules_current(agent, &config, &resolution.rules) {
+            match crate::runtime::command_rules_current(agent, target, &resolution.rules) {
                 Ok(current) => (
                     current,
                     format!(
@@ -589,7 +589,7 @@ fn check_workspace(
                 Err(error) => (false, error.message),
             };
             checks.push(Check::new("hooks.claude", current, detail));
-            let settings_current = crate::runtime::claude_home_clean(&config);
+            let settings_current = crate::runtime::claude_settings_clean(target);
             checks.push(Check::new(
                 "claude.settings",
                 settings_current,

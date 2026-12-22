@@ -307,6 +307,20 @@ pub(super) struct CodexPlan {
     pub(super) content: String,
 }
 
+pub(super) fn legacy_codex_rules(home: &Path) -> Result<Option<String>> {
+    real_directory(home, false)?;
+    let directory = home.join("rules");
+    real_directory(&directory, false)?;
+    let path = directory.join("agentenv-managed.rules");
+    regular_destination(&path)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| err(11, format!("Cannot read {}: {error}", path.display())))?;
+    Ok(text.starts_with(CODEX_HEADER).then_some(text))
+}
+
 pub(super) fn plan_codex(home: &Path, rules: &[CommandRule]) -> Result<CodexPlan> {
     let content = codex_content(rules)?;
     let dir = home.join("rules");

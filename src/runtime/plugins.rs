@@ -1,4 +1,4 @@
-use super::home::agent_home;
+use super::home::{agent_home, agent_state};
 use super::marketplaces::{
     applies, atomic_json, marketplace_key, marketplace_marker, marketplaces,
     read_marketplace_marker,
@@ -61,7 +61,7 @@ struct State {
 }
 
 fn marker(agent: &str, root: &Path) -> PathBuf {
-    agent_home(agent, root).join(".agentenv/plugins.json")
+    agent_state(agent, root).join("plugins.json")
 }
 
 fn valid_selector(selector: &str) -> bool {
@@ -114,7 +114,7 @@ fn save(agent: &str, root: &Path, state: &State) -> Result<()> {
     atomic_json(&marker(agent, root), state)
 }
 
-pub(super) fn native_command(agent: &str, _directory: &Path, root: &Path) -> Result<Command> {
+pub(super) fn native_command(agent: &str, directory: &Path, root: &Path) -> Result<Command> {
     let executable = crate::find_executable(agent).ok_or_else(|| {
         err(
             12,
@@ -123,7 +123,7 @@ pub(super) fn native_command(agent: &str, _directory: &Path, root: &Path) -> Res
     })?;
     let mut command = Command::new(executable);
     command
-        .current_dir(agent_home(agent, root))
+        .current_dir(directory)
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env(
@@ -134,6 +134,16 @@ pub(super) fn native_command(agent: &str, _directory: &Path, root: &Path) -> Res
             },
             agent_home(agent, root),
         );
+    if agent == "codex" {
+        let config = crate::config::load(root)?;
+        let workspace = crate::workspace::get(root)?;
+        let active = workspace
+            .as_ref()
+            .map_or(&[][..], |workspace| workspace.active_profiles.as_slice());
+        for value in super::defaults::codex_session_overrides(&config, directory, active)? {
+            command.args(["-c", &value]);
+        }
+    }
     if agent == "claude" {
         command
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
@@ -218,7 +228,8 @@ pub(super) fn installed_plugins(
     Ok(plugins)
 }
 
-fn user_plugin<'a>(
+fn managed_plugin<'a>(
+    agent: &str,
     native: &'a BTreeMap<String, Vec<NativePlugin>>,
     selector: &str,
 ) -> Result<Option<&'a NativePlugin>> {
@@ -226,14 +237,12 @@ fn user_plugin<'a>(
         .get(selector)
         .into_iter()
         .flatten()
-        .filter(|plugin| plugin.scope == "user");
+        .filter(|plugin| plugin.scope == if agent == "claude" { "project" } else { "user" });
     let found = matches.next();
     if matches.next().is_some() {
         return Err(err(
             12,
-            format!(
-                "Multiple user-scope installations of '{selector}'. Review native plugin state."
-            ),
+            format!("Multiple managed installations of '{selector}'. Review native plugin state."),
         ));
     }
     Ok(found)
@@ -335,7 +344,7 @@ fn plan(agent: &str, directory: &Path, config: &Config) -> Result<Vec<Action>> {
                 return Err(err(12, format!("Marketplace provenance for {agent} plugin '{selector}' changed outside AgentEnv. Review the native installation before modifying it.")));
             }
         }
-        let installed = user_plugin(&native, selector)?;
+        let installed = managed_plugin(agent, &native, selector)?;
         let requested = desired.get(selector.as_str());
         let Some(installed) = installed else {
             if requested.is_none() {
@@ -374,13 +383,13 @@ fn plan(agent: &str, directory: &Path, config: &Config) -> Result<Vec<Action>> {
     }
     for (selector, constraint) in desired {
         if state.plugins.contains_key(selector) {
-            if user_plugin(&native, selector)?.is_none() {
+            if managed_plugin(agent, &native, selector)?.is_none() {
                 actions.push(Action::Repair(
                     selector.into(),
                     constraint.map(str::to_string),
                 ));
             }
-        } else if user_plugin(&native, selector)?.is_some() {
+        } else if managed_plugin(agent, &native, selector)?.is_some() {
             return Err(err(12, format!("Unowned {agent} plugin '{selector}' is already installed. Review it before applying this declaration.")));
         } else {
             actions.push(Action::Install(
@@ -404,7 +413,7 @@ fn recover(agent: &str, directory: &Path, root: &Path, state: &mut State) -> Res
             constraint,
             marketplace,
         } => {
-            if let Some(installed) = user_plugin(&native, &selector)? {
+            if let Some(installed) = managed_plugin(agent, &native, &selector)? {
                 state.plugins.insert(
                     selector,
                     ManagedPlugin {
@@ -417,7 +426,7 @@ fn recover(agent: &str, directory: &Path, root: &Path, state: &mut State) -> Res
             }
         }
         Intent::Remove { selector } => {
-            if let Some(installed) = user_plugin(&native, &selector)? {
+            if let Some(installed) = managed_plugin(agent, &native, &selector)? {
                 let record = state.plugins.get(&selector).ok_or_else(|| {
                     err(
                         12,
@@ -459,7 +468,7 @@ fn execute(
             save(agent, root, state)?;
         }
         Action::Remove(selector) => {
-            let mut command = native_command(agent, directory, root)?;
+            let mut args = vec!["plugin", "remove", selector.as_str(), "--json"];
             if agent == "claude" {
                 let help = native_command(agent, directory, root)?
                     .args(["plugin", "uninstall", "--help"])
@@ -475,24 +484,24 @@ fn execute(
                 {
                     return Err(err(12, "Claude uninstall does not support --keep-data. Update Claude before removing managed plugins."));
                 }
-                command.args([
+                args = vec![
                     "plugin",
                     "uninstall",
                     selector,
                     "--scope",
-                    "user",
+                    "project",
                     "--keep-data",
                     "--json",
-                ]);
-            } else {
-                command.args(["plugin", "remove", selector, "--json"]);
+                ];
             }
             state.pending = Some(Intent::Remove {
                 selector: selector.clone(),
             });
             save(agent, root, state)?;
-            run_mutation(command, agent, selector)?;
-            if user_plugin(&installed_plugins(agent, directory, root)?, selector)?.is_some() {
+            run_mutation(agent, directory, root, &args, selector)?;
+            if managed_plugin(agent, &installed_plugins(agent, directory, root)?, selector)?
+                .is_some()
+            {
                 return Err(err(
                     12,
                     format!("{agent} still reports '{selector}' after removal. Retry apply."),
@@ -510,21 +519,27 @@ fn execute(
                     format!("No managed {agent} Marketplace is registered for '{selector}'."),
                 ));
             }
-            let mut command = native_command(agent, directory, root)?;
-            if agent == "claude" {
-                command.args(["plugin", "install", selector, "--scope", "user", "--json"]);
+            let args = if agent == "claude" {
+                vec![
+                    "plugin",
+                    "install",
+                    selector.as_str(),
+                    "--scope",
+                    "project",
+                    "--json",
+                ]
             } else {
-                command.args(["plugin", "add", selector, "--json"]);
-            }
+                vec!["plugin", "add", selector.as_str(), "--json"]
+            };
             state.pending = Some(Intent::Install {
                 selector: selector.clone(),
                 constraint: constraint.clone(),
                 marketplace: marketplace.clone(),
             });
             save(agent, root, state)?;
-            run_mutation(command, agent, selector)?;
+            run_mutation(agent, directory, root, &args, selector)?;
             let native = installed_plugins(agent, directory, root)?;
-            let installed = user_plugin(&native, selector)?.ok_or_else(|| {
+            let installed = managed_plugin(agent, &native, selector)?.ok_or_else(|| {
                 err(
                     12,
                     format!("{agent} did not report installed plugin '{selector}'. Retry apply."),
@@ -549,10 +564,30 @@ fn execute(
     Ok(())
 }
 
-fn run_mutation(mut command: Command, agent: &str, selector: &str) -> Result<()> {
-    let output = command
+pub(super) fn native_mutation<S: AsRef<std::ffi::OsStr>>(
+    agent: &str,
+    directory: &Path,
+    root: &Path,
+    args: &[S],
+) -> Result<std::process::Output> {
+    if agent == "codex" {
+        return super::codex_mutation::mutate(directory, root, args);
+    }
+    native_command(agent, directory, root)?
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
         .output()
-        .map_err(|error| err(12, format!("Cannot run {agent} for '{selector}': {error}")))?;
+        .map_err(|error| err(12, format!("Cannot run {agent}: {error}")))
+}
+
+fn run_mutation(
+    agent: &str,
+    directory: &Path,
+    root: &Path,
+    args: &[&str],
+    selector: &str,
+) -> Result<()> {
+    let output = native_mutation(agent, directory, root, args)?;
     if !output.status.success() {
         return Err(err(12, format!("{agent} plugin operation for '{selector}' failed ({}). Check the native CLI and retry apply to inspect the pending operation.", output.status)));
     }

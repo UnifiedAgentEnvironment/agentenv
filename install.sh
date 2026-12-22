@@ -325,6 +325,13 @@ case :$PATH: in
     *) shell_note="${shell_note:+$shell_note. }Add $install_dir to PATH or open a new terminal" ;;
 esac
 
+if [ "$operation" = UPGRADE ] && [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
+    # The installed release owns migration logic. A failed migration must not
+    # undo an otherwise successful binary installation.
+    "$destination" workspace migrate ||
+        printf '\n  Workspace migration needs attention. Run agentenv workspace migrate.\n' >&2
+fi
+
 if [ "${AGENTENV_INSTALL_QUIET:-0}" != 1 ]; then
     case $version in
         *' - hash: '*) release_version=${version%% - hash: *}; commit=${version#* - hash: } ;;

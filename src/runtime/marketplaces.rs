@@ -1,4 +1,4 @@
-use super::home::{agent_home, ensure_home};
+use super::home::{agent_home, agent_state, ensure_home};
 use crate::config::{marketplace_source, Config, Marketplace, MarketplaceType};
 use crate::{err, Result};
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ struct MarketplaceIntent {
 }
 
 fn intent_path(agent: &str, root: &Path) -> PathBuf {
-    agent_home(agent, root).join(".agentenv/marketplace-intent.json")
+    agent_state(agent, root).join("marketplace-intent.json")
 }
 
 fn read_intent(agent: &str, root: &Path) -> Result<Option<MarketplaceIntent>> {
@@ -127,7 +127,7 @@ pub(super) fn recover_marketplace_intent(agent: &str, directory: &Path, root: &P
 }
 
 pub(super) fn marketplace_marker(agent: &str, config_root: &Path) -> PathBuf {
-    agent_home(agent, config_root).join(".agentenv/marketplaces.json")
+    agent_state(agent, config_root).join("marketplaces.json")
 }
 
 pub(super) fn read_marketplace_marker(path: &Path) -> Result<Vec<AppliedMarketplace>> {
@@ -206,7 +206,7 @@ fn native_marketplace_args(agent: &str, source: &str, entry: &Marketplace) -> Ve
             value.push_str(reference);
         }
         args.push(value);
-        args.extend(["--scope".into(), "user".into()]);
+        args.extend(["--scope".into(), "project".into()]);
         if let Some(sparse) = &entry.sparse {
             args.extend(["--sparse".into(), sparse.clone()]);
         }
@@ -451,19 +451,16 @@ pub(super) fn sync_marketplaces_with_sources(
             } else {
                 "upgrade"
             };
-            let mut command = super::plugins::native_command(agent, directory, &config.root)?;
-            command
-                .args(["plugin", "marketplace", action, &item.native_name, "--json"])
-                .env("GIT_TERMINAL_PROMPT", "0");
             let subject = format!("marketplace {}", item.native_name);
             progress(crate::progress::Update::task(
                 &subject,
                 &format!("Fetch remote repository for {subject} using {agent}..."),
             ))?;
-            let failed = match command.output() {
+            let failed = match super::plugins::native_mutation(agent, directory, &config.root,
+                &["plugin", "marketplace", action, &item.native_name, "--json"]) {
                 Ok(output) if output.status.success() => None,
                 Ok(output) => Some(format!("Git or native CLI exited with {}. Check the Git credential helper and network.", output.status)),
-                Err(error) => Some(error.to_string()),
+                Err(error) => Some(error.message),
             };
             if let Some(error) = failed {
                 if !registrations_present(agent, directory, config, std::slice::from_ref(item)) {
@@ -487,8 +484,6 @@ pub(super) fn sync_marketplaces_with_sources(
         {
             let source = marketplace_source(config, entry)?;
             let args = native_marketplace_args(agent, &source, entry);
-            let mut command = super::plugins::native_command(agent, directory, &config.root)?;
-            command.env("GIT_TERMINAL_PROMPT", "0").args(&args);
             let subject = format!(
                 "marketplace {}",
                 crate::sources::marketplace_name(&entry.source, &entry.source_type)
@@ -505,15 +500,16 @@ pub(super) fn sync_marketplaces_with_sources(
                 native_name: None,
             };
             atomic_json(&intent_path(agent, &config.root), &intent)?;
-            let output = command.output().map_err(|e| {
-                err(
-                    12,
-                    format!(
-                        "Cannot run {agent} marketplace add for source '{}': {e}",
-                        entry.source
-                    ),
-                )
-            })?;
+            let output = super::plugins::native_mutation(agent, directory, &config.root, &args)
+                .map_err(|e| {
+                    err(
+                        12,
+                        format!(
+                            "Cannot run {agent} marketplace add for source '{}': {}",
+                            entry.source, e.message
+                        ),
+                    )
+                })?;
             if !output.status.success() {
                 return Err(err(12, format!("{agent} marketplace add failed for source '{}' in {} ({}). Check the source, Git credential helper and network, then rerun agentenv apply.",
                     source, directory.display(), output.status)));
@@ -668,7 +664,7 @@ pub fn retirement_preview(agent: &str, directory: &Path, config: &Config) -> Res
                 .is_some_and(|(_, name)| name == item.native_name)
             {
                 for entry in entries {
-                    if entry.scope != "user"
+                    if entry.scope != if agent == "claude" { "project" } else { "user" }
                         || !super::plugins::owns_native_plugin(
                             agent,
                             &config.root,
@@ -711,15 +707,12 @@ pub(super) fn retire_marketplaces(
             return Err(err(12, format!("Cannot retire {agent} Marketplace '{}': native plugins still reference it. Review them first.", item.native_name)));
         }
         if names.contains(&item.native_name) {
-            let mut command = super::plugins::native_command(agent, directory, &config.root)?;
-            command.args(["plugin", "marketplace", "remove", &item.native_name]);
+            let mut args = vec!["plugin", "marketplace", "remove", &item.native_name];
             if agent == "claude" {
-                command.args(["--scope", "user"]);
+                args.extend(["--scope", "project"]);
             }
-            command.arg("--json");
-            let output = command
-                .output()
-                .map_err(|error| err(12, format!("Cannot retire {agent} Marketplace: {error}")))?;
+            args.push("--json");
+            let output = super::plugins::native_mutation(agent, directory, &config.root, &args)?;
             if !output.status.success() {
                 return Err(err(12, format!("Cannot retire {agent} Marketplace '{}' ({}). Check the native CLI and retry apply.", item.native_name, output.status)));
             }

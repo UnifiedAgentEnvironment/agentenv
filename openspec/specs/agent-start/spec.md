@@ -12,10 +12,8 @@ Wrap native Codex and Claude CLI calls while selecting the code root, project-wi
 
 Managed agents SHALL run from the selected checkout root. The canonical
 invocation directory SHALL select the nearest configured path for environment
-and skills. Every path SHALL share its project’s managed agent home under the
-configuration directory’s `.agenthome/` tree. Apply and start SHALL add that
-directory to local Git `info/exclude` when the config directory is a Git
-worktree.
+and skills. Every path SHALL share its project’s runtime home under the
+configuration directory’s `.agentenv/.homedirs/` tree.
 
 #### Scenario: Start with previously resolved local sources
 
@@ -29,9 +27,22 @@ worktree.
 - **WHEN** `agentenv start codex resume` runs from `frontend/`
 - **THEN** Codex runs from the code checkout root, receives `resume` and the environment selected by `frontend/`, and uses the configuration directory's managed Codex home
 
+### Requirement: Store native settings and ownership in project locations
+
+AgentEnv SHALL write native settings and plugin declarations to the target’s
+`.codex/` and `.claude/` directories. Ownership records SHALL live under
+`.agentenv/.states/`. Apply and Start SHALL exclude runtime and ownership
+directories through local Git `info/exclude` when the config directory is a
+Git worktree.
+
+#### Scenario: Start a Git-backed workspace
+
+- **WHEN** a managed agent starts in a Git-backed configuration
+- **THEN** native project settings are read from the target and runtime paths remain locally excluded
+
 ### Requirement: Wrap Codex with fixed isolation arguments
 
-AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agenthome/codex` and prepend
+AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agentenv/.homedirs/codex` and prepend
 `--no-daemon --disable daemon_auto_start` before all native arguments.
 
 #### Scenario: Forward Codex arguments
@@ -41,10 +52,10 @@ AgentEnv SHALL set `CODEX_HOME=<config-dir>/.agenthome/codex` and prepend
 
 ### Requirement: Wrap Claude with isolated settings
 
-AgentEnv SHALL set `CLAUDE_CONFIG_DIR=<config-dir>/.agenthome/claude`,
+AgentEnv SHALL set `CLAUDE_CONFIG_DIR=<config-dir>/.agentenv/.homedirs/claude`,
 `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend
-`--strict-mcp-config --setting-sources user` before all native arguments.
+`--strict-mcp-config --setting-sources project` before all native arguments.
 Managed Claude settings, when present, SHALL be JSON objects. AgentEnv SHALL
 preserve unrelated settings and leave verification of individual parameters
 to the team managing the configuration.
@@ -93,7 +104,7 @@ AgentEnv SHALL verify both effective manifest fields against the workspace regis
 
 ### Requirement: Start with the project's configured native hooks
 
-Managed start SHALL verify enabled project hooks against the managed files before launching the selected agent. For Codex versions that load trust state from user or session layers, AgentEnv SHALL supply verified state for managed hooks as session overrides. The isolated Claude launch SHALL read verified hook entries from the managed Claude home. Native workspace trust and managed policy still apply to both harnesses.
+Managed start SHALL verify enabled project hooks against the managed files before launching the selected agent. For Codex versions that load trust state from user or session layers, AgentEnv SHALL supply verified state for managed hooks as session overrides. The isolated Claude launch SHALL read verified hook entries from the target’s `.claude/settings.json`. Native workspace trust and managed policy still apply to both harnesses.
 
 #### Scenario: Start with equivalent hook selections
 
@@ -106,7 +117,20 @@ Managed start SHALL verify enabled project hooks against the managed files befor
 - **WHEN** generated hooks or owned approval entries no longer match their recorded state
 - **THEN** start reports the drift and does not launch with the changed hook configuration
 
-### Requirement: Require a reconciled managed home at start
+### Requirement: Keep native configuration in the target checkout
+
+AgentEnv SHALL leave the native homes for runtime data and SHALL migrate
+previously managed settings and rules into the target’s native directories on
+Apply. It SHALL preserve unrelated settings and retain migration backups.
+Codex options restricted to user or session scope SHALL be supplied as
+session overrides from configured project values.
+
+#### Scenario: Start after upgrading an existing managed home
+
+- **WHEN** legacy settings remain in a managed home
+- **THEN** Start asks for Apply to migrate the settings first
+
+### Requirement: Require reconciled plugin state at start
 
 Start SHALL verify the selected agent's managed plugin state using local
 information. It SHALL report pending reconciliation and direct the user to

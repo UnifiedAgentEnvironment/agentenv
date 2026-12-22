@@ -21,8 +21,9 @@ pub(crate) use mapping::{read_copy, validate_parent, write_copy};
 pub use relocation::{execute_specification_move, plan_specification_move};
 pub(crate) use skills::{description_in_source, previous_skill_source, skill_metadata};
 pub use state::{
-    cleanup, cleanup_reporting, cleanup_with_progress, discover, get, id, init, list, path_status,
-    preview, state_dir, validate_binding, Link, Workspace, CLEANUP_PHASES,
+    begin_migration, cleanup, cleanup_reporting, cleanup_with_progress, discover, finish_migration,
+    get, id, init, list, migration_pending, path_status, preview, state_dir, validate_binding,
+    Link, Workspace, CLEANUP_PHASES,
 };
 
 fn available_config(config: &crate::config::Config) -> crate::config::Config {

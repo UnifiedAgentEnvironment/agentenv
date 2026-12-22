@@ -30,8 +30,86 @@ pub(super) fn plan(
     let mut ownership = workspace.hook_settings.clone();
     let mut files = Vec::new();
     let mut exclusions = Vec::new();
+    // Migration backups and ownership records can contain machine-local settings.
+    // Keep tracked files intact and exclude only AgentEnv's reserved paths.
+    if git {
+        let migrating = crate::runtime::project_migration_needed(config);
+        for (agent, directory, names) in [
+            (
+                "codex",
+                ".codex",
+                &["legacy-config.toml", "legacy-managed.rules"][..],
+            ),
+            (
+                "claude-code",
+                ".claude",
+                &[
+                    "legacy-settings.json",
+                    "command-rules.json",
+                    "default-settings-keys.json",
+                    "hooks.json",
+                ][..],
+            ),
+        ] {
+            // Enabled agents already exclude their ownership directory below.
+            if config.manifest.agents.iter().any(|entry| entry == agent) {
+                continue;
+            }
+            for name in names {
+                let relative = Path::new(directory).join(".agentenv").join(name);
+                if (migrating || root.join(&relative).exists()) && !tracked(root, &relative)? {
+                    exclusions.push(relative);
+                }
+            }
+        }
+    }
     let claude = root.join(".claude/settings.json");
     let codex = root.join(".codex/config.toml");
+    // Generated project settings and ownership files can contain local paths.
+    // Keep newly created outputs local while preserving tracked project files.
+    if git {
+        for (agent, paths) in [
+            (
+                "claude-code",
+                &[".claude/settings.json", ".claude/.agentenv"][..],
+            ),
+            (
+                "codex",
+                &[
+                    ".codex/config.toml",
+                    ".codex/rules/agentenv-managed.rules",
+                    ".codex/.agentenv",
+                ][..],
+            ),
+        ] {
+            if !config
+                .manifest
+                .agents
+                .iter()
+                .any(|enabled| enabled == agent)
+            {
+                continue;
+            }
+            for name in paths {
+                let relative = Path::new(name);
+                let internal = name.ends_with("/.agentenv");
+                let tracked = tracked(root, relative)?;
+                if internal && tracked {
+                    return Err(err(14, format!(
+                        "AgentEnv ownership directory {} contains tracked files. Remove them from the Git index before applying.",
+                        root.join(relative).display()
+                    )));
+                }
+                let already_excluded = workspace
+                    .exclusions
+                    .iter()
+                    .any(|entry| entry.ends_with(name));
+                if (internal || !root.join(relative).exists() || already_excluded) && !tracked {
+                    exclusions.push(relative.to_path_buf());
+                }
+            }
+        }
+    }
     let legacy = workspace
         .copies
         .iter()

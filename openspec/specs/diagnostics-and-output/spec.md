@@ -85,7 +85,7 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 ### Requirement: Keep process output in terminal history by default
 
-Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL stream progress and results to the normal terminal by default. `--console` SHALL explicitly select this mode. `--gui` SHALL select the full-screen progress view on an interactive terminal and SHALL wait for Enter at completion. Workspace selection SHALL use the TUI. Metadata refresh initiated in a process SHALL use the active process view. Refresh initiated in the configuration editor SHALL use the TUI. JSON and quiet mode SHALL suppress progress. Noninteractive process output SHALL use plain lines without a pinned footer or completion prompt. Interactive upgrade reports SHALL continue to wait for Enter.
+Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL stream progress and results to the normal terminal by default. `--console` SHALL explicitly select this mode. `--gui` SHALL select the full-screen progress view on an interactive terminal and SHALL wait for Enter at completion. JSON and quiet mode SHALL suppress progress. Noninteractive process output SHALL use plain lines without a pinned footer or completion prompt.
 
 #### Scenario: Follow a running operation
 
@@ -103,9 +103,18 @@ Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL str
 - **THEN** the result stays visible until the user presses Enter, and the summary is then printed in the normal terminal
 - **AND** Workspace Load and Unload print their success summary after the calling shell executes the generated shell commands
 
+### Requirement: Select the view for interactive operations
+
+Workspace selection SHALL use the TUI. Metadata refresh initiated in a process SHALL use the active process view. Refresh initiated in the configuration editor SHALL use the TUI. Interactive upgrade reports SHALL wait for Enter.
+
+#### Scenario: Refresh metadata in the editor
+
+- **WHEN** a user refreshes metadata in Config
+- **THEN** progress appears in the TUI
+
 ### Requirement: Use aligned level markers for console progress
 
-Each console progress log line SHALL use `[STEP]` for main step announcements, `[INFO]` for substeps, informational messages and successful outcomes, `[WARN]` for warnings, or `[ERROR]` for errors. Markers SHALL be left-aligned and padded with ASCII spaces so message text starts in the ninth column. Each main step announcement after the first SHALL have a blank line before it. With ANSI colors enabled, `[STEP]` SHALL use the AgentEnv brand color and its text SHALL be bold. Other messages SHALL color only their markers. `[INFO]` SHALL use green, `[WARN]` yellow, and `[ERROR]` red. Padding SHALL follow the color reset.
+Each console progress log line SHALL use `[STEP]` for main step announcements, `[INFO]` for substeps, informational messages and successful outcomes, `[WARN]` for warnings, or `[ERROR]` for errors. Markers SHALL be left-aligned and padded with ASCII spaces so message text starts in the ninth column. Each main step announcement after the first SHALL have a blank line before it.
 
 #### Scenario: Read an activity log with mixed levels
 
@@ -126,9 +135,18 @@ Each console progress log line SHALL use `[STEP]` for main step announcements, `
 - **WHEN** work starts and completes successfully in the full-screen view
 - **THEN** its activity marker changes from `WORK` to `DONE` in place
 
+### Requirement: Color console progress markers
+
+With ANSI colors enabled, `[STEP]` SHALL use the AgentEnv brand color and its text SHALL be bold. Other messages SHALL color only their markers. `[INFO]` SHALL use green, `[WARN]` yellow, and `[ERROR]` red. Padding SHALL follow the color reset.
+
+#### Scenario: Display a warning in color
+
+- **WHEN** a console warning is displayed with ANSI colors enabled
+- **THEN** only the marker is yellow and padding follows the color reset
+
 ### Requirement: Report findings and actions in their process phase
 
-Console process output SHALL report the work being performed and its findings or outcomes in the phase where they arise. Apply and its preview SHALL report evaluated sources, the validated target, and applicable managed and native agent changes or plans. Doctor SHALL report check results in the phase that produced them. Workspace Load SHALL report the Apply work followed by preparation of the calling shell environment. Workspace Unload SHALL report the resolved workspace and preparation of the shell restoration.
+Console process output SHALL report the work being performed and its findings or outcomes in the phase where they arise. Apply and its preview SHALL report evaluated sources, the validated target, and applicable managed and native agent changes or plans. Doctor SHALL report check results in the phase that produced them.
 
 #### Scenario: Inspect cleanup before changes are made
 
@@ -136,6 +154,15 @@ Console process output SHALL report the work being performed and its findings or
 - **THEN** the registry phase lists the workspaces selected for inspection
 - **AND** the directory phase identifies each workspace it checks and reports why a registration is stale
 - **AND** the reconciliation phase reports which stale registrations it removes or would remove in a dry run
+
+### Requirement: Report workspace shell preparation
+
+Workspace Load SHALL report the Apply work followed by preparation of the calling shell environment. Workspace Unload SHALL report the resolved workspace and preparation of the shell restoration.
+
+#### Scenario: Load a workspace
+
+- **WHEN** a workspace is loaded
+- **THEN** the report shows Apply followed by preparation of the shell environment
 
 ### Requirement: Explain project configuration errors first
 
@@ -240,8 +267,6 @@ Apply SHALL use a bound workspace’s registered config and checkout, or resolve
 
 Bash, Zsh, and PowerShell SHALL be supported. `workspace shell-init` SHALL display setup instructions or emit only code for the named shell. `workspace` and `workspace load [DIRECTORY_OR_ID]` SHALL open the selector in an initialized interactive shell. An explicit matching destination preselects it. Noninteractive loading SHALL require an explicit destination. `workspace unload` SHALL restore the prior directory and environment values or unset status.
 
-Loading SHALL export `AGENTENV_WORKSPACE_NAME` from the project name, `AGENTENV_WORKSPACE_CONFIG` from the project configuration ID, `AGENTENV_WORKSPACE_CONFIG_PATH` as the absolute configuration directory, and `AGENTENV_WORKSPACE_CODE_PATH` as the absolute target directory. The workspace registration ID remains available as `AGENTENV_WORKSPACE_ID`. Project environment declarations SHALL NOT override these reserved variables.
-
 #### Scenario: List and confirm loadable workspaces
 
 - **WHEN** the workspace selector opens
@@ -270,6 +295,15 @@ Loading SHALL export `AGENTENV_WORKSPACE_NAME` from the project name, `AGENTENV_
 
 - **WHEN** `workspace unload` runs in a shell initialized by AgentEnv
 - **THEN** the workspace marker and project variables are restored to their pre-load values and the shell returns to its previous directory
+
+### Requirement: Export workspace identity and paths
+
+Loading SHALL export `AGENTENV_WORKSPACE_NAME` from the project name, `AGENTENV_WORKSPACE_CONFIG` from the project configuration ID, `AGENTENV_WORKSPACE_CONFIG_PATH` as the absolute configuration directory, and `AGENTENV_WORKSPACE_CODE_PATH` as the absolute target directory. The workspace registration ID remains available as `AGENTENV_WORKSPACE_ID`. Project environment declarations SHALL NOT override these reserved variables.
+
+#### Scenario: Reject an identity override
+
+- **WHEN** project environment variables declare a reserved workspace name
+- **THEN** loading retains the workspace identity value
 
 ### Requirement: Keep the supported scope explicit
 
@@ -307,7 +341,7 @@ The relocation interface SHALL report the move direction, both local checkouts, 
 ### Requirement: Diagnose managed plugin drift
 
 Doctor SHALL compare desired plugins, recorded ownership and native
-installations in the managed home. It SHALL identify missing, obsolete,
+project registrations and their native installations. It SHALL identify missing, obsolete,
 incompatible or ambiguously owned installations.
 It SHALL report the affected agent and selector or path, with an actionable
 remedy. Unrelated native plugins SHALL remain untouched.

@@ -42,7 +42,7 @@ Native Marketplace registration SHALL use the `plugins` capability, enabled by d
 ### Requirement: Install plugins once per project and agent
 
 Apply SHALL reconcile the applicable top-level project plugin declarations
-against AgentEnv-owned installations in the isolated native agent home.
+against AgentEnv-owned project registrations and native installations.
 It SHALL use native plugin commands for installation and removal. Bundled
 skills SHALL stay project-wide. Path declarations SHALL reject plugins.
 AgentEnv SHALL leave native approval prompts to the agent.
@@ -57,9 +57,9 @@ AgentEnv SHALL leave native approval prompts to the agent.
 #### Scenario: Remove or reorder declarations
 
 - **WHEN** a managed plugin is removed from the project or no longer applies to an agent
-- **THEN** Apply uninstalls that plugin from the agent's managed home
+- **THEN** Apply uninstalls that plugin from the project’s native registrations
 - **AND** reordering declarations does not reinstall unchanged plugins
-- **AND** other plugins, settings and the managed home remain intact
+- **AND** other plugins, settings and runtime data remain intact
 
 #### Scenario: Change a version constraint
 

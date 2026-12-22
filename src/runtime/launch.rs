@@ -1,5 +1,7 @@
 use super::defaults::sync_defaults;
-use super::home::{claude_home_clean, ensure_home, lock_project_home};
+use super::home::{
+    claude_settings_clean, ensure_home, lock_project_home, migrate_ownership_records,
+};
 use super::marketplaces::{
     preflight_reconciliation_sources, recover_marketplace_intent, retire_marketplaces,
     retirement_preview, sync_marketplaces_with_sources,
@@ -46,7 +48,9 @@ pub fn prepare_workspace_reporting(
         )
     })?;
     let _guard = lock_project_home(&config.root)?;
-    let mut changes = Vec::new();
+    migrate_ownership_records(&config.root)?;
+    workspace::exclude_agent_homes(&config.root)?;
+    let mut changes = super::defaults::migrate_legacy_settings(config, root)?;
     let total_steps = config.manifest.agents.len() * 3 + 2;
     let mut completed_steps = 0;
     for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
@@ -77,10 +81,17 @@ pub fn prepare_workspace_reporting(
         }
         progress(Update::task(
             &format!("Prepare {agent}"),
-            &format!("Prepare the isolated {agent} home and verify its Marketplace registrations"),
+            &format!("Prepare the {agent} runtime and verify project Marketplace registrations"),
         ))?;
         preflight_reconciliation_sources(native, config)?;
         ensure_home(native, &config.root)?;
+        changes.extend(sync_defaults(
+            native,
+            root,
+            config,
+            &command_rules::resolve(config, &workspace.active_profiles, agent).rules,
+            &workspace.active_profiles,
+        )?);
         recover_marketplace_intent(native, root, &config.root)?;
         recover_pending_plugins(native, root, &config.root)?;
         retirement_preview(native, root, config)?;
@@ -113,20 +124,13 @@ pub fn prepare_workspace_reporting(
         );
         progress(Update::task(
             &format!("Configure {agent}"),
-            &format!("Apply settings, command rules and hooks for {agent}"),
+            &format!("Project settings and command rules for {agent} are ready"),
         ))?;
-        changes.extend(sync_defaults(
-            native,
-            root,
-            config,
-            &resolution.rules,
-            &workspace.active_profiles,
-        )?);
         completed_steps += 1;
         progress(Update::substeps(completed_steps, total_steps))?;
     }
     if !config.manifest.agents.iter().any(|a| a == "claude-code") {
-        super::defaults::cleanup_claude_hooks(config)?;
+        super::defaults::cleanup_claude_hooks(root)?;
     }
     progress(Update::substeps(total_steps, total_steps))?;
     Ok(changes)
@@ -197,7 +201,26 @@ pub fn launch_with_report(
     let config_root = config
         .as_ref()
         .map_or(root.as_path(), |config| &config.root);
+    if super::home::storage_migration_pending(config_root)
+        || (config.is_some() && !super::home::storage_structure_current(config_root))
+        || config
+            .as_ref()
+            .is_some_and(super::defaults::legacy_settings_present)
+        || workspace
+            .map(workspace::migration_pending)
+            .transpose()?
+            .unwrap_or(false)
+    {
+        return Err(err(15, "This workspace needs a storage migration. Run 'agentenv workspace migrate' before starting."));
+    }
     let guard = lock_project_home(config_root)?;
+    if config
+        .as_ref()
+        .is_some_and(super::defaults::legacy_settings_present)
+    {
+        return Err(err(15, "Legacy agent settings remain in the managed home. Run agentenv apply to move them into the checkout before starting."));
+    }
+    workspace::exclude_agent_homes(config_root)?;
     if let Some(workspace) = workspace {
         let code = workspace::check_installed(workspace)?;
         if code != 0 {
@@ -218,7 +241,7 @@ pub fn launch_with_report(
     if native == "claude" && config.is_none() && managed_home.join("settings.json").exists() {
         return Err(err(15, format!("Unregistered Claude home {} contains settings.json. Remove it or register a private project that declares the required marketplace/plugins.", managed_home.display())));
     }
-    if native == "claude" && config.as_ref().is_some_and(|c| !claude_home_clean(c)) {
+    if native == "claude" && config.is_some() && !claude_settings_clean(&root) {
         return Err(err(15, "Managed Claude settings or ownership records are unreadable. Review them before retrying."));
     }
     if verbose {
@@ -274,9 +297,12 @@ pub fn launch_with_report(
             "daemon_auto_start",
         ]);
         if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
-            if let Some(override_value) =
-                super::defaults::codex_hook_override(workspace, config, &managed_home)?
+            for value in
+                super::defaults::codex_session_overrides(config, &root, &workspace.active_profiles)?
             {
+                command.args(["-c", &value]);
+            }
+            if let Some(override_value) = super::defaults::codex_hook_override(workspace, config)? {
                 command.args(["-c", &override_value]);
             }
         }
@@ -286,7 +312,7 @@ pub fn launch_with_report(
             .env("CLAUDE_CONFIG_DIR", managed_home)
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-            .args(["--strict-mcp-config", "--setting-sources", "user"])
+            .args(["--strict-mcp-config", "--setting-sources", "project"])
             .args(args);
     }
     drop(guard);

@@ -569,8 +569,11 @@ pub(crate) fn exclude_agent_homes(config_root: &Path) -> Result<()> {
             ),
         )
     })?;
-    let desired = BTreeSet::from([format!("{}/", exclusion(&relative.join(".agenthome"))?)]);
-    let marker = config_root.join(".agenthome/.git-exclusions.json");
+    let desired = BTreeSet::from([
+        format!("{}/", exclusion(&relative.join(".agentenv/.homedirs"))?),
+        format!("{}/", exclusion(&relative.join(".agentenv/.states"))?),
+    ]);
+    let marker = config_root.join(".agentenv/.states/.git-exclusions.json");
     let previous: BTreeSet<String> = match fs::symlink_metadata(&marker) {
         Ok(metadata) if metadata.is_file() => serde_json::from_slice(
             &fs::read(&marker)
@@ -625,8 +628,13 @@ pub fn agent_home_excluded(config_root: &Path) -> Result<bool> {
         .strip_prefix(&root)
         .map_err(|_| err(11, "Configuration directory is outside its Git worktree"))?;
     let exclude = exclude_path(&root)?;
-    let required = format!("{}/", exclusion(&relative.join(".agenthome"))?);
-    excluded(&exclude, &required)
+    for directory in [".agentenv/.homedirs", ".agentenv/.states"] {
+        let required = format!("{}/", exclusion(&relative.join(directory))?);
+        if !excluded(&exclude, &required)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn shared_exclusions(target: &Path) -> bool {

@@ -343,6 +343,48 @@ pub fn state_dir(workspace: &Workspace) -> Result<PathBuf> {
     Ok(home()?.join(".agentenv/workspaces").join(&workspace.id))
 }
 
+fn migration_marker(workspace: &Workspace) -> Result<PathBuf> {
+    Ok(state_dir(workspace)?.join("storage-migration-pending"))
+}
+
+/// A pending marker allows an interrupted migration to be retried after consent.
+pub fn migration_pending(workspace: &Workspace) -> Result<bool> {
+    let path = migration_marker(workspace)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(err(
+            19,
+            format!("Unsafe migration marker {}.", path.display()),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(err(
+            19,
+            format!("Cannot inspect {}: {error}", path.display()),
+        )),
+    }
+}
+
+pub fn begin_migration(workspace: &Workspace) -> Result<()> {
+    let _guard = lock(workspace)?;
+    if migration_pending(workspace)? {
+        return Ok(());
+    }
+    let path = migration_marker(workspace)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| err(19, format!("Cannot create {}: {error}", path.display())))?;
+    Ok(())
+}
+
+pub fn finish_migration(workspace: &Workspace) -> Result<()> {
+    let _guard = lock(workspace)?;
+    let path = migration_marker(workspace)?;
+    fs::remove_file(&path)
+        .map_err(|error| err(19, format!("Cannot remove {}: {error}", path.display())))
+}
+
 pub(super) fn recovery_dir(workspace: &Workspace) -> Result<PathBuf> {
     Ok(state_dir(workspace)?.join("specification-move"))
 }

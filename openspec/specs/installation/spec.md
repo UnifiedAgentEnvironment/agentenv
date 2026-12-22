@@ -10,7 +10,7 @@ Install or update the AgentEnv CLI from published GitHub releases across support
 
 ### Requirement: Select a release and platform
 
-The POSIX and PowerShell installers SHALL install the latest published release by default and SHALL accept an explicit release tag. They SHALL select the matching macOS, Linux, or Windows x64/arm64 binary. Re-running an installer SHALL update the local binary without changing registered workspaces.
+The POSIX and PowerShell installers SHALL install the latest published release by default and SHALL accept an explicit release tag. They SHALL select the matching macOS, Linux, or Windows x64/arm64 binary. Re-running an installer for a normal installation SHALL update the local binary without changing registered workspaces.
 
 #### Scenario: Install a pinned release
 
@@ -57,3 +57,19 @@ The POSIX installer SHALL detect bash or zsh from the user's shell and add the i
 
 - **WHEN** a user runs `agentenv upgrade --tag 1.0`
 - **THEN** AgentEnv runs the installer for the `1.0` release and retains the current installation location
+
+### Requirement: Request consent for workspace migration
+
+After installing the new binary during an upgrade, the installer SHALL invoke its workspace migration check. The check SHALL inspect registered workspaces without modifying them and request consent before migrating and reapplying any workspace. Quiet and noninteractive upgrades SHALL leave workspaces unchanged. A failed workspace migration SHALL leave the installed binary in place and report how to retry.
+
+#### Scenario: Decline migration
+
+- **WHEN** an upgrade finds workspaces requiring migration and the user declines
+- **THEN** their files and registrations remain unchanged
+- **AND** the user can run `agentenv workspace migrate` later
+
+#### Scenario: Approve migration
+
+- **WHEN** the user approves an upgrade's workspace migration
+- **THEN** each eligible workspace is migrated and reapplied
+- **AND** failures are reported individually for retry

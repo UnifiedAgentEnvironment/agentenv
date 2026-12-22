@@ -6,8 +6,22 @@ if [ "$agent" = claude ]; then
     home=$CLAUDE_CONFIG_DIR
 else
     home=$CODEX_HOME
+    # Codex mutations use a temporary home with shared runtime caches.
+    if [ -L "$CODEX_HOME/plugins" ]; then
+        home=$(dirname "$(readlink "$CODEX_HOME/plugins")")
+    fi
 fi
 state=$home/.fake-native
+while [ "${1:-}" = -c ]; do shift 2; done
+remove_section() {
+    file=$CODEX_HOME/config.toml
+    [ -f "$file" ] || return 0
+    awk -v header="$1" '
+        /^\[/ { skipping = ($0 == header) }
+        !skipping { print }
+    ' "$file" > "$file.tmp"
+    mv "$file.tmp" "$file"
+}
 if [ -n "${AGENTENV_FAKE_LOG:-}" ]; then
     printf '%s\n' "$*" >> "$AGENTENV_FAKE_LOG"
 fi
@@ -20,7 +34,9 @@ case "$1 $2" in
             [ -f "$file" ] || continue
             id=$(basename "$file")
             version=$(cat "$file")
-            printf '%s{"id":"%s","version":"%s","scope":"user"}' "$comma" "$id" "$version"
+            scope=user
+            [ "$agent" != claude ] || scope=project
+            printf '%s{"id":"%s","version":"%s","scope":"%s"}' "$comma" "$id" "$version" "$scope"
             comma=,
         done
         if [ "$agent" = codex ]; then printf ']}\n'; else printf ']\n'; fi
@@ -32,9 +48,14 @@ case "$1 $2" in
         [ ! -f "$state/version" ] || version=$(cat "$state/version")
         printf '%s' "$3" | grep -q '@'
         printf '%s' "$version" > "$state/plugins/$3"
+        if [ "$agent" = codex ]; then
+            remove_section "[plugins.\"$3\"]"
+            printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$CODEX_HOME/config.toml"
+        fi
         if [ -f "$state/fail-state-write" ]; then
-            mv "$home/.agentenv/plugins.json" "$state/saved-state"
-            mkdir "$home/.agentenv/plugins.json"
+            record=$(dirname "$(dirname "$(dirname "$home")")")/.agentenv/.states/$agent/plugins.json
+            mv "$record" "$state/saved-state"
+            mkdir "$record"
         fi
         printf '{"version":"%s"}\n' "$version"
         ;;
@@ -42,6 +63,7 @@ case "$1 $2" in
         if [ "$3" = --help ]; then printf '%s\n' --keep-data; exit 0; fi
         printf '%s\n' "$*" >> "$state/actions"
         rm -f "$state/plugins/$3"
+        if [ "$agent" = codex ]; then remove_section "[plugins.\"$3\"]"; fi
         ;;
     "plugin marketplace")
         case "$3" in
@@ -66,9 +88,16 @@ case "$1 $2" in
                 name=$(basename "$4")
                 case "$name" in market|market-next) name=native-market ;; esac
                 : > "$state/markets/$name"
+                if [ "$agent" = codex ]; then
+                    remove_section "[marketplaces.\"$name\"]"
+                    printf '\n[marketplaces."%s"]\nsource = "%s"\n' "$name" "$4" >> "$CODEX_HOME/config.toml"
+                fi
                 printf '{"name":"%s"}\n' "$name"
                 ;;
-            remove) printf '%s\n' "$*" >> "$state/actions"; rm -f "$state/markets/$4" ;;
+            remove)
+                printf '%s\n' "$*" >> "$state/actions"; rm -f "$state/markets/$4"
+                if [ "$agent" = codex ]; then remove_section "[marketplaces.\"$4\"]"; fi
+                ;;
             update|upgrade) : ;;
             *) exit 1 ;;
         esac

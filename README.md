@@ -3,7 +3,11 @@
 [![Build AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml)
 [![Release AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml/badge.svg?event=release)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml)
 
-**Version:** 2.4.0 · Release tag `2.4`
+**Version:** 3.0.0 · In preparation
+
+**Breaking change in 3.0.0** Existing workspaces require a storage migration.
+See the [unreleased notes](RELEASE-NOTES.md#300--unreleased) and run
+`agentenv workspace migrate --dry-run` to review it.
 
 **Breaking change** AgentEnv 2.0 does not support V1 configurations. Follow the [V1 migration guide](#migrating-from-v1) before applying an existing project.
 
@@ -39,7 +43,7 @@ AgentEnv covers the project setup and runtime around a coding agent. The feature
 
 ### 4. Project environment and agent launch
 
-- Codex and Claude Code use separate, project-isolated managed homes, keeping personal agent settings separate from project settings.
+- Codex and Claude Code use isolated runtime homes and load generated settings from the target checkout.
 - Project-wide and path-specific environment variables are applied when a workspace is loaded or an agent is started from a configured path.
 - `agentenv start codex` and `agentenv start claude` launch the native CLI with the selected workspace, isolated home, and applicable project environment.
 - The workspace selector can register, inspect, load, unload, and clean up local workspaces. Shell integration supports Bash, Zsh, and PowerShell so loading a workspace can also change the current shell directory and environment.
@@ -53,7 +57,7 @@ AgentEnv manages configuration and local policy hooks; it does not create an ope
 
 ## Install or upgrade AgentEnv
 
-The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.4` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
+The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a published tag to install that release instead. New release tags use `MAJOR.MINOR.PATCH` without a `v` prefix. Older tags such as `2.4` remain available.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
@@ -82,7 +86,10 @@ agentenv upgrade
 agentenv upgrade --tag 2.4
 ```
 
-`upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. No workspace registration or project configuration is changed.
+`upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. The installer then checks registered workspaces with the new binary and asks before migrating and reapplying them. Declining leaves the workspaces unchanged. Noninteractive and quiet upgrades do not approve migrations.
+
+Use `agentenv workspace migrate --dry-run` to inspect pending migrations. Run
+`agentenv workspace migrate` to approve them later, or pass a configuration directory to select one workspace. For scripts, `--yes` explicitly approves the migration. An interrupted migration can be retried with the same command. An upgrade from a version whose bundled installer predates this feature requires running the new command manually once.
 
 The installer verifies the release's SHA-256 sidecar and runs the downloaded binary's version command before replacing an existing installation. Public releases need no GitHub credentials. For private releases, obtain the scripts from an authenticated checkout and set `GH_TOKEN` or `GITHUB_TOKEN`; the POSIX installer also needs `jq` or `python3` to read private release metadata. Each release must contain a binary named `agentenv-<Rust target>` (with `.exe` on Windows) and a matching `.sha256` file. Tag pushes publish these assets and the installers through the release workflow.
 
@@ -121,11 +128,13 @@ AgentEnv checks the settings file syntax and the JSON object structure. The team
 
 Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
 
-AgentEnv uses `PROJECT_CONFIG_DIR/.agenthome/codex/` as `CODEX_HOME` and `PROJECT_CONFIG_DIR/.agenthome/claude/` as `CLAUDE_CONFIG_DIR`. Apply prepares these homes and records native Marketplace and plugin registrations in them. Start uses the same homes from every configured project path. For a Git configuration checkout, AgentEnv registers `.agenthome/` in the checkout's local Git `info/exclude`. Archive the configuration directory with its hidden files to include agent runtime data.
+AgentEnv uses `PROJECT_CONFIG_DIR/.agentenv/.homedirs/codex/` as `CODEX_HOME` and `PROJECT_CONFIG_DIR/.agentenv/.homedirs/claude/` as `CLAUDE_CONFIG_DIR` for native runtime data. AgentEnv writes project settings and plugin registrations to the target checkout's `.codex/config.toml` and `.claude/settings.json`. Codex rules live in the target's `.codex/rules/`. AgentEnv keeps ownership records in `.agentenv/.states/` under the configuration directory. Both runtime directories are excluded locally from Git.
+
+Codex loads project settings only for trusted projects. Configure the target's `projects.<path>.trust_level` in the project settings template when appropriate. AgentEnv supplies Codex options that require the user or session layer as session overrides. Avoid placing secrets in those templates. Apply migrates legacy settings from the managed homes into the target and retains a backup under the target agent's `.agentenv/` directory. Run `agentenv apply --dry-run` to preview the move, then apply before starting. Apply also moves legacy `.agenthome/` and `.agentenv-state/` directories under `.agentenv/`, preserving runtime data and updating recorded cache paths.
 
 The previous `.agents/codex/` and `.agents/claude/` runtime homes are no
-longer used or migrated. Apply creates fresh homes under `.agenthome/` and
-registers the configured plugins. Existing credentials and native data remain
+longer used or migrated. Apply creates runtime homes under `.agentenv/.homedirs/` and
+registers the configured plugins in the target checkout. Existing credentials and native data remain
 at their previous locations. AgentEnv leaves `.agents/skills/` and native
 Marketplace metadata in place.
 
@@ -247,7 +256,7 @@ project:
 
 Rules accept literal tokens and an optional trailing `*`. AgentEnv chooses the most restrictive decision for each prefix and agent. Every profile rule requires a saved matching selection. Config initially selects all eligible rules for trusted Marketplaces and leaves untrusted sources unselected. Path-selected rules are registered at project root and apply across the project. AgentEnv reports their root activation as INFO.
 
-Use `agentenv apply --dry-run` to preview changes and skipped rules, then `agentenv apply` to reconcile the managed homes. `agentenv doctor` checks the resulting output for drift. Claude permissions are merged with native settings. Codex rules live in `rules/agentenv-managed.rules` and leave `default.rules` untouched.
+Use `agentenv apply --dry-run` to preview changes and skipped rules, then `agentenv apply` to reconcile the target's native settings. `agentenv doctor` checks the resulting output for drift. Claude permissions are merged with native settings. Codex rules live in `.codex/rules/agentenv-managed.rules` and leave `default.rules` untouched.
 
 Native agents determine command matching. Codex rules are experimental and govern requests outside its sandbox. See the [Codex rules reference](https://developers.openai.com/codex/rules/) and [Claude permissions reference](https://code.claude.com/docs/en/permissions).
 
@@ -356,7 +365,7 @@ The project selection authorizes applicable hooks for each configured agent. Con
 
 Apply writes Codex hooks to `.codex/hooks.json` and their matching state to `.codex/config.toml` in the target checkout. Codex 0.177.4 reads hook trust from user or session layers, so `agentenv start codex` supplies verified, project-specific session state. It preserves native workspace trust and never changes the global Codex configuration. Starting Codex directly may still require native approval.
 
-Apply writes Claude Code hooks to the target's `.claude/settings.json` and merges them into `.agenthome/claude/settings.json` under the private configuration directory. The managed start uses `--setting-sources user`. Claude Code has no per-hook approval hash. Its workspace trust and managed policy still apply. Interactive trust may be requested, and headless sessions have different trust behavior. Claude Code 2.1.332 was checked with an isolated managed-home SessionStart hook.
+Apply writes Claude Code hooks to the target's `.claude/settings.json`. The managed start uses `--setting-sources project`. Claude Code has no per-hook approval hash. Its workspace trust and managed policy still apply. Interactive trust may be requested, and headless sessions have different trust behavior. Claude Code was checked with a project-scoped SessionStart hook.
 
 The generated entries are reconciled on apply, including changes to selected source definitions and deselection. Unrelated settings and hooks are preserved. Modified owned entries and detectable settings that disable hooks are reported. Review changes in Marketplace sources through the normal source-control process before applying. Managed Claude hook changes outside AgentEnv are detected before start. Direct native launches do not perform these checks.
 

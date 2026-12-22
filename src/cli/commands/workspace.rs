@@ -61,6 +61,13 @@ fn load(args: &Args) -> Result<i32> {
         }
     };
     let selected = &entries[index];
+    let config = config::load(&selected.config_root)?;
+    if runtime::project_migration_needed(&config)
+        || !runtime::storage_structure_current(&config.root)
+        || workspace::migration_pending(selected)?
+    {
+        return Err(err(15, format!("Workspace {} needs a storage migration. Run 'agentenv workspace migrate' before loading it.", selected.project_id)));
+    }
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
     let mut steps = apply::APPLY_PHASES.to_vec();
     steps.push("Prepare shell environment");
@@ -230,6 +237,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             Ok(0)
         }
         Some("load") => load(args),
+        Some("migrate") => super::workspace_migrate::run(args),
         Some("unload") => unload(args),
         Some("cleanup")
             if args.command.len() == 2
@@ -294,7 +302,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
         _ => Err(err(
             2,
-            "Use 'agentenv workspace' to load a workspace, or 'agentenv workspace cleanup|unload|shell-init'.",
+            "Use 'agentenv workspace' to load a workspace, or 'agentenv workspace migrate|cleanup|unload|shell-init'.",
         )),
     }
 }

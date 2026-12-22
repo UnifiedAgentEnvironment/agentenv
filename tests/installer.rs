@@ -172,6 +172,48 @@ mod unix {
             1
         );
     }
+
+    #[test]
+    fn upgrade_checks_workspaces_with_the_installed_binary_unless_quiet() {
+        let temporary = tempfile::tempdir().unwrap();
+        let releases = temporary.path().join("releases");
+        let install_dir = temporary.path().join("bin");
+        let home = temporary.path().join("home");
+        let call = temporary.path().join("migration-call");
+        fs::create_dir(&home).unwrap();
+        release(&releases, "latest/download", "2.0.0", true);
+        let name = asset();
+        let directory = releases.join("latest/download");
+        let binary = b"#!/bin/sh\ncase \"$1\" in\n--version) echo 2.0.0;;\nworkspace) printf '%s\\n' \"$@\" > \"$MIGRATION_CALL\";;\n*) exit 1;;\nesac\n";
+        fs::write(directory.join(&name), binary).unwrap();
+        fs::write(
+            directory.join(format!("{name}.sha256")),
+            format!("{:x}  {name}\n", Sha256::digest(binary)),
+        )
+        .unwrap();
+        let run = |operation: &str, quiet: bool| {
+            let mut command = Command::new("sh");
+            command
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
+                .args(["--no-shell-integration", "--install-dir"])
+                .arg(&install_dir)
+                .env("AGENTENV_INSTALL_OPERATION", operation)
+                .env(
+                    "AGENTENV_RELEASE_BASE_URL",
+                    format!("file://{}", releases.display()),
+                )
+                .env("MIGRATION_CALL", &call)
+                .env("HOME", &home)
+                .env("AGENTENV_INSTALL_QUIET", if quiet { "1" } else { "0" });
+            command.output().unwrap()
+        };
+        assert!(run("INSTALL", false).status.success());
+        assert!(!call.exists());
+        assert!(run("UPGRADE", true).status.success());
+        assert!(!call.exists());
+        assert!(run("UPGRADE", false).status.success());
+        assert_eq!(fs::read_to_string(call).unwrap(), "workspace\nmigrate\n");
+    }
 }
 
 #[test]

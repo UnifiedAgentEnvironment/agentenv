@@ -54,7 +54,11 @@ fn print_help() {
     );
     command(
         "workspace [COMMAND]",
-        "Load a workspace by default, unload, clean up, or initialize shell integration",
+        "Load, migrate, unload, clean up, or initialize shell integration",
+    );
+    command(
+        "workspace migrate [CONFIG_DIR] [OPTIONS]",
+        "Review and migrate registered workspaces",
     );
     format::heading("Tools");
     command(

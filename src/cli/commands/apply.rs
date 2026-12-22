@@ -314,24 +314,32 @@ fn reconcile(
         if let Some(view) = progress {
             view.report(Update::substeps(1, 3))?;
         }
-        for native in ["codex", "claude"] {
-            match runtime::plugin_preview(native, &target, config) {
-                Ok(items) => changes.extend(items.into_iter().map(|item| format!("Would {item}"))),
-                Err(error) => changes.push(format!("Conflict: {native}: {}", error.message)),
-            }
-            if config.manifest.agents.iter().any(|agent| {
-                agent
-                    == if native == "claude" {
-                        "claude-code"
-                    } else {
-                        "codex"
-                    }
-            }) {
-                match runtime::marketplace_preview(native, &target, config) {
+        if runtime::storage_migration_pending(&config.root) {
+            changes.push("Native plugin and Marketplace reconciliation will be checked after moving the existing runtime storage.".into());
+        } else {
+            for native in ["codex", "claude"] {
+                match runtime::plugin_preview(native, &target, config) {
                     Ok(items) => {
                         changes.extend(items.into_iter().map(|item| format!("Would {item}")))
                     }
                     Err(error) => changes.push(format!("Conflict: {native}: {}", error.message)),
+                }
+                if config.manifest.agents.iter().any(|agent| {
+                    agent
+                        == if native == "claude" {
+                            "claude-code"
+                        } else {
+                            "codex"
+                        }
+                }) {
+                    match runtime::marketplace_preview(native, &target, config) {
+                        Ok(items) => {
+                            changes.extend(items.into_iter().map(|item| format!("Would {item}")))
+                        }
+                        Err(error) => {
+                            changes.push(format!("Conflict: {native}: {}", error.message))
+                        }
+                    }
                 }
             }
         }

@@ -318,7 +318,7 @@ Apply SHALL prepare Spec Kit in the layout's specification root and omit Spec Ki
 
 ### Requirement: Resolve command rules per agent
 
-Apply SHALL combine project rules and eligible saved profile rules after checking the Marketplace's AgentEnv and trust settings, profile activation, and matching rule snapshots. Trust-generated selections SHALL be eligible only while the source is trusted. Explicit selections SHALL remain eligible for an active profile from the same untrusted source. Path-selected rules SHALL apply at project root. For each configured agent and normalized token prefix, Apply SHALL deduplicate rules and choose the most restrictive decision in the order `deny`, `ask`, `allow`. Source order SHALL not affect the result. Distinct prefixes SHALL remain distinct. An agent excluded by a rule or absent from the manifest SHALL receive no output for that rule.
+Apply SHALL combine project rules and eligible saved profile rules after checking the Marketplace's AgentEnv and trust settings, profile activation, and matching rule snapshots. Trust-generated selections SHALL be eligible only while the source is trusted. Explicit selections SHALL remain eligible for an active profile from the same untrusted source. Path-selected rules SHALL apply at project root.
 
 #### Scenario: Conflicting decisions
 
@@ -336,6 +336,15 @@ Apply SHALL combine project rules and eligible saved profile rules after checkin
 - **WHEN** a previously selected profile rule is revoked
 - **THEN** Apply removes its owned native output unless another applicable rule requires it
 - **AND** dry-run reports the planned removal without writing
+
+### Requirement: Resolve conflicting decisions for each agent
+
+For each configured agent and normalized token prefix, Apply SHALL deduplicate rules and choose the most restrictive decision in the order `deny`, `ask`, `allow`. Source order SHALL NOT affect the result. Distinct prefixes SHALL remain distinct. An agent excluded by a rule or absent from the manifest SHALL receive no output for that rule.
+
+#### Scenario: Resolve independent prefixes
+
+- **WHEN** two eligible rules use different token prefixes
+- **THEN** Apply retains both decisions for their configured agents
 
 ### Requirement: Render managed native command rules
 
@@ -356,7 +365,7 @@ After merging native settings, AgentEnv SHALL render applicable rules for each c
 ### Requirement: Reconcile owned command-rule output
 
 AgentEnv SHALL track the Claude permissions it adds in Git-excluded runtime
-state under `.agenthome/`. Apply SHALL remove previously owned entries
+state under the target's `.claude/.agentenv/` directory. Apply SHALL remove previously owned entries
 before adding current rules, preserving unrelated and pre-existing entries.
 It SHALL rewrite only its owned Codex rules file and report an unowned file
 at that path. `default.rules` SHALL stay untouched.
@@ -390,8 +399,7 @@ Dry-run SHALL report planned command-rule additions, removals, skipped approvals
 
 Apply SHALL render enabled Codex hooks into the target's `.codex/hooks.json`
 and their matching trust state into `.codex/config.toml`. It SHALL merge
-enabled Claude Code hooks into the target's `.claude/settings.json` and the
-configuration checkout's managed `.agenthome/claude/settings.json`. Claude
+enabled Claude Code hooks into the target's `.claude/settings.json`. Claude
 Code uses native hook entries without a per-hook trust field. Both outputs
 SHALL reflect the same project selection wherever the native harnesses support it.
 

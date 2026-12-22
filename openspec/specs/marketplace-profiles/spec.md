@@ -10,7 +10,7 @@ An explicitly opted-in Marketplace may publish conformance profiles containing t
 
 ### Requirement: Load an opted-in Marketplace catalog
 
-`agentenv: true` SHALL enable catalog discovery from `.agentenv/marketplace.yaml` for `local`, `github`, and `remote` sources. AgentEnv SHALL validate the `uae@v2` catalog ID and its profile declarations. An absent or empty Marketplace display name SHALL default to its ID. Project selections SHALL use the configured Marketplace source identity. The separate `trusted` flag SHALL control automatic activation and selection defaults, and SHALL NOT enable discovery by itself. Plugin registration SHALL remain enabled by default. A Marketplace entry SHALL enable at least one of plugin registration or AgentEnv profiles.
+`agentenv: true` SHALL enable catalog discovery from `.agentenv/marketplace.yaml` for `local`, `github`, and `remote` sources. AgentEnv SHALL validate the `uae@v2` catalog ID and its profile declarations. An absent or empty Marketplace display name SHALL default to its ID. Project selections SHALL use the configured Marketplace source identity.
 
 #### Scenario: Resolve profile declarations
 
@@ -25,9 +25,18 @@ An explicitly opted-in Marketplace may publish conformance profiles containing t
 - **AND** Apply SHALL skip that Marketplace's profile selections and preserve the saved selections
 - **AND** Doctor SHALL report the missing AgentEnv configuration without counting it as a failure
 
+### Requirement: Separate Marketplace trust and registration
+
+The separate `trusted` flag SHALL control automatic activation and selection defaults, and SHALL NOT enable discovery by itself. Plugin registration SHALL remain enabled by default. A Marketplace entry SHALL enable at least one of plugin registration or AgentEnv profiles.
+
+#### Scenario: Enable trust without AgentEnv discovery
+
+- **WHEN** a Marketplace is trusted but has `agentenv: false`
+- **THEN** native plugin registration remains available without catalog discovery
+
 ### Requirement: Merge agent default configuration
 
-Active root profiles SHALL contribute native settings from `agents/<agent-id>/` to the corresponding managed home in Marketplace declaration and profile catalog order. Root activation SHALL follow the Marketplace trust and explicit profile selection rules. Project settings from `.agentenv/agents/<agent-id>/` SHALL apply last. Path-only profile native agent settings SHALL be reported and skipped. Command rules are handled separately.
+Active root profiles SHALL contribute native settings from `agents/<agent-id>/` to the corresponding native project configuration in Marketplace declaration and profile catalog order. Root activation SHALL follow the Marketplace trust and explicit profile selection rules. Project settings from `.agentenv/agents/<agent-id>/` SHALL apply last. Path-only profile native agent settings SHALL be reported and skipped. Command rules are handled separately.
 
 #### Scenario: Overlay native settings files
 
@@ -49,7 +58,7 @@ Active root profiles SHALL contribute native settings from `agents/<agent-id>/` 
 #### Scenario: Skip path-only native settings
 
 - **WHEN** a profile is selected only for a project path and provides native settings
-- **THEN** AgentEnv reports the skipped settings without applying them to the shared agent home
+- **THEN** AgentEnv reports the skipped settings without applying them to the project configuration
 
 #### Scenario: Detect legacy Marketplace defaults
 
