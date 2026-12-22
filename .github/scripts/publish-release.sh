@@ -2,6 +2,7 @@
 set -euo pipefail
 
 : "${RELEASE_TAG:?RELEASE_TAG is required}"
+bash "$(dirname "$0")/validate-release.sh"
 targets=(
   aarch64-apple-darwin x86_64-apple-darwin
   x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu

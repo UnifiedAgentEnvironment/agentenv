@@ -1,5 +1,62 @@
 # AgentEnv – Release Notes
 
+## 3.0.0 – Unreleased
+
+AgentEnv 3.0.0 changes where project configuration and local agent data are
+stored. Existing workspaces can migrate with consent during an upgrade.
+Release versions now use `MAJOR.MINOR.PATCH`, including the patch component
+in the Git tag, for example `3.0.0`. Older tags remain installable.
+The configuration contract remains `uae@v2` and the JSON schema remains
+`2.0.0`.
+
+### Project configuration and local storage
+
+- **Breaking:** Native agent homes move from `.agenthome/` to
+  `.agentenv/.homedirs/` in the project configuration directory. AgentEnv
+  ownership records move from `.agentenv-state/` or `.agentenv-states/` to
+  `.agentenv/.states/`. Both new directories remain locally excluded from Git.
+- AgentEnv writes managed native settings and plugin registrations to the code
+  checkout’s `.codex/config.toml` and `.claude/settings.json`. Codex rules
+  live under the checkout’s `.codex/rules/`. Project templates and selections
+  remain in the configuration repository’s `.agentenv/` directory.
+- Newly generated native files and AgentEnv’s checkout ownership directories
+  are excluded locally from Git. Existing tracked project settings remain
+  tracked. Review the intended sharing policy before committing settings.
+- Managed Apply and Start keep native runtime data in the project homes and
+  leave the user’s Codex and Claude configuration untouched. Codex options that
+  require user or session scope are supplied as session overrides. Native
+  project trust and approval requirements still apply.
+- Workspace registrations and machine-local caches remain under
+  `~/.agentenv/`. Project settings and runtime ownership records are stored
+  in the project locations described above.
+- Apply reconciles managed plugins, hooks, and command rules in the checkout.
+  Unrelated native settings and unowned installations are preserved. Review
+  reported conflicts before retrying an apply.
+- Migration retains legacy settings backups under the target agent’s
+  `.agentenv/` directory, preserves runtime data, and updates recorded cache
+  paths. Review settings and backups before sharing them, especially if older
+  settings contain secrets.
+
+### Workspace migration
+
+- After installing an upgrade, the installer checks registered workspaces
+  and asks before migrating and reapplying them. Declining leaves the
+  workspaces unchanged. Quiet and noninteractive upgrades do not approve a
+  migration.
+- Use `agentenv workspace migrate --dry-run` to inspect pending work. Run
+  `agentenv workspace migrate` to approve it, or pass a configuration directory
+  to select one workspace. `--yes` explicitly approves migration for scripts.
+  The preview reports ready and blocked workspaces. Failed or interrupted work
+  can be retried after resolving reported conflicts. JSON output is available
+  with `agentenv --json workspace migrate --dry-run`.
+- Load and Start require the new storage layout. Upgrade from an older binary
+  whose bundled installer lacks the migration hook requires running the new
+  migration command manually once. Preview with `agentenv apply --dry-run`
+  and verify with `agentenv doctor` after migration.
+- The older `.agents/codex/` and `.agents/claude/` homes are not migrated.
+  Existing data there remains in place. Native skills under `.agents/skills/`
+  remain supported.
+
 ## 2.4 – AgentEnv release
 
 AgentEnv 2.4.0 adds sparse Git skill checkouts and repository path

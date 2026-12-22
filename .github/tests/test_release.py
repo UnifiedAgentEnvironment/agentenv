@@ -51,8 +51,9 @@ class ReleaseScriptsTest(unittest.TestCase):
             GH_REPO="example/agentenv",
             GH_LOG=str(self.log),
             GITHUB_OUTPUT=str(self.output),
-            RELEASE_TAG="2.3-rc1",
+            RELEASE_TAG="3.0.0-rc.1",
         )
+        (self.root / "Cargo.toml").write_text('[package]\nname = "agentenv"\nversion = "3.0.0-rc.1"\n')
         self.executable("gh", FAKE_GH)
 
     def executable(self, name, content):
@@ -180,6 +181,27 @@ class ReleaseScriptsTest(unittest.TestCase):
         result = self.run_script("publish-release.sh")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Checksum mismatch", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_release_requires_matching_three_part_version(self):
+        for tag in ("3.0", "v3.0.0", "03.0.0", "3.0.0-rc.01", "3.0.0"):
+            with self.subTest(tag=tag):
+                self.env["RELEASE_TAG"] = tag
+                result = self.run_script("validate-release.sh")
+                self.assertNotEqual(result.returncode, 0, tag)
+        self.env["RELEASE_TAG"] = "3.0.0-rc.1"
+        self.assertEqual(self.run_script("validate-release.sh").returncode, 0)
+        (self.root / "Cargo.toml").write_text('[package]\nname = "agentenv"\nversion = "3.0.0"\n')
+        self.env["RELEASE_TAG"] = "3.0.0"
+        self.assertEqual(self.run_script("validate-release.sh").returncode, 0)
+
+    def test_invalid_matching_tag_cannot_publish(self):
+        self.make_assets()
+        self.env["RELEASE_TAG"] = "3.0.0-rc.01"
+        (self.root / "Cargo.toml").write_text('[package]\nversion = "3.0.0-rc.01"\n')
+        result = self.run_script("publish-release.sh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("leading zeros", result.stderr)
         self.assertFalse(self.log.exists())
 
     def test_publish_creates_prerelease_with_all_assets(self):

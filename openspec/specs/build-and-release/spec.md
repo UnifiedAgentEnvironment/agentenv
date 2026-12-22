@@ -58,3 +58,15 @@ SHALL be published as a prerelease.
 
 - **WHEN** a tag points to a commit with a successful full `main` build
 - **THEN** the release publishes that build's assets and the release notes without rebuilding the binaries
+
+### Requirement: Validate release versions
+
+New release tags SHALL use `MAJOR.MINOR.PATCH` without a `v` prefix and match
+the package version in `Cargo.toml`. A prerelease suffix MAY follow the
+version. The workflow SHALL reject invalid or mismatched tags before locating
+build artifacts. Existing published tags remain available to installers.
+
+#### Scenario: Reject a mismatched release tag
+
+- **WHEN** a tag differs from the package version or omits a numeric component
+- **THEN** the workflow stops before locating build artifacts

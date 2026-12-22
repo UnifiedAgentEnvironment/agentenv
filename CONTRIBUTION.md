@@ -158,11 +158,13 @@ cannot supply release artifacts.
 
 ## Prepare and publish a release
 
-1. Set the package version in `Cargo.toml` and `Cargo.lock`. Use the
-   corresponding tag without a `v` prefix, for example `2.4` for `2.4.0`.
-2. Update the version and installation examples in `README.md`. Add the
-   release summary, migration notes and compatibility details to
-   `RELEASE-NOTES.md`.
+1. Set the package version in `Cargo.toml` and `Cargo.lock`. Use three numeric
+   components, such as `3.0.0`, and the identical tag without a `v` prefix.
+   A prerelease suffix such as `-rc.1` is supported. The release workflow
+   rejects invalid tags and tags that differ from the package version.
+2. Update the version in `README.md`. Add the release summary, migration
+   notes and compatibility details to `RELEASE-NOTES.md`. Keep the entry marked
+   Unreleased during preparation and remove the marker when finalizing.
 3. Archive completed OpenSpec changes and check their links. Run the
    [local verification](#local-verification-before-pushing) stages.
 4. Commit the release preparation and push it to `main`. Wait for the
