@@ -27,14 +27,18 @@ The local example uses an isolated temporary home and no network marketplaces: `
 
 The capability specifications in `specs/` describe the implemented contract. Archived changes record the designs and verification tasks for [portable command rules](changes/archive/2026-12-21-add-command-rules/proposal.md), the [Marketplace configuration editor](changes/archive/2026-12-20-add-marketplace-config-tui/proposal.md), [Codex hook approval](changes/archive/2026-12-20-approve-project-codex-hooks/proposal.md), [Claude Code hook configuration](changes/archive/2026-12-20-approve-project-claude-hooks/proposal.md), and [shared TUI components](changes/archive/2026-12-20-standardize-tui-components/proposal.md). Use the main specifications for current behavior when an earlier design differs. Remaining native platform checks are recorded in the [command-rule tasks](changes/archive/2026-12-21-add-command-rules/tasks.md).
 
-The [Linux target verification change](changes/verify-targets-on-linux/proposal.md)
-updates CI to compile the library and check all release targets on Linux.
-Native release builds remain on the platform runners. The
-[first GitHub Actions run](https://github.com/UnifiedAgentEnvironment/agentenv/actions/runs/50805600688)
-succeeded.
+The archived [Linux target verification](changes/archive/2026-12-22-verify-targets-on-linux/proposal.md)
+introduced cross-target checks. The archived [CI workflow reorganization](changes/archive/2026-12-22-reorganize-ci-workflows/proposal.md)
+separates development verification, native builds and releases. Its
+[verification tasks](changes/archive/2026-12-22-reorganize-ci-workflows/tasks.md)
+link the successful GitHub Actions runs.
 
-The [CI workflow reorganization](changes/reorganize-ci-workflows/proposal.md)
-separates development verification, native builds and releases.
+The archived [shared project instructions change](changes/archive/2026-12-22-share-project-instructions/proposal.md)
+and its Project documentation settings are reflected in the capability specs.
+
+The archived [managed home and plugin reconciliation change](changes/archive/2026-12-22-reconcile-plugins-and-relocate-agent-home/proposal.md)
+records the Windows runtime verification review in its
+[tasks](changes/archive/2026-12-22-reconcile-plugins-and-relocate-agent-home/tasks.md).
 
 The proposed [sparse checkout for Git skills](changes/add-sparse-skill-checkout/proposal.md)
 is under consideration. Its design and tasks describe a possible implementation;

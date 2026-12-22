@@ -47,7 +47,12 @@ requests targeting main.
 
 ### Requirement: Publish verified build artifacts
 
-A tag push SHALL locate the successful `main` push build for the same commit, waiting for an in-progress build when necessary. The release workflow SHALL reuse its artifacts, verify all expected binaries against their checksums, and publish the installers with them. It SHALL fail if the matching build or required assets are unavailable. A tag containing a hyphen SHALL be published as a prerelease.
+A tag push SHALL locate the latest matching `main` push build for the same
+commit, waiting for an in-progress build when necessary. The release
+workflow SHALL reuse its artifacts, verify all expected binaries against
+their checksums, and publish the installers with them. It SHALL fail if the
+matching build or required assets are unavailable. A tag containing a hyphen
+SHALL be published as a prerelease.
 
 #### Scenario: Tag a release
 

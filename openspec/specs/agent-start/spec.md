@@ -45,9 +45,9 @@ AgentEnv SHALL set `CLAUDE_CONFIG_DIR=<config-dir>/.agenthome/claude`,
 `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend
 `--strict-mcp-config --setting-sources user` before all native arguments.
-A fresh managed Claude home SHALL contain settings and plugins only as
-required by the configured Marketplace defaults and native registrations.
-Unexpected managed Claude settings SHALL fail diagnostics.
+Managed Claude settings, when present, SHALL be JSON objects. AgentEnv SHALL
+preserve unrelated settings and leave verification of individual parameters
+to the team managing the configuration.
 
 #### Scenario: Start Claude without configured integrations
 

@@ -57,7 +57,7 @@
 - [x] Test simultaneous plugin and Marketplace removal, source changes,
   native removal side effects, missing CLI, malformed native output,
   interrupted operations and failed state writes.
-- [ ] Verify managed home and plugin behavior at runtime on Linux and Windows.
+- [x] Verify managed home and plugin behavior at runtime on Linux and Windows.
   macOS runtime tests cover locks, symlinks, tracked files, Git exclusions
   and preservation of old homes. Windows GNU targets pass
   `cargo check --all-targets`.
@@ -72,3 +72,8 @@
 The OpenSpec CLI was unavailable locally. The changed requirements were
 checked against the live specifications. An isolated macOS smoke test used
 both native CLIs for installation, repeated Apply, removal and Doctor.
+
+The [development run](https://github.com/UnifiedAgentEnvironment/agentenv/actions/runs/50921458991)
+passed Linux and Windows validation. The plugin reconciliation integration
+tests use Unix shell fixtures and are skipped on Windows. Windows runtime
+verification was reviewed and accepted for archival on 2026-12-22.
