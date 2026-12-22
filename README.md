@@ -109,6 +109,8 @@ A Marketplace profile can provide native settings under its own `agents/` direct
 
 The config checkout can also provide `.agentenv/agents/codex/config.toml` and `.agentenv/agents/claude-code/settings.json`. JSON objects and TOML tables merge recursively. Arrays and scalar values replace matching values, and unrelated keys are preserved.
 
+AgentEnv checks the settings file syntax and the JSON object structure. The team managing the settings is responsible for verifying that individual parameters work with its installed agent versions. `agentenv doctor` includes the available agents' native doctor reports for troubleshooting. Their results are informational.
+
 Run `agentenv workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentenv workspace cleanup --dry-run` to preview stale registrations, then `agentenv workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
 
 AgentEnv uses `PROJECT_CONFIG_DIR/.agenthome/codex/` as `CODEX_HOME` and `PROJECT_CONFIG_DIR/.agenthome/claude/` as `CLAUDE_CONFIG_DIR`. Apply prepares these homes and records native Marketplace and plugin registrations in them. Start uses the same homes from every configured project path. For a Git configuration checkout, AgentEnv registers `.agenthome/` in the checkout's local Git `info/exclude`. Archive the configuration directory with its hidden files to include agent runtime data.

@@ -206,7 +206,7 @@ pub fn launch_with_report(
         return Err(err(15, format!("Unregistered Claude home {} contains settings.json. Remove it or register a private project that declares the required marketplace/plugins.", managed_home.display())));
     }
     if native == "claude" && config.as_ref().is_some_and(|c| !claude_home_clean(c)) {
-        return Err(err(15, "Managed Claude home contains unexpected settings. Remove settings.json from the managed home and retry."));
+        return Err(err(15, "Managed Claude settings or ownership records are unreadable. Review them before retrying."));
     }
     if verbose {
         crate::console::format::info(format!("Project root: {}", root.display()));

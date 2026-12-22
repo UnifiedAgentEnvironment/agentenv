@@ -117,8 +117,16 @@ fn require_untracked(root: &Path, paths: &[&str]) -> Result<()> {
 fn ensure_claude_settings(path: &Path) -> Result<()> {
     let settings = path.join("settings.json");
     if settings.exists() {
-        let value: Value = serde_json::from_slice(&fs::read(&settings).map_err(|e| err(15, e.to_string()))?)
-            .map_err(|e| err(15, format!("Invalid Claude settings.json at {}: {e}. Remove unexpected settings from this managed home.", settings.display())))?;
+        let bytes = fs::read(&settings).map_err(|e| err(15, e.to_string()))?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            err(
+                15,
+                format!(
+                    "Invalid Claude settings.json at {}: {e}. Fix the JSON before retrying.",
+                    settings.display()
+                ),
+            )
+        })?;
         value
             .as_object()
             .ok_or_else(|| err(15, "Claude settings.json must be an object"))?;
@@ -156,7 +164,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn managed_claude_home_accepts_valid_settings_and_rejects_invalid_settings() {
+    fn managed_claude_home_accepts_unknown_settings_and_rejects_invalid_json() {
         let root = tempfile::tempdir().unwrap();
         let config = crate::config::validate_text(
             root.path(),
@@ -178,9 +186,12 @@ mod tests {
             r#"{"theme":"dark","unknownSetting":true}"#,
         )
         .unwrap();
-        assert!(!claude_home_clean(&config));
+        assert!(claude_home_clean(&config));
 
         fs::write(home.join("settings.json"), r#"{"theme":"sepia"}"#).unwrap();
+        assert!(claude_home_clean(&config));
+
+        fs::write(home.join("settings.json"), "{").unwrap();
         assert!(!claude_home_clean(&config));
     }
 }

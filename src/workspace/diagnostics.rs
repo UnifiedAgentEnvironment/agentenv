@@ -430,7 +430,7 @@ fn check_workspace(
         } else {
             "codex"
         };
-        if crate::find_executable(native).is_none() {
+        let Some(executable) = crate::find_executable(native) else {
             match crate::runtime::pending_plugin_cleanup(native, &config) {
                 Ok(false) => checks.push(Check::skip(
                     format!("agent.{native}"),
@@ -444,7 +444,7 @@ fn check_workspace(
                 .iter_mut()
                 .for_each(|check| check.task = Some(agent.clone()));
             continue;
-        }
+        };
         checks.push(Check::new(
             format!("marketplace.{native}"),
             crate::runtime::marketplaces_current(native, target, &config),
@@ -569,10 +569,27 @@ fn check_workspace(
                 Err(error) => (false, error.message),
             };
             checks.push(Check::new("hooks.claude", current, detail));
+            let settings_current = crate::runtime::claude_home_clean(&config);
             checks.push(Check::new(
                 "claude.settings",
-                crate::runtime::claude_home_clean(&config),
-                format!("Managed Claude settings inspected for {}", target.display()),
+                settings_current,
+                if settings_current {
+                    format!("Managed Claude settings inspected for {}", target.display())
+                } else {
+                    "Managed Claude settings or ownership records are unreadable. Review them before running agentenv apply.".to_owned()
+                },
+            ));
+        }
+        if matches!(mode, skills::ResolveMode::Preview) {
+            progress(Update::task(
+                &format!("Native {native} doctor"),
+                &format!("Collect the native {native} diagnostic report"),
+            ))?;
+            checks.push(crate::runtime::agent_doctor(
+                native,
+                &executable,
+                target,
+                &config,
             ));
         }
         for check in &mut checks[first_check..] {

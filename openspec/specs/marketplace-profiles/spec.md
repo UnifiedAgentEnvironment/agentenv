@@ -34,7 +34,6 @@ Active root profiles SHALL contribute native settings from `agents/<agent-id>/` 
 - **WHEN** an active root profile or the project supplies `config.toml` for Codex or `settings.json` for Claude Code
 - **THEN** project-directory placeholders are expanded, JSON objects and TOML tables merge recursively, and arrays and scalars at matching keys are replaced
 - **AND** unrelated settings and management of owned entries are preserved
-- **AND** Claude Code settings validate against the bundled strict settings schema, rejecting unknown top-level keys and invalid values
 
 #### Scenario: Merge root profile settings
 

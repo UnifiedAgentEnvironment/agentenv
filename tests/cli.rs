@@ -2082,11 +2082,13 @@ fn requested_plugin_version_reports_native_mismatch() {
 
 #[cfg(unix)]
 #[test]
-fn doctor_rejects_unexpected_claude_settings() {
+fn doctor_accepts_unknown_claude_settings_but_rejects_invalid_json() {
     let f = Fixture::new(false);
     f.apply();
     let home = f.private.join(".agenthome/claude");
     fs::write(home.join("settings.json"), r#"{"mcpServers": {}}"#).unwrap();
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    fs::write(home.join("settings.json"), "{").unwrap();
     let result = f.run(&f.repo, &["--json", "doctor"]);
     assert_eq!(result.status.code(), Some(17));
     let output: Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -2095,6 +2097,64 @@ fn doctor_rejects_unexpected_claude_settings() {
         .unwrap_or("")
         .starts_with("claude.settings")
         && c["status"] == "FAIL"));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_includes_native_reports_without_changing_workspace_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    f.apply();
+    for (native, variable) in [("codex", "CODEX_HOME"), ("claude", "CLAUDE_CONFIG_DIR")] {
+        let script = f.bin.join(native);
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = doctor ]; then\n touch \"${variable}/doctor-called\"\n printf 'report for %s in %s at %s\\n' '{native}' \"$PWD\" \"${variable}\"\n echo 'native warning' >&2\n exit 3\nfi\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(f.run_loaded(&f.repo, &["start", "codex"]).status.success());
+    assert!(f.run_loaded(&f.repo, &["start", "claude"]).status.success());
+    for native in ["codex", "claude"] {
+        assert!(!f
+            .private
+            .join(".agenthome")
+            .join(native)
+            .join("doctor-called")
+            .exists());
+    }
+    let report = f.json(&f.repo, &["--json", "doctor"]);
+    assert_eq!(report["status"], "valid");
+    for native in ["codex", "claude"] {
+        assert!(f
+            .private
+            .join(".agenthome")
+            .join(native)
+            .join("doctor-called")
+            .exists());
+        let check = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["id"] == format!("doctor.{native}"))
+            .unwrap();
+        assert_eq!(check["status"], "INFO");
+        let message = check["message"].as_str().unwrap();
+        assert!(message.contains(&format!("report for {native}")));
+        assert!(message.contains(f.repo.to_str().unwrap()));
+        assert!(message.contains(f.private.join(".agenthome").join(native).to_str().unwrap()));
+        assert!(message.contains("native warning"));
+    }
+    let console = f.run(&f.repo, &["doctor", "--console"]);
+    let text = String::from_utf8_lossy(&console.stdout);
+    assert!(text.contains("report for codex"));
+    assert!(text.contains("report for claude"));
+    assert!(text.contains("native warning"));
 }
 
 #[test]
@@ -3981,8 +4041,7 @@ fn command_rules_preview_apply_drift_and_cleanup() {
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     native["unexpected"] = Value::Bool(true);
     fs::write(&settings, serde_json::to_vec(&native).unwrap()).unwrap();
-    let doctor = f.run(&f.repo, &["--json", "doctor"]);
-    assert_eq!(doctor.status.code(), Some(17));
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     native.as_object_mut().unwrap().remove("unexpected");
     fs::write(&settings, serde_json::to_vec(&native).unwrap()).unwrap();
     f.json(&f.repo, &["--json", "apply"]);
@@ -4219,7 +4278,7 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
         .unwrap();
         fs::write(
             dir.join("agents/claude-code/settings.json"),
-            format!(r#"{{"model":"{id}","env":{{"PROFILE_{id}":"true"}}}}"#),
+            format!(r#"{{"model":"{id}","futureSetting":true,"env":{{"PROFILE_{id}":"true"}}}}"#),
         )
         .unwrap();
     }
@@ -4267,6 +4326,7 @@ fn native_profile_settings_follow_catalog_order_and_skip_path_only() {
     )
     .unwrap();
     assert_eq!(json["model"], "first");
+    assert_eq!(json["futureSetting"], true);
     assert_eq!(json["env"]["PROFILE_first"], "true");
     assert!(json["env"].get("PROFILE_path").is_none());
     f.json(&f.repo, &["--json", "apply"]);

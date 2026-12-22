@@ -1,4 +1,5 @@
 mod defaults;
+mod doctor;
 mod home;
 mod launch;
 mod marketplaces;
@@ -6,6 +7,7 @@ mod native_rules;
 mod plugins;
 
 pub(crate) use defaults::{codex_hooks_enabled, preflight_hooks};
+pub(crate) use doctor::agent_doctor;
 
 pub use defaults::{
     claude_hooks_current, command_rules_current, preview_command_rules, preview_hooks,

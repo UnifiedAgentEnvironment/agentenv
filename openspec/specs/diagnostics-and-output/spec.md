@@ -145,6 +145,10 @@ A human-readable configuration error SHALL show `Project configuration error` in
 - **WHEN** doctor inspects a registered workspace
 - **THEN** it checks the manifest digest, layout, specification location, target binding, code origin where required, enabled specification directories at their resolved root, configured project roots, managed links and generated files, and local Git exclusions
 - **AND** it checks Marketplace and project-wide plugin state, resolved standalone skill identities, copied skill assets, generated instructions, and managed Claude settings
+- **AND** it includes the configured agents' native doctor output as informational diagnostics when their CLIs are available
+
+Native doctor results SHALL be informational and SHALL NOT change the workspace
+doctor exit code or run during apply and start verification.
 
 #### Scenario: A managed link is removed
 

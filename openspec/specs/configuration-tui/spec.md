@@ -70,7 +70,6 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **THEN** the editor targets the shared file or the corresponding
   `config.toml` or `settings.json` in the agent directory
 - **AND** it validates edited settings in the native format before saving
-- **AND** Claude Code settings validate against the bundled strict settings schema
 - **AND** F2, Save & Exit, and Save & Apply persist changed files with the
   manifest, while Exit without Saving discards pending changes
 
