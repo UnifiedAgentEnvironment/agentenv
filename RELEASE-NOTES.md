@@ -1,5 +1,50 @@
 # AgentEnv – Release Notes
 
+## 2.4 – AgentEnv release
+
+AgentEnv 2.4.0 adds sparse Git skill checkouts and repository path
+placeholders, and improves progress reporting and diagnostics. The manifest
+contract remains `uae@v2`. JSON and workspace schemas remain at `2.0.0`.
+
+### Sparse Git skills
+
+- Set `sparse` to the repository-relative directory containing `SKILL.md`
+  for GitHub and remote Git skills. AgentEnv validates the name and copies
+  the skill's regular assets. Full and sparse sources use separate caches.
+- Git requests blob filtering when supported. If the server ignores it,
+  AgentEnv keeps the working tree sparse and reports the limitation.
+  Local and Marketplace skills cannot set `sparse`.
+
+### Repository path placeholders
+
+- **Breaking:** Replace `<PROJECT CONFIG DIR>` and
+  `<PROJECT REPOSITORY DIR>` in templates with
+  `<AGENTENV_CONFIG_PATH>` and `<AGENTENV_CODE_PATH>`, respectively.
+- Apply expands the canonical paths in managed Markdown, JSON and TOML,
+  including JSON and TOML keys. Source templates remain unchanged.
+  Single Repository projects resolve both names to the same directory.
+- Review affected templates and native settings with `agentenv apply --dry-run`, then apply and run `agentenv doctor`.
+
+### CLI and configuration
+
+- Doctor summarizes failures and informational findings. Console and full-screen
+  progress show weighted step completion, with aligned markers and clearer
+  phase outcomes. Workspace cleanup reports findings before removal.
+- Config uses consistent keyboard legends and shows the Sparse field in skill
+  details even when unset.
+- Claude Code settings retain syntax and object checks. Teams verify individual
+  settings against their installed Claude Code version. Native doctor reports
+  remain informational.
+
+### Hook scope
+
+The Framework supports Marketplace hook selection in the global `/ (global)`
+context. Review path-only hook selections and select hooks globally when
+project-wide execution is intended. AgentEnv 2.4 still accepts path-only AI
+hooks based on invocation or process directory. This does not isolate every
+file touched by a tool. Path-selected command rules remain project-wide and
+Doctor reports their root activation.
+
 ## 2.3 – AgentEnv release
 
 AgentEnv 2.3.0 unifies project instructions for Codex and Claude Code,

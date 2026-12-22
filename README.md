@@ -3,7 +3,7 @@
 [![Build AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/build.yml)
 [![Release AgentEnv](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml/badge.svg?event=release)](https://github.com/UnifiedAgentEnvironment/agentenv/actions/workflows/release.yml)
 
-**Version:** 2.3.0 · Release tag `2.3`
+**Version:** 2.4.0 · Release tag `2.4`
 
 **Breaking change** AgentEnv 2.0 does not support V1 configurations. Follow the [V1 migration guide](#migrating-from-v1) before applying an existing project.
 
@@ -53,14 +53,14 @@ AgentEnv manages configuration and local policy hooks; it does not create an ope
 
 ## Install or upgrade AgentEnv
 
-The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.3` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
+The installers fetch the latest published [AgentEnv release](https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest) by default. Run the same command again to update. Pass a tag such as `2.4` to install that release instead. AgentEnv release tags use version numbers without a `v` prefix.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
 curl -fL https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh 2.3
+sh install.sh 2.4
 ```
 
 It installs to `~/.local/bin/agentenv` by default. Use `--install-dir DIR` or `AGENTENV_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -70,7 +70,7 @@ On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS
 ```powershell
 Invoke-WebRequest https://github.com/UnifiedAgentEnvironment/agentenv/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 2.3
+./install.ps1 2.4
 ```
 
 Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentenv\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
@@ -79,7 +79,7 @@ After the first installation, upgrade from any directory:
 
 ```text
 agentenv upgrade
-agentenv upgrade --tag 2.3
+agentenv upgrade --tag 2.4
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentenv.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -303,7 +303,7 @@ gitHooks:
     command: '"$AGENTENV_PROFILE_ROOT/scripts/verify.sh"'
 ```
 
-An optional `instructions.md` beside each profile.yaml contributes shared instructions at the scope where the profile is active. Native settings are applied for active root profiles and can independently contain hooks or permissions. Review them separately in Config. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A trusted forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically only for trusted, AgentEnv-enabled Marketplaces. Untrusted forced profiles require explicit selection. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+An optional `instructions.md` beside each profile.yaml contributes shared instructions at the scope where the profile is active. Native settings are applied for active root profiles and can independently contain hooks or permissions. Review them separately in Config. Move legacy Marketplace-wide `.agentenv/agents/<agent-id>/` files and shared `AGENTS.md` files beside profiles into the profiles that use them. A trusted forced profile can hold shared defaults. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTENV_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically only for trusted, AgentEnv-enabled Marketplaces. Untrusted forced profiles require explicit selection. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. The Framework supports Marketplace AI and Git hook activation only in the global `/ (global)` context. Select the profile and hooks at root for project-wide use. Path-only AI hook selections may still be accepted by AgentEnv 2.4 and are evaluated by invocation or process directory. They do not cover every file touched by a tool. Hook commands run in the target checkout.
 
 Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
 
@@ -316,7 +316,7 @@ apiVersion: uae@v2
 selections:
   - marketplace: organization/marketplace
     profile: java
-    scope: frontend # use "." for the repository root
+    scope: "." # global profile and hook selection
     hooks: [ai:context]
     commandRules:
       - {command: git status *, decision: allow}
@@ -325,7 +325,7 @@ selections:
 
 Before reconciliation, **Apply** and **Save & Apply** try to refresh the configured Marketplaces and standalone skills. Successful fetches update the local workspace cache. If a fetch fails, Apply warns and uses a verified local copy of the requested ref or an existing native Marketplace registration where applicable. Apply checks source availability before changing the target checkout. A missing required source stops Apply.
 
-`apply` reads this file without asking again. It resolves active profiles and uses saved hook and rule selections. New items stay inactive until Config saves them. Removing trust invalidates automatic selections while preserving explicit choices for explicitly active profiles. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Apply reconciles managed plugins by selector and constraint. It removes deselected plugins, repairs missing installations and replaces incompatible versions using the native CLI. Unowned installations are preserved. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
+`apply` reads this file without asking again. It resolves active profiles and uses saved hook and rule selections. New items stay inactive until Config saves them. Removing trust invalidates automatic selections while preserving explicit choices for explicitly active profiles. Global profile and skill selections apply throughout the repository; path selections add scope-specific entries. The Framework supports hook selection only at root. Path-selected command rules are registered at root and apply project-wide; Doctor reports that scope. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Apply reconciles managed plugins by selector and constraint. It removes deselected plugins, repairs missing installations and replaces incompatible versions using the native CLI. Unowned installations are preserved. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
 `forced` activates the profile at root when the Marketplace is trusted and AgentEnv is enabled. Both flags default to false. Review existing sources and save selections in Config when migrating from implicit activation. Changing a source, ref, or sparse selection in Config clears its trust and source-bound choices. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. `agentenv doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
 
@@ -360,7 +360,7 @@ Apply writes Claude Code hooks to the target's `.claude/settings.json` and merge
 
 The generated entries are reconciled on apply, including changes to selected source definitions and deselection. Unrelated settings and hooks are preserved. Modified owned entries and detectable settings that disable hooks are reported. Review changes in Marketplace sources through the normal source-control process before applying. Managed Claude hook changes outside AgentEnv are detected before start. Direct native launches do not perform these checks.
 
-Managed starts keep the repository root as the native process directory. For a start invoked within a configured path, scoped hooks use the invocation directory when the native process remains at the repository root. If the native process changes to another directory, its working directory determines the scope. This scope follows the process and invocation directory, not every file touched by a tool.
+Select Marketplace hooks at `/ (global)` for project-wide behavior. AgentEnv 2.4 still accepts existing path-only AI hook selections. Managed starts keep the repository root as the native process directory and use the invocation directory for these hooks when the process remains at root. If the native process changes directory, that directory determines the scope. This behavior provides no reliable file-level isolation. Review path-only selections before applying.
 
 Supported AI events are `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`. Supported Git events are `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, `pre-push`, `post-checkout`, `post-merge`, and `pre-merge-commit`. Hook event behavior and decision outputs are defined by the native agents; see the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Claude Code hook reference](https://code.claude.com/docs/en/hooks).
 

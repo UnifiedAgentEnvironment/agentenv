@@ -156,6 +156,21 @@ requires reusable workflows to live directly in `.github/workflows/`.
 The release workflow never builds binaries itself. A pull-request build
 cannot supply release artifacts.
 
+## Prepare and publish a release
+
+1. Set the package version in `Cargo.toml` and `Cargo.lock`. Use the
+   corresponding tag without a `v` prefix, for example `2.4` for `2.4.0`.
+2. Update the version and installation examples in `README.md`. Add the
+   release summary, migration notes and compatibility details to
+   `RELEASE-NOTES.md`.
+3. Archive completed OpenSpec changes and check their links. Run the
+   [local verification](#local-verification-before-pushing) stages.
+4. Commit the release preparation and push it to `main`. Wait for the
+   successful AgentEnv Build run for that exact commit.
+5. Create and push the release tag on that commit. The Release workflow
+   verifies the build artifacts and publishes the binaries, checksums,
+   installers and release notes. Check the workflow and release assets.
+
 ## Install a specific GitHub Actions build
 
 Install the [GitHub CLI](https://cli.github.com/) and sign in with access to
