@@ -180,17 +180,30 @@ fn reconcile(
     let prepared = if dry_run {
         None
     } else {
+        let mut source_steps = 0;
         let reused = prepared.filter(|prepared| prepared.matches(config));
         let sources = if let Some(prepared) = reused {
+            source_steps = 1;
             if let Some(view) = progress {
                 view.note("Use source metadata prepared by the project configuration editor")?;
             }
             prepared
         } else {
             owned_sources =
-                console::refresh_metadata_for_apply(config, |_, _, update| match progress {
-                    Some(view) => view.report(update),
-                    None => Ok(()),
+                console::refresh_metadata_for_apply(config, |current, total, update| {
+                    if let Update::Task { .. } = update {
+                        source_steps = total;
+                    }
+                    if let Some(view) = progress {
+                        if matches!(update, Update::Task { .. }) {
+                            view.report(Update::substeps(current.saturating_sub(1), total + 1))?;
+                        }
+                        view.report(update)?;
+                        if matches!(update, Update::TaskFinished { .. }) {
+                            view.report(Update::substeps(current, total + 1))?;
+                        }
+                    }
+                    Ok(())
                 })?;
             &owned_sources
         };
@@ -203,11 +216,13 @@ fn reconcile(
             }
         }
         if let Some(view) = progress {
+            view.report(Update::substeps(source_steps, source_steps + 1))?;
             view.report(Update::task("Check source availability", "Verify that the required Marketplace and skill sources are available before applying changes"))?;
         }
         runtime::preflight_marketplace_sources(config, sources)?;
         if let Some(view) = progress {
             view.done("Source availability checked")?;
+            view.report(Update::substeps(source_steps + 1, source_steps + 1))?;
             view.advance()?;
         }
         Some(sources)
@@ -242,6 +257,9 @@ fn reconcile(
             },
         )?
     };
+    if let Some(view) = progress {
+        view.report(Update::substeps(1, 2))?;
+    }
     workspace::validate_checkout(config, &target)?;
     if let Some(view) = progress {
         for change in &changes {
@@ -250,6 +268,7 @@ fn reconcile(
             }
         }
         view.done(format!("Validated target: {}", target.display()))?;
+        view.report(Update::substeps(2, 2))?;
         view.advance()?;
     }
     let current = workspace::preview(&config.root)?;
@@ -292,6 +311,9 @@ fn reconcile(
         changes.extend(runtime::preview_defaults(&updated, config)?);
         changes.extend(runtime::preview_command_rules(&updated, config)?);
         changes.extend(runtime::preview_hooks(&updated, config)?);
+        if let Some(view) = progress {
+            view.report(Update::substeps(1, 3))?;
+        }
         for native in ["codex", "claude"] {
             match runtime::plugin_preview(native, &target, config) {
                 Ok(items) => changes.extend(items.into_iter().map(|item| format!("Would {item}"))),
@@ -314,6 +336,7 @@ fn reconcile(
             }
         }
         if let Some(view) = progress {
+            view.report(Update::substeps(2, 3))?;
             if view.streamed() {
                 for change in &changes[start..] {
                     if change.starts_with("Conflict: ") {
@@ -323,6 +346,7 @@ fn reconcile(
                     }
                 }
             }
+            view.report(Update::substeps(3, 3))?;
             view.advance()?;
             view.note(format!("Planned changes: {}", changes.len()))?;
         }
@@ -344,12 +368,27 @@ fn reconcile(
             view.done("Native agent configuration checked")?;
             view.advance()?;
         }
+        let mut doctor_phase = 0;
+        let doctor_phases = workspace::DOCTOR_PHASES.len();
         let (checks, code) = workspace::doctor_installed_reporting(&updated, &mut |update| {
             if let Some(view) = progress {
-                view.report(match update {
-                    Update::Phase(label) => Update::task(label, label),
+                let update = match update {
+                    Update::Phase(label) => {
+                        if let Some(index) = workspace::DOCTOR_PHASES
+                            .iter()
+                            .position(|phase| *phase == label)
+                        {
+                            doctor_phase = index;
+                            view.report(Update::substeps(index, doctor_phases))?;
+                        }
+                        Update::task(label, label)
+                    }
+                    Update::Substeps { completed, total } if total > 0 => {
+                        Update::substeps(doctor_phase * total + completed, doctor_phases * total)
+                    }
                     update => update,
-                })?;
+                };
+                view.report(update)?;
             }
             Ok(())
         })?;

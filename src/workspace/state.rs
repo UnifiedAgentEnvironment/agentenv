@@ -187,43 +187,61 @@ pub fn cleanup_reporting(
         )))?;
     }
 
+    progress(Update::substeps(1, 1))?;
     progress(Update::Phase(directories))?;
     let mut stale = Vec::new();
-    for candidate in candidates {
+    let directory_steps = candidates.len().max(1);
+    let no_candidates = candidates.is_empty();
+    for (index, candidate) in candidates.into_iter().enumerate() {
         progress(Update::task(
             &candidate.project_id,
             "Check the registered config and checkout directories",
         ))?;
         let status = path_status(&candidate)?;
-        match (status.private_exists, status.checkout_exists) {
+        let is_stale = match (status.private_exists, status.checkout_exists) {
             (true, Some(true)) => {
                 progress(Update::Done(&format!(
                     "{} · Config and checkout directories exist",
                     candidate.project_id
                 )))?;
-                continue;
+                false
             }
             (true, None) => {
                 progress(Update::Detail(&format!(
                     "{} · Config directory exists; checkout is not registered",
                     candidate.project_id
                 )))?;
-                continue;
+                false
             }
-            (false, Some(false)) => progress(Update::Warning(&format!(
-                "{} · Stale registration: config and checkout directories are missing",
-                candidate.project_id
-            )))?,
-            (false, _) => progress(Update::Warning(&format!(
-                "{} · Stale registration: config directory is missing",
-                candidate.project_id
-            )))?,
-            (true, Some(false)) => progress(Update::Warning(&format!(
-                "{} · Stale registration: checkout directory is missing",
-                candidate.project_id
-            )))?,
+            (false, Some(false)) => {
+                progress(Update::Warning(&format!(
+                    "{} · Stale registration: config and checkout directories are missing",
+                    candidate.project_id
+                )))?;
+                true
+            }
+            (false, _) => {
+                progress(Update::Warning(&format!(
+                    "{} · Stale registration: config directory is missing",
+                    candidate.project_id
+                )))?;
+                true
+            }
+            (true, Some(false)) => {
+                progress(Update::Warning(&format!(
+                    "{} · Stale registration: checkout directory is missing",
+                    candidate.project_id
+                )))?;
+                true
+            }
+        };
+        if is_stale {
+            stale.push(candidate);
         }
-        stale.push(candidate);
+        progress(Update::substeps(index + 1, directory_steps))?;
+    }
+    if no_candidates {
+        progress(Update::substeps(1, 1))?;
     }
     progress(Update::Detail(&format!(
         "Stale registrations found: {}",
@@ -231,18 +249,24 @@ pub fn cleanup_reporting(
     )))?;
 
     progress(Update::Phase(reconcile))?;
+    let reconcile_steps = stale.len().max(1);
     if dry_run {
-        for candidate in &stale {
+        for (index, candidate) in stale.iter().enumerate() {
             progress(Update::Detail(&format!(
                 "Would remove stale workspace registration '{}'",
                 candidate.project_id
             )))?;
+            progress(Update::substeps(index + 1, reconcile_steps))?;
+        }
+        if stale.is_empty() {
+            progress(Update::substeps(1, 1))?;
         }
         return Ok(stale);
     }
 
     let mut removed = Vec::new();
-    for candidate in stale {
+    let no_stale = stale.is_empty();
+    for (index, candidate) in stale.into_iter().enumerate() {
         progress(Update::task(
             &candidate.project_id,
             "Recheck the registration before removal",
@@ -256,6 +280,7 @@ pub fn cleanup_reporting(
                     "{} · Registration was already removed",
                     candidate.project_id
                 )))?;
+                progress(Update::substeps(index + 1, reconcile_steps))?;
                 continue;
             }
             Err(error) => {
@@ -282,6 +307,7 @@ pub fn cleanup_reporting(
                 "{} · Directories are available again; kept the registration",
                 current.project_id
             )))?;
+            progress(Update::substeps(index + 1, reconcile_steps))?;
             continue;
         }
         fs::remove_file(&path).map_err(|error| {
@@ -298,6 +324,10 @@ pub fn cleanup_reporting(
             current.project_id
         )))?;
         removed.push(current);
+        progress(Update::substeps(index + 1, reconcile_steps))?;
+    }
+    if no_stale {
+        progress(Update::substeps(1, 1))?;
     }
     Ok(removed)
 }

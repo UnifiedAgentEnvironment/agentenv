@@ -110,6 +110,7 @@ fn check_workspace(
         error.code = 17;
         error
     })?;
+    progress(Update::substeps(1, 3))?;
     let Some(target) = &workspace.target_root else {
         return failed_diagnostic(
             Check::fail("workspace.target", "Run agentenv apply --target <repo>"),
@@ -138,6 +139,7 @@ fn check_workspace(
             );
         }
     };
+    progress(Update::substeps(2, 3))?;
     let specification_root = config.specification_root(target);
     let specification_error =
         crate::config::specification_directory_plan(&config, specification_root);
@@ -177,6 +179,7 @@ fn check_workspace(
             ),
         ));
     }
+    progress(Update::substeps(3, 3))?;
     enter_phase!(repository);
     progress(Update::task("Validate workspace state", "Compare the project manifest, profile selections and repository source with the workspace registration"))?;
     checks.push(comparison(
@@ -200,6 +203,7 @@ fn check_workspace(
             "Target directory matches the project configuration."
         },
     ));
+    progress(Update::substeps(1, 2))?;
     let roots = match project_roots(&config, target) {
         Ok(roots) => roots,
         Err(error) => {
@@ -211,6 +215,7 @@ fn check_workspace(
             return Ok((checks, 17));
         }
     };
+    progress(Update::substeps(2, 2))?;
     enter_phase!(sources);
     progress(Update::task(
         "Resolve skills",
@@ -225,6 +230,7 @@ fn check_workspace(
             error
         })?
     };
+    progress(Update::substeps(1, 2))?;
     progress(Update::task(
         "Check profiles and hooks",
         "Resolve the active profiles and their enabled hooks",
@@ -253,6 +259,7 @@ fn check_workspace(
             super::available_profiles(&available, profiles::activate(&config, &catalog)?)
         }
     };
+    progress(Update::substeps(2, 2))?;
     enter_phase!(files);
     progress(Update::task("Compare desired state", "Compare managed copies, links, skill selections and native hook settings with their sources"))?;
     let mut planned = guidance::plan(&available, &roots, &resolved, &active_profiles, git)
@@ -310,6 +317,7 @@ fn check_workspace(
             ));
         }
     }
+    progress(Update::substeps(1, 2))?;
     progress(Update::task(
         "Inspect checkout files",
         "Verify managed links and generated files in the target directory",
@@ -394,6 +402,7 @@ fn check_workspace(
             "Git worktree does not use the AgentEnv hook directory. Run agentenv apply to restore it.",
         ));
     }
+    progress(Update::substeps(2, 2))?;
     enter_phase!(registrations);
     match super::mapping::agent_home_excluded(&config.root) {
         Ok(current) => checks.push(comparison(
@@ -422,7 +431,14 @@ fn check_workspace(
         }
     }
 
-    for agent in &config.manifest.agents {
+    let native_steps = if matches!(mode, skills::ResolveMode::Preview) {
+        2
+    } else {
+        1
+    };
+    let registration_steps = config.manifest.agents.len() * native_steps + 2;
+    progress(Update::substeps(1, registration_steps))?;
+    for (agent_index, agent) in config.manifest.agents.iter().enumerate() {
         let first_check = checks.len();
         progress(Update::task(agent, &format!("Check native Marketplace registrations, plugins, command rules and hooks for {agent}")))?;
         let native = if agent == "claude-code" {
@@ -443,6 +459,10 @@ fn check_workspace(
             checks[first_check..]
                 .iter_mut()
                 .for_each(|check| check.task = Some(agent.clone()));
+            progress(Update::substeps(
+                (agent_index + 1) * native_steps + 1,
+                registration_steps,
+            ))?;
             continue;
         };
         checks.push(Check::new(
@@ -581,6 +601,10 @@ fn check_workspace(
             ));
         }
         if matches!(mode, skills::ResolveMode::Preview) {
+            progress(Update::substeps(
+                agent_index * native_steps + 2,
+                registration_steps,
+            ))?;
             progress(Update::task(
                 &format!("Native {native} doctor"),
                 &format!("Collect the native {native} diagnostic report"),
@@ -595,12 +619,17 @@ fn check_workspace(
         for check in &mut checks[first_check..] {
             check.task = Some(agent.clone());
         }
+        progress(Update::substeps(
+            (agent_index + 1) * native_steps + 1,
+            registration_steps,
+        ))?;
     }
     checks.push(Check::new(
         "skills.behavior",
         true,
         "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
     ));
+    progress(Update::substeps(registration_steps, registration_steps))?;
     enter_phase!(summary);
     for check in &mut checks[phase_start..] {
         check.phase = Some(phase);
@@ -613,6 +642,7 @@ fn check_workspace(
     } else {
         17
     };
+    progress(Update::substeps(1, 1))?;
     Ok((checks, code))
 }
 

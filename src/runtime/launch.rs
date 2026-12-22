@@ -47,6 +47,8 @@ pub fn prepare_workspace_reporting(
     })?;
     let _guard = lock_project_home(&config.root)?;
     let mut changes = Vec::new();
+    let total_steps = config.manifest.agents.len() * 3 + 2;
+    let mut completed_steps = 0;
     for (native, id) in [("codex", "codex"), ("claude", "claude-code")] {
         if !config.manifest.agents.iter().any(|agent| agent == id)
             && has_managed_plugins(native, &config.root)?
@@ -54,6 +56,8 @@ pub fn prepare_workspace_reporting(
             changes.extend(remove_before_marketplaces(native, root, config)?);
         }
     }
+    completed_steps += 1;
+    progress(Update::substeps(completed_steps, total_steps))?;
     for agent in &config.manifest.agents {
         let native = if agent == "claude-code" {
             "claude"
@@ -67,6 +71,8 @@ pub fn prepare_workspace_reporting(
             changes.push(format!(
                 "Skipped {agent}: native {native} CLI is not available on PATH. Install it, then run 'agentenv apply' to configure this agent."
             ));
+            completed_steps += 3;
+            progress(Update::substeps(completed_steps, total_steps))?;
             continue;
         }
         progress(Update::task(
@@ -83,11 +89,15 @@ pub fn prepare_workspace_reporting(
         let (names, market_changes) =
             sync_marketplaces_with_sources(native, root, config, refresh, sources, progress)?;
         changes.extend(market_changes);
+        completed_steps += 1;
+        progress(Update::substeps(completed_steps, total_steps))?;
         progress(Update::task(
             &format!("Plugins for {agent}"),
             &format!("Verify and install configured project plugins for {agent}"),
         ))?;
         changes.extend(sync_plugins(native, root, config, &names)?);
+        completed_steps += 1;
+        progress(Update::substeps(completed_steps, total_steps))?;
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
         changes.extend(
             resolution
@@ -112,10 +122,13 @@ pub fn prepare_workspace_reporting(
             &resolution.rules,
             &workspace.active_profiles,
         )?);
+        completed_steps += 1;
+        progress(Update::substeps(completed_steps, total_steps))?;
     }
     if !config.manifest.agents.iter().any(|a| a == "claude-code") {
         super::defaults::cleanup_claude_hooks(config)?;
     }
+    progress(Update::substeps(total_steps, total_steps))?;
     Ok(changes)
 }
 

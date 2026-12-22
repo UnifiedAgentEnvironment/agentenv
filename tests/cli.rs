@@ -1260,12 +1260,17 @@ fn workspace_cleanup_prunes_missing_checkout() {
     };
     let plain = console_preview(true);
     assert!(!plain.contains('\x1b'), "{plain}");
+    assert!(
+        plain.contains("[INFO]  example · Check the registered config and checkout directories"),
+        "{plain}"
+    );
+    assert!(!plain.contains("[STEP]  example ·"), "{plain}");
     let expected = [
-        "[ECHO]  Step 1/3: Read workspace registry",
+        "[STEP]  Step 1/3: Read workspace registry",
         "[INFO]  example · config:",
-        "[ECHO]  Step 2/3: Check workspace directories",
+        "\n\n[STEP]  Step 2/3: Check workspace directories",
         "[WARN]  example · Stale registration: checkout directory is missing",
-        "[ECHO]  Step 3/3: Reconcile stale registrations",
+        "\n\n[STEP]  Step 3/3: Reconcile stale registrations",
         "[INFO]  Would remove stale workspace registration 'example'",
         "[INFO]  Registrations to remove: 1",
     ];
@@ -1277,6 +1282,12 @@ fn workspace_cleanup_prunes_missing_checkout() {
             .1;
     }
     let colored = console_preview(false);
+    assert!(colored.contains(
+        "\x1b[1;38;2;163;230;53m[STEP]\x1b[0m  \x1b[1mStep 1/3: Read workspace registry\x1b[0m"
+    ));
+    assert!(colored.contains(
+        "\x1b[1;32m[INFO]\x1b[0m  example · Check the registered config and checkout directories"
+    ));
     assert!(colored.contains("\x1b[1;32m[INFO]\x1b[0m  example"));
     assert!(colored.contains("\x1b[1;33m[WARN]\x1b[0m  example"));
 

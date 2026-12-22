@@ -12,6 +12,7 @@ pub enum Tone {
     Brand,
     Badge,
     Strong,
+    Bold,
     LightGray,
 }
 
@@ -47,7 +48,8 @@ pub fn paint(value: &str, tone: Tone, stderr: bool) -> String {
         Tone::Brand => "1;38;2;163;230;53",
         Tone::Badge => "1;38;2;45;168;179",
         Tone::Strong => "1;37",
-        Tone::LightGray => "37",
+        Tone::Bold => "1",
+        Tone::LightGray => "38;5;250",
     };
     format!("\x1b[{code}m{value}\x1b[0m")
 }

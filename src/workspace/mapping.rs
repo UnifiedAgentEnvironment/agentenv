@@ -958,6 +958,7 @@ pub fn apply_reporting(
     sources: Option<&crate::sources::PreparedSources>,
     progress: &mut dyn FnMut(Update<'_>) -> Result<()>,
 ) -> Result<(Workspace, Vec<String>)> {
+    let total_steps = if dry_run { 7 } else { 8 };
     progress(Update::task(
         "Validate configuration",
         "Load project configuration and validate the workspace target",
@@ -999,6 +1000,7 @@ pub fn apply_reporting(
     } else {
         changes.push(format!("Warning: Could not add generated files to exclusion info. No Git repository found at {}.", target.display()));
     }
+    progress(Update::substeps(1, total_steps))?;
     progress(Update::task(
         "Resolve project paths",
         "Resolve configured project paths",
@@ -1031,6 +1033,7 @@ pub fn apply_reporting(
         Some(&owned_sources)
     };
     let mode = sources.map_or(skills::ResolveMode::Preview, skills::ResolveMode::Setup);
+    progress(Update::substeps(2, total_steps))?;
     let available = super::available_config(&config);
     progress(Update::task(
         "Resolve skills",
@@ -1041,6 +1044,7 @@ pub fn apply_reporting(
     } else {
         skills::resolve(&config, &roots, mode, progress)?
     };
+    progress(Update::substeps(3, total_steps))?;
     let active_profiles = if available.manifest.agents.is_empty() {
         Vec::new()
     } else {
@@ -1056,6 +1060,7 @@ pub fn apply_reporting(
         );
         super::available_profiles(&available, crate::profiles::activate(&config, &catalog)?)
     };
+    progress(Update::substeps(4, total_steps))?;
     progress(Update::task(
         "Plan changes",
         "Plan changes to managed files, links and native hook settings",
@@ -1099,6 +1104,7 @@ pub fn apply_reporting(
     for relative in &native_plan.exclusions {
         exclusions.insert(exclusion_for_copy(relative)?);
     }
+    progress(Update::substeps(5, total_steps))?;
     progress(Update::task(
         "Compare links",
         "Compare existing links with the desired specification and documentation links",
@@ -1130,6 +1136,7 @@ pub fn apply_reporting(
             ));
         }
     }
+    progress(Update::substeps(6, total_steps))?;
 
     let mut edits = Vec::new();
     let mut copies = Vec::new();
@@ -1307,6 +1314,7 @@ pub fn apply_reporting(
     updated.git_hooks_path = hooks_path;
     updated.active_profiles = active_profiles;
     updated.profile_selection_digest = crate::profiles::selection_digest(&config)?;
+    progress(Update::substeps(7, total_steps))?;
     if dry_run {
         return Ok((updated, changes));
     }
@@ -1452,5 +1460,6 @@ pub fn apply_reporting(
         )?;
     }
     save(&updated)?;
+    progress(Update::substeps(8, total_steps))?;
     Ok((updated, changes))
 }

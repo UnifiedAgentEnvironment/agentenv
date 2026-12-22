@@ -62,6 +62,7 @@ impl Progress {
                 warning: Some(&message),
             },
             Update::TaskFinished { warning: None } => Update::TaskFinished { warning: None },
+            Update::Substeps { completed, total } => Update::Substeps { completed, total },
             Update::Warning(_) => Update::Warning(&message),
             Update::Detail(_) => Update::Detail(&message),
             Update::Done(_) => Update::Done(&message),
@@ -102,6 +103,9 @@ impl Progress {
         let status = status.into();
         match self {
             Self::Console(view) => {
+                view.current = view.steps.len();
+                view.substeps = (0, 0);
+                view.task = None;
                 view.log(Level::Info, &status)?;
                 view.clear_footer().map_err(output_error)
             }
@@ -136,7 +140,7 @@ impl Progress {
 
 #[derive(Clone, Copy)]
 enum Level {
-    Echo,
+    Step,
     Info,
     Warn,
     Error,
@@ -145,7 +149,7 @@ enum Level {
 impl Level {
     fn prefix(self, stderr: bool) -> String {
         let (label, tone) = match self {
-            Self::Echo => ("[ECHO]", Tone::Info),
+            Self::Step => ("[STEP]", Tone::Brand),
             Self::Info => ("[INFO]", Tone::Success),
             Self::Warn => ("[WARN]", Tone::Warning),
             Self::Error => ("[ERROR]", Tone::Error),
@@ -161,9 +165,11 @@ pub(super) struct ConsoleProgress {
     output: Output,
     steps: Vec<String>,
     current: usize,
+    substeps: (usize, usize),
     task: Option<String>,
     context: String,
     footer_visible: bool,
+    announced_step: bool,
 }
 
 impl ConsoleProgress {
@@ -180,14 +186,16 @@ impl ConsoleProgress {
             output,
             steps: steps.iter().map(|step| (*step).into()).collect(),
             current: 0,
+            substeps: (0, 0),
             task: None,
             context: match config_id {
                 Some(id) => format!("Workspace  {workspace}  ·  Config  {id}"),
                 None => format!("Workspace  {workspace}"),
             },
             footer_visible: false,
+            announced_step: false,
         };
-        view.log(Level::Echo, &view.step_text())?;
+        view.log(Level::Step, &view.step_text())?;
         Ok(view)
     }
 
@@ -219,9 +227,10 @@ impl ConsoleProgress {
             return Ok(());
         }
         self.current = index;
+        self.substeps = (0, 0);
         self.task = None;
         if index < self.steps.len() {
-            self.log(Level::Echo, &self.step_text())
+            self.log(Level::Step, &self.step_text())
         } else {
             self.write_update(None).map_err(output_error)
         }
@@ -231,7 +240,7 @@ impl ConsoleProgress {
         match update {
             Update::Phase(label) => match self.steps.iter().position(|phase| phase == label) {
                 Some(index) => self.select_phase(index),
-                None => self.log(Level::Echo, label),
+                None => self.log(Level::Info, label),
             },
             Update::Task { label, message } => {
                 self.task = Some(label.into());
@@ -240,7 +249,11 @@ impl ConsoleProgress {
                 } else {
                     format!("{label} · {message}")
                 };
-                self.log(Level::Echo, &message)
+                self.log(Level::Info, &message)
+            }
+            Update::Substeps { completed, total } => {
+                self.substeps = (completed.min(total), total);
+                self.write_update(None).map_err(output_error)
             }
             Update::TaskFinished { warning } => match (self.task.take(), warning) {
                 (_, Some(message)) => self.log(Level::Warn, message),
@@ -268,10 +281,21 @@ impl ConsoleProgress {
     fn write_update(&mut self, entry: Option<(Level, &str)>) -> io::Result<()> {
         self.clear_footer()?;
         if let Some((level, message)) = entry {
+            let step = matches!(level, Level::Step);
+            if step && self.announced_step {
+                writeln!(self.output)?;
+            }
             let prefix = level.prefix(self.output.stderr);
             for line in message.lines() {
-                writeln!(self.output, "{prefix}{}", printable(line))?;
+                let line = printable(line);
+                let line = if step {
+                    format::paint(&line, Tone::Bold, self.output.stderr)
+                } else {
+                    line
+                };
+                writeln!(self.output, "{prefix}{line}")?;
             }
+            self.announced_step |= step;
         }
         if let Some((columns, rows)) = self.output.footer_size() {
             // Reserve room using ordinary newlines so lines leaving the screen enter
@@ -283,22 +307,28 @@ impl ConsoleProgress {
             let top = rows - FOOTER_ROWS;
             let stderr = self.output.stderr;
             let paint = |text: &str, tone| format::paint(text, tone, stderr);
-            let bar = progress_bar(width, self.current, self.steps.len(), stderr);
-            let rule = paint(&"─".repeat(width), Tone::Muted);
+            let percent = agentenv::progress::percentage(
+                self.current,
+                self.steps.len(),
+                self.substeps.0,
+                self.substeps.1,
+            );
+            let bar = progress_bar(width, percent, stderr);
+            let rule = paint(&"─".repeat(width), Tone::Brand);
             let context = paint(&fit(&printable(&self.context), width), Tone::Muted);
-            let step = paint(&fit(&printable(&self.step_text()), width), Tone::Info);
+            let step = paint(&fit(&printable(&self.step_text()), width), Tone::Brand);
             queue!(
                 self.output,
                 MoveUp(FOOTER_ROWS),
                 SavePosition,
                 MoveTo(0, top),
-                crossterm::style::Print(bar),
-                MoveTo(0, top + 1),
                 crossterm::style::Print(rule),
-                MoveTo(0, top + 2),
+                MoveTo(0, top + 1),
                 crossterm::style::Print(context),
-                MoveTo(0, top + 3),
+                MoveTo(0, top + 2),
                 crossterm::style::Print(step),
+                MoveTo(0, top + 3),
+                crossterm::style::Print(bar),
                 RestorePosition
             )?;
             self.footer_visible = true;
@@ -328,6 +358,9 @@ fn fit(text: &str, width: usize) -> String {
     use ratatui::style::Style;
     use ratatui::text::Span;
 
+    if width == 0 {
+        return String::new();
+    }
     let span = Span::raw(text.replace('\t', " "));
     if span.width() <= width {
         return span.content.into_owned();
@@ -345,16 +378,26 @@ fn fit(text: &str, width: usize) -> String {
     result
 }
 
-fn progress_bar(width: usize, done: usize, total: usize, stderr: bool) -> String {
-    let percent = (100 * done).checked_div(total).unwrap_or(100);
-    let label = format!(" {percent:>3}%");
-    let bar_width = width.saturating_sub(label.len());
-    let filled = bar_width * percent / 100;
+fn progress_bar(width: usize, percent: u16, stderr: bool) -> String {
+    let indent = 2.min(width / 2);
+    let percent = percent.min(100);
+    let count = format!("  {percent:>3}%");
+    let available = width.saturating_sub(2 * indent);
+    let bar_width = available.saturating_sub("Progress: ".len() + count.len());
+    if bar_width == 0 {
+        return format!(
+            "{}{}",
+            " ".repeat(indent),
+            fit(&format!("Progress:{count}"), available),
+        );
+    }
+    let filled = bar_width.saturating_mul(usize::from(percent)) / 100;
     format!(
-        "{}{}{}",
-        format::paint(&"━".repeat(filled), Tone::LightGray, stderr),
+        "{}{} {}{}{count}",
+        " ".repeat(indent),
+        format::paint("Progress:", Tone::Brand, stderr),
+        format::paint(&"█".repeat(filled), Tone::LightGray, stderr),
         format::paint(&"─".repeat(bar_width - filled), Tone::Muted, stderr),
-        label,
     )
 }
 
@@ -393,5 +436,51 @@ impl Write for Output {
 
     fn flush(&mut self) -> io::Result<()> {
         self.writer.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::text::Span;
+
+    fn without_colors(text: &str) -> String {
+        let mut plain = String::new();
+        let mut remaining = text;
+        while let Some((before, after)) = remaining.split_once("\x1b[") {
+            plain.push_str(before);
+            let Some((_, rest)) = after.split_once('m') else {
+                return plain;
+            };
+            remaining = rest;
+        }
+        plain.push_str(remaining);
+        plain
+    }
+
+    #[test]
+    fn progress_bar_is_inset_and_tracks_completed_steps() {
+        for width in 0..100 {
+            let bar = without_colors(&progress_bar(width, 50, false));
+            assert!(Span::raw(&bar).width() <= width);
+            if width >= 24 {
+                assert!(bar.starts_with("  Progress: "));
+                assert!(bar.ends_with("   50%"));
+                assert_eq!(Span::raw(&bar).width(), width - 2);
+                assert!(bar.contains('█'));
+                assert!(bar.contains('─'));
+            }
+        }
+        let empty = without_colors(&progress_bar(40, 0, false));
+        let full = without_colors(&progress_bar(40, 100, false));
+        assert!(!empty.contains('█'));
+        assert!(!full.contains('─'));
+        assert!(full.ends_with("  100%"));
+        for percent in [0, 1, 9, 10, 99, 100] {
+            assert_eq!(
+                Span::raw(without_colors(&progress_bar(40, percent, false))).width(),
+                38
+            );
+        }
     }
 }

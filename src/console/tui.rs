@@ -700,6 +700,7 @@ pub struct Progress {
     config_dir: Option<String>,
     steps: Vec<ProgressPhase>,
     current: usize,
+    substeps: (usize, usize),
     inspected: Option<usize>,
     activity: ProgressActivity,
     finished: Option<String>,
@@ -1012,6 +1013,7 @@ impl Progress {
                 })
                 .collect(),
             current: 0,
+            substeps: (0, 0),
             inspected: None,
             activity: ProgressActivity::default(),
             finished: None,
@@ -1052,6 +1054,8 @@ impl Progress {
         let workspace = self.workspace.clone();
         let config_dir = self.config_dir.clone();
         let total = self.steps.len();
+        let percent =
+            crate::progress::percentage(self.current, total, self.substeps.0, self.substeps.1);
         let (rows, mut selected) =
             progress_rows(&self.steps, self.current, self.inspected, self.failed);
         if let (Some(phase), Some(task)) = (self.inspected, self.inspected_task) {
@@ -1078,8 +1082,7 @@ impl Progress {
                     progress_body(body),
                     &rows,
                     selected,
-                    total,
-                    current,
+                    percent,
                     activity,
                     failed,
                 );
@@ -1110,9 +1113,7 @@ impl Progress {
                     .as_deref()
                     .unwrap_or(&format!("{current} / {total} complete")),
             );
-            render_progress_columns(
-                frame, body, &rows, selected, total, current, activity, failed,
-            );
+            render_progress_columns(frame, body, &rows, selected, percent, activity, failed);
         })
     }
 
@@ -1197,6 +1198,9 @@ impl Progress {
             Update::TaskFinished { warning: None } => {
                 self.activity.finish_task(ActivityLevel::Done);
             }
+            Update::Substeps { completed, total } => {
+                self.substeps = (completed.min(total), total);
+            }
             Update::Warning(message) => self.activity.warning(message),
             Update::Detail(message) => self.activity.push(message),
             Update::Done(message) => {
@@ -1224,6 +1228,7 @@ impl Progress {
             return;
         }
         self.current = index;
+        self.substeps = (0, 0);
         if let Some(phase) = self.steps.get(index) {
             self.activity.start_phase(&phase.label);
             if let Some(marker) = self.activity.phase {
@@ -1300,8 +1305,7 @@ fn render_progress_columns(
     area: Rect,
     rows: &[TreeRow],
     selected: usize,
-    total: usize,
-    current: usize,
+    percent: u16,
     activity: &mut ProgressActivity,
     failed: bool,
 ) {
@@ -1324,7 +1328,7 @@ fn render_progress_columns(
         if failed { RED } else { TEAL },
     );
     render_activity_panel(frame, columns[2], activity, failed);
-    render_progress_indicator(frame, indicator, total, current, failed);
+    render_progress_indicator(frame, indicator, percent, failed);
 }
 
 pub(super) fn render_source_progress(
@@ -1430,8 +1434,7 @@ pub(super) fn render_source_progress(
         area,
         &rows,
         selected.unwrap_or(0),
-        total,
-        current.saturating_sub(1),
+        crate::progress::percentage(current.saturating_sub(1), total, 0, 0),
         &mut activity,
         false,
     );
@@ -1452,17 +1455,7 @@ pub(super) fn progress_body(area: Rect) -> Rect {
     Rect::new(area.x, area.y, area.width, area.height.saturating_add(1))
 }
 
-fn render_progress_indicator(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    steps: usize,
-    current: usize,
-    failed: bool,
-) {
-    let percent = (current.saturating_mul(100))
-        .checked_div(steps)
-        .unwrap_or(100)
-        .min(100) as u16;
+fn render_progress_indicator(frame: &mut Frame<'_>, area: Rect, percent: u16, failed: bool) {
     frame.render_widget(
         Gauge::default()
             .gauge_style(
@@ -1501,7 +1494,12 @@ fn render_progress_output(
 ) {
     let [panels, _, indicator, _] = progress_regions(area);
     render_activity_panel(frame, panels, activity, failed);
-    render_progress_indicator(frame, indicator, steps, current, failed);
+    render_progress_indicator(
+        frame,
+        indicator,
+        crate::progress::percentage(current, steps, 0, 0),
+        failed,
+    );
 }
 
 fn rule_text(character: char, width: u16) -> String {

@@ -91,7 +91,8 @@ Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL str
 
 - **WHEN** a process runs in console mode on a capable terminal
 - **THEN** the header and separator fit the terminal width and activity is appended to terminal history
-- **AND** a light-gray progress bar and the footer stay at the bottom with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
+- **AND** an inset `Progress:` bar uses light-gray blocks and a right-aligned percentage with two spaces before the three-character number and a trailing `%`
+- **AND** a separator in the AgentEnv brand color precedes the footer with `Step x/y: Phase › Task` using the phase and task names shown in the full-screen view
 - **AND** completion clears the fixed footer and leaves the output and summary visible without waiting for input
 
 #### Scenario: Read a completed operation in the full-screen view
@@ -102,14 +103,21 @@ Apply, Doctor, Workspace Load, Workspace Unload, and Workspace Cleanup SHALL str
 
 ### Requirement: Use aligned level markers for console progress
 
-Each console progress log line SHALL use `[ECHO]` for step and task announcements, `[INFO]` for informational messages and successful outcomes, `[WARN]` for warnings, or `[ERROR]` for errors. Markers SHALL be left-aligned and padded with ASCII spaces so message text starts in the ninth column. When ANSI colors are enabled, only the marker is colored. `[ECHO]` SHALL use cyan, `[INFO]` green, `[WARN]` yellow, and `[ERROR]` red. Padding SHALL follow the color reset.
+Each console progress log line SHALL use `[STEP]` for main step announcements, `[INFO]` for substeps, informational messages and successful outcomes, `[WARN]` for warnings, or `[ERROR]` for errors. Markers SHALL be left-aligned and padded with ASCII spaces so message text starts in the ninth column. Each main step announcement after the first SHALL have a blank line before it. With ANSI colors enabled, `[STEP]` SHALL use the AgentEnv brand color and its text SHALL be bold. Other messages SHALL color only their markers. `[INFO]` SHALL use green, `[WARN]` yellow, and `[ERROR]` red. Padding SHALL follow the color reset.
 
 #### Scenario: Read an activity log with mixed levels
 
 - **WHEN** messages at different levels appear in the console
-- **THEN** two spaces follow `[ECHO]`, `[INFO]`, and `[WARN]`, and one space follows `[ERROR]`
+- **THEN** two spaces follow `[STEP]`, `[INFO]`, and `[WARN]`, and one space follows `[ERROR]`
 - **AND** the message column is the same with or without ANSI colors
 - **AND** later outcomes appear on new lines while earlier announcements remain in the history
+
+#### Scenario: Calculate progress across main steps and substeps
+
+- **WHEN** a main step or one of its substeps completes
+- **THEN** each main step receives an equal share of 100 percent and its substeps share that allocation equally
+- **AND** the combined percentage is rounded down and updates without decreasing at the next main step
+- **AND** the bar keeps its width as the percentage changes
 
 #### Scenario: Follow status changes in the full-screen view
 
