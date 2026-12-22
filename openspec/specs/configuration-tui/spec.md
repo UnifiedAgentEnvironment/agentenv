@@ -87,6 +87,11 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **WHEN** the user selects either split layout
 - **THEN** Repository is the second section and its source and target controls are available before Specification
 
+#### Scenario: Create a project in an empty directory
+
+- **WHEN** `agentenv config` starts in an empty directory
+- **THEN** it presents the three tabs with default settings, allows a target checkout to be prepared, and saves a valid `.agentenv/project.yaml` plus the required private project structure
+
 ### Requirement: Manage Marketplaces
 
 The Marketplaces tab SHALL list entries by name and source. Users SHALL add with `a`, remove with `x`, and edit with Enter. Type SHALL precede Source. Missing Ref or Sparse values SHALL display as unset and be omitted from YAML. The editor SHALL allow profile integration and native plugin integration to be toggled independently.
@@ -197,6 +202,11 @@ Config SHALL load an existing manifest or use framework defaults. On save it SHA
 
 - **WHEN** Dual Repository with location Code has been selected, the repository source and documentation paths are valid, and no target is selected
 - **THEN** Save & Exit records the layout and relative paths, and Save & Apply requests a valid target before reconciliation
+
+#### Scenario: Exit from the top-level view
+
+- **WHEN** the user presses F10 from a tab's top-level view
+- **THEN** the save/exit dialog offers the four save, discard, and continue choices
 
 ### Requirement: Keep the TUI presentation consistent
 
@@ -405,18 +415,6 @@ Directory browsers SHALL show `Current: <path>` followed by a blank row. `Use th
 
 - **WHEN** a local Marketplace is selected from a sibling directory on the same volume
 - **THEN** the browser displays and saves its path relative to the config directory
-
-## Scenarios
-
-### Create a project in an empty directory
-
-- **WHEN** `agentenv config` starts in an empty directory
-- **THEN** it presents the three tabs with default settings, allows a target checkout to be prepared, and saves a valid `.agentenv/project.yaml` plus the required private project structure
-
-### Exit from the top-level view
-
-- **WHEN** the user presses F10 from a tab's top-level view
-- **THEN** the save/exit dialog offers the four save, discard, and continue choices
 
 ### Requirement: Select profile hooks and command rules in Config
 
