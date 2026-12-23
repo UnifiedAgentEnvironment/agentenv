@@ -8,6 +8,7 @@ mod directory_browser;
 mod field_panel;
 pub mod format;
 mod input;
+mod instructions;
 mod marketplace_draft;
 pub mod marketplace_screen;
 mod selection;

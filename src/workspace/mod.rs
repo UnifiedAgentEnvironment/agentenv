@@ -11,13 +11,14 @@ pub use diagnostics::{
     doctor, doctor_installed, doctor_installed_reporting, doctor_reporting, doctor_with_progress,
     DOCTOR_PHASES,
 };
+pub(crate) use guidance::{empty_instruction_templates, is_instruction_template};
 pub use mapping::agent_home_excluded;
 pub(crate) use mapping::exclude_agent_homes;
 pub use mapping::{
     apply, apply_reporting, apply_with_progress, apply_with_sources, resolve_target,
     validate_checkout,
 };
-pub(crate) use mapping::{read_copy, validate_parent, write_copy};
+pub(crate) use mapping::{read_copy, remove_copy, validate_parent, write_copy};
 pub use relocation::{execute_specification_move, plan_specification_move};
 pub(crate) use skills::{description_in_source, previous_skill_source, skill_metadata};
 pub use state::{

@@ -881,6 +881,20 @@ pub(crate) fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> 
     Ok(())
 }
 
+pub(crate) fn remove_copy(path: &Path, previous: &[u8]) -> Result<()> {
+    if read_copy(path)?.as_deref() != Some(previous) {
+        return Err(err(
+            14,
+            format!(
+                "{} changed during an update. Review it and retry.",
+                path.display()
+            ),
+        ));
+    }
+    fs::remove_file(path)
+        .map_err(|error| err(14, format!("Cannot remove {}: {error}", path.display())))
+}
+
 pub(super) fn remove_link(link: &Link) -> Result<()> {
     #[cfg(unix)]
     let result = fs::remove_file(&link.target);
@@ -986,6 +1000,13 @@ pub fn apply_reporting(
     let specification_root = config.specification_root(&target);
     let directories = crate::config::specification_directory_plan(&config, specification_root)?;
     let mut changes = Vec::new();
+    let empty_templates = super::guidance::empty_instruction_templates(&config.root)?;
+    for (path, _) in &empty_templates {
+        changes.push(format!(
+            "Remove empty instruction template {}",
+            path.display()
+        ));
+    }
     if dry_run {
         changes.push(format!(
             "Project layout: {:?}; specification root: {}",
@@ -1466,6 +1487,10 @@ pub fn apply_reporting(
             workspace.git_hooks_path.as_deref(),
             updated.git_hooks_path.as_deref(),
         )?;
+    }
+    for (path, contents) in empty_templates {
+        validate_parent(&path, &config.root)?;
+        remove_copy(&path, &contents)?;
     }
     save(&updated)?;
     progress(Update::substeps(8, total_steps))?;

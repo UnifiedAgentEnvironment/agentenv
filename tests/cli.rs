@@ -1099,6 +1099,11 @@ fn monorepo_copies_instructions_and_detects_drift() {
     );
     assert!(!repo_frontend.join("CLAUDE.md").exists());
     assert!(!f.repo.join("backend/AGENTS.md").exists());
+    let root_guidance = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(root_guidance.contains("[frontend](frontend/AGENTS.md)"));
+    assert!(root_guidance.contains("- backend\n"));
+    assert!(!root_guidance.contains("(backend/AGENTS.md)"));
+    assert!(root_guidance.contains("read it before changing files there"));
     assert!(!f.repo.join("backend/CLAUDE.md").exists());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     fs::remove_file(repo_frontend.join("AGENTS.md")).unwrap();
@@ -2395,6 +2400,169 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     let updated_claude: Value =
         serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
     assert_eq!(updated_claude["env"]["AGENTENV_ADDED_AFTER_SETUP"], "true");
+}
+
+#[test]
+fn root_instructions_link_to_scoped_files_with_encoded_paths() {
+    let f = Fixture::new(true);
+    fs::rename(f.repo.join("frontend"), f.repo.join("front end")).unwrap();
+    f.write_manifest(&manifest_text(&f).replace("path: frontend", "path: 'front end'"));
+    let template = f.private.join(".agentenv/agents/paths/front end/AGENTS.md");
+    fs::create_dir_all(template.parent().unwrap()).unwrap();
+    fs::write(&template, "Scoped instructions\n").unwrap();
+
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(preview["dryRun"], true);
+    assert!(!f.repo.join("front end/AGENTS.md").exists());
+
+    f.apply();
+    let root = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(root.contains("[front end](front%20end/AGENTS.md)"));
+    let scoped = fs::read_to_string(f.repo.join("front end/AGENTS.md")).unwrap();
+    assert!(scoped.starts_with("Scoped instructions"));
+    assert!(scoped.contains("Skill rules and scope"));
+    assert_eq!(
+        fs::read_to_string(template).unwrap(),
+        "Scoped instructions\n"
+    );
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn empty_instructions_retire_managed_files_and_remove_scoped_links() {
+    let f = Fixture::new(true);
+    let template = f.private.join(".agentenv/agents/paths/frontend/AGENTS.md");
+    fs::create_dir_all(template.parent().unwrap()).unwrap();
+    fs::write(&template, "Frontend instructions\n").unwrap();
+    f.apply();
+    let output = f.repo.join("frontend/AGENTS.md");
+    assert!(output.is_file());
+    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+        .unwrap()
+        .contains("[frontend](frontend/AGENTS.md)"));
+
+    fs::write(&template, " \t\r\n\u{2003}").unwrap();
+    let preview = f.json(&f.repo, &["--json", "apply", "--dry-run"]);
+    assert!(preview["changes"]
+        .to_string()
+        .contains("frontend/AGENTS.md"));
+    assert!(output.is_file());
+    assert!(template.is_file());
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(!output.exists());
+    assert!(!template.exists());
+    let root = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(root.contains("- frontend\n"));
+    assert!(!root.contains("(frontend/AGENTS.md)"));
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    assert!(f.json(&f.repo, &["--json", "apply"])["changes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn whitespace_only_root_instructions_are_not_written() {
+    let f = Fixture::new(false);
+    let manifest = manifest_text(&f).replace(
+        "  paths:",
+        "  documentation:\n    arc42: {enabled: false, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n    project: {enabled: false, path: docs/project}\n  paths:",
+    );
+    f.write_manifest(&manifest);
+    let template = f.private.join(".agentenv/agents/AGENTS.md");
+    fs::write(&template, "").unwrap();
+    f.apply();
+    assert!(!f.repo.join("AGENTS.md").exists());
+    assert!(!template.exists());
+    fs::write(&template, "Root instructions\n").unwrap();
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(f.repo.join("AGENTS.md").is_file());
+    fs::write(&template, "\n\t \u{2003}").unwrap();
+    f.json(&f.repo, &["--json", "apply"]);
+    assert!(!f.repo.join("AGENTS.md").exists());
+    assert!(!template.exists());
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[test]
+fn apply_cleans_only_empty_private_instruction_templates() {
+    let f = Fixture::new(false);
+    let paths = f.private.join(".agentenv/agents/paths");
+    let empty = paths.join("nested/unused/AGENTS.md");
+    let nonempty = paths.join("other/AGENTS.md");
+    let notes = paths.join("nested/unused/NOTES.md");
+    for path in [&empty, &nonempty] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    fs::write(&empty, "\u{2003}\t\n").unwrap();
+    fs::write(&nonempty, "Keep these instructions\n").unwrap();
+    fs::write(&notes, " \n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        fs::write(f.home.join("AGENTS.md"), " \n").unwrap();
+        symlink(&f.home, paths.join("linked")).unwrap();
+    }
+    let preview = f.json(
+        &f.private,
+        &[
+            "--json",
+            "apply",
+            "--dry-run",
+            "--target",
+            f.repo.to_str().unwrap(),
+        ],
+    );
+    assert!(preview["changes"]
+        .to_string()
+        .contains("empty instruction template"));
+    assert!(empty.is_file());
+    f.apply();
+    assert!(!empty.exists());
+    assert_eq!(
+        fs::read_to_string(nonempty).unwrap(),
+        "Keep these instructions\n"
+    );
+    assert_eq!(fs::read_to_string(notes).unwrap(), " \n");
+    #[cfg(unix)]
+    {
+        assert!(fs::symlink_metadata(paths.join("linked"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(f.home.join("AGENTS.md")).unwrap(), " \n");
+    }
+}
+
+#[test]
+fn empty_instructions_preserve_generated_guidance_and_modified_files() {
+    let f = Fixture::new(false);
+    let template = f.private.join(".agentenv/agents/AGENTS.md");
+    fs::write(&template, " \n").unwrap();
+    f.apply();
+    let output = f.repo.join("AGENTS.md");
+    assert!(fs::read_to_string(&output)
+        .unwrap()
+        .contains("docs/project"));
+
+    let manifest = manifest_text(&f).replace(
+        "  paths:",
+        "  documentation:\n    arc42: {enabled: false, path: docs/arc42}\n    adr: {enabled: false, path: docs/adr}\n    project: {enabled: false, path: docs/project}\n  paths:",
+    );
+    f.write_manifest(&manifest);
+    fs::write(&output, "Project edits\n").unwrap();
+    let apply = f.run(&f.repo, &["--json", "apply"]);
+    assert!(!apply.status.success());
+    assert_eq!(fs::read_to_string(output).unwrap(), "Project edits\n");
 }
 
 #[test]

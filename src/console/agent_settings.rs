@@ -128,14 +128,7 @@ struct Menu {
     editor: Option<TextEditor>,
 }
 
-impl Menu {
-    fn agent_index(&self) -> Option<usize> {
-        self.selected.checked_sub(1)
-    }
-}
-
 pub(super) struct AgentSettings {
-    shared: Draft,
     drafts: [AgentDraft; 2],
     menu: Option<Menu>,
 }
@@ -143,7 +136,6 @@ pub(super) struct AgentSettings {
 impl AgentSettings {
     pub fn load(root: &Path) -> Result<Self> {
         Ok(Self {
-            shared: Draft::load(root, "", "AGENTS.md")?,
             drafts: [
                 AgentDraft::load::<Codex>(root)?,
                 AgentDraft::load::<ClaudeCode>(root)?,
@@ -154,7 +146,7 @@ impl AgentSettings {
 
     pub fn open_at(&mut self, selected: usize) {
         self.menu = Some(Menu {
-            selected: selected.min(self.drafts.len()),
+            selected: selected.min(self.drafts.len() - 1),
             ..Menu::default()
         });
     }
@@ -174,7 +166,6 @@ impl AgentSettings {
     pub fn can_toggle(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| {
             menu.editor.is_none()
-                && menu.agent_index().is_some()
                 && (!menu.fields_focused || matches!(Field::ALL[menu.field], Field::Activate))
         })
     }
@@ -186,27 +177,20 @@ impl AgentSettings {
     }
 
     pub fn table_rows(&self, yaml: &Value) -> Vec<[String; 2]> {
-        let mut rows = vec![["General · Instructions".into(), String::new()]];
-        rows.extend(
-            self.drafts
-                .iter()
-                .map(|draft| [draft.label.to_owned(), checkbox(draft.active(yaml)).into()]),
-        );
-        rows
+        self.drafts
+            .iter()
+            .map(|draft| [draft.label.to_owned(), checkbox(draft.active(yaml)).into()])
+            .collect()
     }
 
     pub fn toggle_at(&self, index: usize, yaml: &mut Value) {
-        if let Some(draft) = index
-            .checked_sub(1)
-            .and_then(|index| self.drafts.get(index))
-        {
+        if let Some(draft) = self.drafts.get(index) {
             draft.toggle(yaml);
         }
     }
 
     pub fn changed(&self) -> bool {
-        self.shared.changed()
-            || self.drafts.iter().any(|draft| draft.settings.changed())
+        self.drafts.iter().any(|draft| draft.settings.changed())
             || self.menu.as_ref().is_some_and(|menu| {
                 menu.editor
                     .as_ref()
@@ -215,17 +199,13 @@ impl AgentSettings {
     }
 
     fn preview(&self, menu: &Menu) -> &str {
-        menu.agent_index()
-            .map_or(&self.shared.text, |index| &self.drafts[index].settings.text)
+        &self.drafts[menu.selected].settings.text
     }
 
     pub fn finish_edit(&mut self) {
         if let Some(menu) = &mut self.menu {
             if let Some(editor) = menu.editor.take() {
-                let draft = match menu.agent_index() {
-                    Some(index) => &mut self.drafts[index].settings,
-                    None => &mut self.shared,
-                };
+                let draft = &mut self.drafts[menu.selected].settings;
                 draft.text = editor.text();
                 menu.offset = 0;
             }
@@ -234,13 +214,6 @@ impl AgentSettings {
 
     pub fn edits(&self) -> Result<Vec<AgentFileEdit>> {
         let mut edits = Vec::new();
-        if self.shared.changed() {
-            edits.push(AgentFileEdit {
-                path: self.shared.path.clone(),
-                original: self.shared.original.clone(),
-                text: self.shared.text.clone(),
-            });
-        }
         for agent in &self.drafts {
             let settings = &agent.settings;
             if settings.changed() {
@@ -287,10 +260,9 @@ impl AgentSettings {
             KeyCode::Esc | KeyCode::Left => self.close(),
             KeyCode::Up | KeyCode::Down => {
                 let (index, count) = if menu.fields_focused {
-                    let count = if menu.agent_index().is_none() { 1 } else { 2 };
-                    (&mut menu.field, count)
+                    (&mut menu.field, 2)
                 } else {
-                    (&mut menu.selected, self.drafts.len() + 1)
+                    (&mut menu.selected, self.drafts.len())
                 };
                 *index = if key.code == KeyCode::Down {
                     (*index + 1).min(count - 1)
@@ -304,24 +276,15 @@ impl AgentSettings {
             }
             KeyCode::Enter | KeyCode::Right if !menu.fields_focused => menu.fields_focused = true,
             KeyCode::Char(' ') if !menu.fields_focused => {
-                if let Some(agent) = menu.agent_index().and_then(|index| self.drafts.get(index)) {
-                    agent.toggle(yaml);
-                }
-            }
-            KeyCode::Enter | KeyCode::Right
-                if menu.fields_focused && menu.agent_index().is_none() =>
-            {
-                menu.editor = Some(TextEditor::new_wrapped(&self.shared.text));
+                self.drafts[menu.selected].toggle(yaml);
             }
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right
-                if menu.agent_index().is_some() && matches!(field, Field::Activate) =>
+                if matches!(field, Field::Activate) =>
             {
-                self.drafts[menu.selected - 1].toggle(yaml);
+                self.drafts[menu.selected].toggle(yaml);
             }
             KeyCode::Enter | KeyCode::Right if menu.fields_focused => {
-                menu.editor = Some(TextEditor::new(
-                    &self.drafts[menu.selected - 1].settings.text,
-                ));
+                menu.editor = Some(TextEditor::new(&self.drafts[menu.selected].settings.text));
             }
             _ => {}
         }
@@ -347,10 +310,9 @@ impl AgentSettings {
             .position(|label| *label == "Agents")
             .expect("Agents section");
         rows[agents_row] = TreeRow::Expanded("Agents".into());
-        rows.insert(agents_row + 1, TreeRow::branch("General", &[], false));
         for (index, agent) in self.drafts.iter().enumerate() {
             rows.insert(
-                agents_row + 2 + index,
+                agents_row + 1 + index,
                 TreeRow::branch(agent.label, &[], index + 1 == self.drafts.len()),
             );
         }
@@ -367,25 +329,7 @@ impl AgentSettings {
                 crate::ui::theme::INSPECTOR_ACCENT
             },
         );
-        let Some(agent_index) = menu.agent_index() else {
-            let preview = agent_controls(
-                frame,
-                detail,
-                "General",
-                &[("Instructions", "AGENTS.md")],
-                menu.field,
-                menu.fields_focused && menu.editor.is_none(),
-            );
-            render_text_panel(
-                frame,
-                preview,
-                self.shared.filename,
-                &self.shared.text,
-                &mut menu.offset,
-                menu.editor.as_mut(),
-            );
-            return;
-        };
+        let agent_index = menu.selected;
         let agent = &self.drafts[agent_index];
         let preview = agent_controls(
             frame,
@@ -414,15 +358,14 @@ impl AgentSettings {
 mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, Terminal};
-    use std::fs;
 
     #[test]
-    fn general_precedes_agents_and_opens_the_shared_editor() {
+    fn agents_menu_omits_general_and_opens_agent_settings() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = AgentSettings::load(root.path()).unwrap();
         let mut yaml: Value = serde_yaml::from_str("agents: [codex, claude-code]").unwrap();
         settings.open_at(0);
-        assert!(!settings.can_toggle());
+        assert!(settings.can_toggle());
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal
             .draw(|frame| {
@@ -438,10 +381,7 @@ mod tests {
         let lines: Vec<String> = (0..buffer.area.height)
             .map(|y| (0..50).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        let general = lines
-            .iter()
-            .position(|line| line.contains("General"))
-            .unwrap();
+        assert!(!lines.iter().any(|line| line.contains("General")));
         let codex = lines
             .iter()
             .position(|line| line.contains("OpenAI Codex"))
@@ -450,8 +390,8 @@ mod tests {
             .iter()
             .position(|line| line.contains("Claude Code"))
             .unwrap();
-        assert!(general < codex && codex < claude);
-        for code in [KeyCode::Enter, KeyCode::Enter] {
+        assert!(codex < claude);
+        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
             settings.key(KeyEvent::new(code, KeyModifiers::NONE), &mut yaml);
         }
         assert!(settings.editing());
@@ -462,20 +402,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut settings = AgentSettings::load(root.path()).unwrap();
         let mut yaml: Value = serde_yaml::from_str("agents: [codex]").unwrap();
-        settings.open_at(1);
+        settings.open_at(0);
         let menu = settings.menu.as_ref().unwrap();
-        assert_eq!(menu.selected, 1);
+        assert_eq!(menu.selected, 0);
         assert!(!menu.fields_focused);
         assert!(settings.can_toggle());
         settings.key(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut yaml,
         );
-        assert_eq!(settings.table_rows(&yaml)[1][1], "[ ]");
+        assert_eq!(settings.table_rows(&yaml)[0][1], "[ ]");
         settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
         assert!(settings.can_toggle());
         settings.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut yaml);
-        assert_eq!(settings.table_rows(&yaml)[1][1], "[✓]");
+        assert_eq!(settings.table_rows(&yaml)[0][1], "[✓]");
         settings.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &mut yaml);
         assert!(!settings.can_toggle());
     }
@@ -484,7 +424,7 @@ mod tests {
     fn agent_detail_shows_activation_and_spaces_the_file_panel() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = AgentSettings::load(root.path()).unwrap();
-        settings.open_at(1);
+        settings.open_at(0);
         let yaml: Value = serde_yaml::from_str("agents: [codex]").unwrap();
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal
@@ -505,7 +445,7 @@ mod tests {
                     .collect::<String>()
             })
             .collect::<Vec<_>>();
-        assert!(lines.iter().any(|line| line.contains("General")));
+        assert!(!lines.iter().any(|line| line.contains("General")));
         assert!(lines.iter().any(|line| line.contains("Settings")));
         assert!(lines.iter().any(|line| line.contains("OpenAI Codex")));
         assert!(lines
@@ -520,7 +460,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut settings = AgentSettings::load(root.path()).unwrap();
         let mut yaml: Value = serde_yaml::from_str("agents: [claude-code]").unwrap();
-        settings.open_at(2);
+        settings.open_at(1);
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal
             .draw(|frame| {
@@ -611,23 +551,18 @@ mod tests {
     #[test]
     fn native_file_edits_remain_drafts_and_agent_activation_uses_manifest_ids() {
         let root = tempfile::tempdir().unwrap();
-        let root = crate::config::canonical(root.path()).unwrap();
-        let path = agent_directory(&root, "").join("AGENTS.md");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "Original\n").unwrap();
-        let mut settings = AgentSettings::load(&root).unwrap();
+        let mut settings = AgentSettings::load(root.path()).unwrap();
         let mut yaml: Value = serde_yaml::from_str("agents: [codex, claude-code]").unwrap();
-        settings.toggle_at(1, &mut yaml);
+        settings.toggle_at(0, &mut yaml);
         settings.open_at(0);
-        for code in [KeyCode::Enter, KeyCode::Enter] {
+        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
             settings.key(KeyEvent::new(code, KeyModifiers::NONE), &mut yaml);
         }
-        settings.paste("New heading\n\n");
+        settings.paste("[features]\ndaemon_auto_start = false\n");
         assert!(settings.changed());
         assert_eq!(
             settings.table_rows(&yaml),
             [
-                [String::from("General · Instructions"), String::new()],
                 [String::from("OpenAI Codex"), String::from("[ ]")],
                 [String::from("Claude Code"), String::from("[✓]")]
             ]
@@ -635,9 +570,12 @@ mod tests {
         settings.finish_edit();
         let edits = settings.edits().unwrap();
         assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].path, path);
-        assert_eq!(edits[0].text, "New heading\n\nOriginal\n");
-        assert_eq!(fs::read_to_string(path).unwrap(), "Original\n");
+        assert_eq!(
+            edits[0].path,
+            agent_directory(root.path(), "codex").join("config.toml")
+        );
+        assert_eq!(edits[0].text, "[features]\ndaemon_auto_start = false\n");
+        assert!(!edits[0].path.exists());
     }
 
     #[test]

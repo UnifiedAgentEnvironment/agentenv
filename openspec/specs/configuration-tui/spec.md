@@ -10,7 +10,16 @@
 
 ### Requirement: Path settings and skill details
 
-Path Configuration SHALL use a 40-character navigation column beside a details column. Enter or Right SHALL expand only the focused path. Left or Esc SHALL collapse the tree. The global scope SHALL show Command Rules before Plugins. Other scopes SHALL omit both.
+Path Configuration SHALL use a 40-character navigation column beside a details column. Enter or Right SHALL expand only the focused path. Left or Esc SHALL collapse the tree. Each scope SHALL show Relative Path, Instructions, and Command Rules in that order. The global scope SHALL additionally show Plugins before Profiles and Skills. Other scopes SHALL omit Plugins and show project-wide command rules read-only.
+
+#### Scenario: Edit instructions for a scope
+
+- **WHEN** a user opens Instructions under Global or a project path
+- **THEN** the details column shows a multiline preview and opens a large editor directly
+- **AND** Global edits `.agentenv/agents/AGENTS.md` and a project path edits `.agentenv/agents/paths/<project-path>/AGENTS.md`
+- **AND** Esc returns to the preview, Shift+Up/Down scrolls it, and save or discard follows the project configuration workflow
+- **AND** changing a path keeps its draft at the new location without overwriting existing instructions
+- **AND** renaming or removing a path preserves its existing private template for review
 
 #### Scenario: Inspect configured profiles and skills
 
@@ -55,22 +64,17 @@ Project Settings SHALL expose Information (ID, Name, Version, Project Layout), R
 - **AND** the local Source determines the read-only target immediately and requires no checkout preparation
 - **AND** target paths remain machine-local and Project Paths selection is constrained to the target
 
-#### Scenario: Configure shared instructions and agents
+#### Scenario: Configure agents
 
 - **WHEN** the user highlights Agents
-- **THEN** the tree lists General first, followed by supported agents and their activation state
-- **AND** General contains the shared
-  `.agentenv/agents/AGENTS.md` file
+- **THEN** the tree lists supported agents and their activation state
 - **AND** individual agents retain Activate and Settings controls
-- **AND** the shared file uses the multiline preview and editor with the
-  existing focus, scrolling and save/discard behavior
-- **AND** long lines soft-wrap in the editor without inserting line breaks
+- **AND** shared instructions are available under Path Configuration
 
 #### Scenario: Save or discard agent files
 
-- **WHEN** the user edits native agent settings or shared instructions
-- **THEN** the editor targets the shared file or the corresponding
-  `config.toml` or `settings.json` in the agent directory
+- **WHEN** the user edits native agent settings or scoped instructions
+- **THEN** the editor targets the corresponding native settings file or scope template
 - **AND** it validates edited settings in the native format before saving
 - **AND** F2, Save & Exit, and Save & Apply persist changed files with the
   manifest, while Exit without Saving discards pending changes

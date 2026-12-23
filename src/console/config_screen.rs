@@ -6,6 +6,7 @@ use super::catalog_cache::{
 use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor, EditorAction};
 use super::directory_browser::{self, bounded_directory, portable_path as portable_relative_path};
 use super::field_panel::render_fields;
+use super::instructions::Instructions;
 use super::selection::{self, checkbox, move_selection, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
 use super::text_input::TextBuffer;
@@ -37,27 +38,49 @@ pub struct ConfigResult {
     agent_files: Vec<AgentFileEdit>,
 }
 
+struct ConfigFileChange {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+    content: Option<Vec<u8>>,
+}
+
 impl ConfigResult {
     pub fn save(&self, root: &Path) -> Result<()> {
-        use crate::workspace::{read_copy, validate_parent, write_copy};
+        use crate::workspace::{
+            empty_instruction_templates, is_instruction_template, read_copy, remove_copy,
+            validate_parent, write_copy,
+        };
         let manifest = config::project_manifest(root);
         let mut files: Vec<_> = self
             .agent_files
             .iter()
-            .map(|edit| {
-                (
-                    edit.path.clone(),
-                    edit.original.as_ref().map(|text| text.as_bytes().to_vec()),
-                    edit.text.as_bytes(),
-                )
+            .map(|edit| ConfigFileChange {
+                path: edit.path.clone(),
+                original: edit.original.as_ref().map(|text| text.as_bytes().to_vec()),
+                content: (!(is_instruction_template(root, &edit.path)
+                    && edit.text.trim().is_empty()))
+                .then(|| edit.text.as_bytes().to_vec()),
             })
             .collect();
+        for (path, contents) in empty_instruction_templates(root)? {
+            if !files.iter().any(|change| change.path == path) {
+                files.push(ConfigFileChange {
+                    path,
+                    original: Some(contents),
+                    content: None,
+                });
+            }
+        }
         validate_parent(&manifest, root)?;
         let original_manifest = read_copy(&manifest)?;
         if original_manifest.as_deref() != Some(self.yaml.as_bytes()) {
-            files.push((manifest, original_manifest.clone(), self.yaml.as_bytes()));
+            files.push(ConfigFileChange {
+                path: manifest,
+                original: original_manifest.clone(),
+                content: Some(self.yaml.as_bytes().to_vec()),
+            });
         }
-        for (path, original, _) in &files {
+        for ConfigFileChange { path, original, .. } in &files {
             validate_parent(path, root)?;
             if read_copy(path)? != *original {
                 return Err(err(
@@ -94,27 +117,36 @@ impl ConfigResult {
 
         let mut applied = 0;
         let result: Result<()> = (|| {
-            for (path, original, content) in &files {
-                write_copy(path, content, original.as_deref())?;
+            for ConfigFileChange {
+                path,
+                original,
+                content,
+            } in &files
+            {
+                match (original.as_deref(), content.as_deref()) {
+                    (_, Some(content)) => write_copy(path, content, original.as_deref())?,
+                    (Some(original), None) => remove_copy(path, original)?,
+                    (None, None) => {}
+                }
                 applied += 1;
             }
             config::load(root)?;
             Ok(())
         })();
         if let Err(mut error) = result {
-            for (path, original, content) in files[..applied].iter().rev() {
-                let rollback = if let Some(original) = original {
-                    validate_parent(path, root)
-                        .and_then(|()| write_copy(path, original, Some(content)))
-                } else {
-                    (|| {
-                        validate_parent(path, root)?;
-                        if read_copy(path)?.as_deref() != Some(*content) {
-                            return Err(err(14, "The file changed after it was written"));
-                        }
-                        fs::remove_file(path).map_err(|error| err(14, error.to_string()))
-                    })()
-                };
+            for ConfigFileChange {
+                path,
+                original,
+                content,
+            } in files[..applied].iter().rev()
+            {
+                let rollback = validate_parent(path, root).and_then(|()| {
+                    match (original.as_deref(), content.as_deref()) {
+                        (Some(original), content) => write_copy(path, original, content),
+                        (None, Some(content)) => remove_copy(path, content),
+                        (None, None) => Ok(()),
+                    }
+                });
                 if let Err(rollback) = rollback {
                     error
                         .message
@@ -1654,6 +1686,22 @@ fn current_scope_name(yaml: &Value, scope: Option<usize>) -> String {
         .unwrap_or_else(|| ".".into())
 }
 
+fn instruction_scopes(yaml: &Value) -> Vec<String> {
+    let mut scopes = vec![".".to_owned()];
+    if let Some(paths) = get(yaml, "project")
+        .and_then(|project| get(project, "paths"))
+        .and_then(Value::as_sequence)
+    {
+        scopes.extend(paths.iter().filter_map(|path| {
+            get(path, "path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+        }));
+    }
+    scopes
+}
+
 fn resolved_target_location(target: Option<&Path>) -> Option<PathBuf> {
     let path = target?.to_path_buf();
     Some(config::canonical(&path).unwrap_or_else(|_| std::path::absolute(&path).unwrap_or(path)))
@@ -1775,13 +1823,20 @@ fn scope_fields(global: bool) -> &'static [(usize, &'static str)] {
     if global {
         &[
             (0, "Relative Path"),
+            (5, "Instructions"),
             (4, "Command Rules"),
             (3, "Plugins"),
             (1, "Profiles"),
             (2, "Skills"),
         ]
     } else {
-        &[(0, "Relative Path"), (1, "Profiles"), (2, "Skills")]
+        &[
+            (0, "Relative Path"),
+            (5, "Instructions"),
+            (4, "Command Rules"),
+            (1, "Profiles"),
+            (2, "Skills"),
+        ]
     }
 }
 
@@ -2228,6 +2283,7 @@ fn render_project_paths(
     skill_description: Option<&str>,
     choices: &ProfileChoices,
     inspector: &InspectorState,
+    instructions: &mut Instructions,
     rule_editor: Option<&mut CommandRuleEditor>,
 ) {
     let [left, right] = tui::config_navigation_columns(area);
@@ -2254,6 +2310,11 @@ fn render_project_paths(
 
     let path_scope = selected_path.checked_sub(1);
     let selected_path_name = current_scope_name(yaml, path_scope);
+
+    if field_cursor == 5 {
+        instructions.render(frame, right, &selected_path_name);
+        return;
+    }
 
     if let InspectorState::Browser(browser) = inspector {
         if matches!(browser.target, BrowserTarget::ProjectPath(_)) {
@@ -2328,7 +2389,11 @@ fn render_project_paths(
         tui::config_scrolling_grid_table(
             frame,
             rows[0],
-            "COMMAND RULES",
+            if path_scope.is_some() {
+                "COMMAND RULES · GLOBAL"
+            } else {
+                "COMMAND RULES"
+            },
             ["DECISION", "AGENTS", "COMMAND"],
             &table,
             rule_cursor.min(table.len().saturating_sub(1)),
@@ -2339,7 +2404,7 @@ fn render_project_paths(
                 crate::ui::theme::INSPECTOR_ACCENT
             },
         );
-        let details = rules.get(rule_cursor).map_or_else(Vec::new, |rule| {
+        let mut details = rules.get(rule_cursor).map_or_else(Vec::new, |rule| {
             vec![
                 ("Command".into(), rule.command.clone()),
                 ("Decision".into(), decision_label(rule.decision).into()),
@@ -2350,6 +2415,9 @@ fn render_project_paths(
                 ),
             ]
         });
+        if path_scope.is_some() {
+            details.push(("Scope".into(), "Project-wide · edit under Global".into()));
+        }
         tui::config_detail_table(frame, rows[2], "RULE DETAILS", &details);
         return;
     }
@@ -4282,6 +4350,7 @@ pub fn run(
     let mut initial_choices = choices.clone();
     let initial_target_snapshot = target.clone();
     let mut agents = AgentSettings::load(root)?;
+    let mut instructions = Instructions::load(root)?;
     let mut configure_profiles = false;
     let mut checkout_prepared = false;
     let mut market_selected = 0usize;
@@ -4370,12 +4439,18 @@ pub fn run(
         {
             path_field_cursor = 0;
         }
+        if active_tab == 2 && path_field_cursor == 5 {
+            let scope = current_scope_name(&yaml, path_selected.checked_sub(1));
+            if let Err(error) = instructions.ensure(&scope) {
+                notice = error.message;
+            }
+        }
         path_rule_cursor =
             path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
         let status = if rule_editor.is_some() {
             "Editing command rule".into()
-        } else if agents.editing() {
-            "Editing agent file".into()
+        } else if agents.editing() || instructions.editing() {
+            "Editing instructions or agent settings".into()
         } else if !notice.is_empty() {
             notice.clone()
         } else if active_tab == 1 {
@@ -4404,7 +4479,8 @@ pub fn run(
             || choices != initial_choices
             || target != initial_target_snapshot
             || pending_input
-            || agents.changed();
+            || agents.changed()
+            || instructions.changed();
         let config_display = if modified {
             format!("{config_id} (modified)")
         } else {
@@ -4427,7 +4503,7 @@ pub fn run(
             InspectorState::View if active_tab == 2 => (
                 (path_focus == 0 && target.as_deref().is_some_and(Path::is_dir))
                     || (path_field_cursor == 2 && path_focus >= 2)
-                    || (path_field_cursor == 4 && path_focus == 2),
+                    || (path_field_cursor == 4 && path_focus == 2 && path_selected == 0),
                 (path_focus == 0 && path_selected > 0)
                     || (path_field_cursor == 2
                         && path_focus >= 2
@@ -4435,6 +4511,7 @@ pub fn run(
                             .get(path_skill_cursor)
                             .is_some_and(|s| !s.inherited))
                     || (path_field_cursor == 4
+                        && path_selected == 0
                         && path_focus == 2
                         && !project_command_rules(&yaml).is_empty()),
             ),
@@ -4477,13 +4554,16 @@ pub fn run(
                 || (active_tab == 0
                     && selected_section == 1
                     && matches!(inspector, InspectorState::View)
-                    && (agents.can_toggle()
-                        || (column_focus == 1 && !agents.is_open() && field_cursor > 0))),
+                    && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))),
             add: can_new,
             delete: can_delete,
             reorder: false,
         };
-        let keys = project_legend(&actions, rule_editor.is_some(), agents.editing());
+        let keys = project_legend(
+            &actions,
+            rule_editor.is_some(),
+            agents.editing() || instructions.editing(),
+        );
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
             path_skill_entries(&yaml, path_selected.checked_sub(1))
                 .get(path_skill_cursor)
@@ -4501,8 +4581,10 @@ pub fn run(
         } else {
             None
         };
-        let refresh_allowed =
-            matches!(inspector, InspectorState::View) && !agents.editing() && rule_editor.is_none();
+        let refresh_allowed = matches!(inspector, InspectorState::View)
+            && !agents.editing()
+            && !instructions.editing()
+            && rule_editor.is_none();
         let metadata_status = format_last_refresh(catalogs.last_refresh(&catalog_sources(&yaml)));
         tui.draw(|frame| {
             let body = tui::config_shell_with_metadata(
@@ -4555,6 +4637,7 @@ pub fn run(
                     skill_description.as_deref(),
                     &choices,
                     &inspector,
+                    &mut instructions,
                     rule_editor.as_mut(),
                 );
                 return;
@@ -4737,6 +4820,7 @@ pub fn run(
 
         tui.bracketed_paste(
             agents.editing()
+                || instructions.editing()
                 || rule_editor.is_some()
                 || matches!(&inspector, InspectorState::Input(form) if form.typing)
                 || matches!(&inspector, InspectorState::Browser(browser) if browser.creating_directory),
@@ -4754,6 +4838,8 @@ pub fn run(
                     if browser.creating_directory {
                         browser.directory_name.paste(&text);
                     }
+                } else if instructions.editing() {
+                    instructions.paste(&text);
                 } else {
                     agents.paste(&text);
                 }
@@ -4816,6 +4902,14 @@ pub fn run(
                 continue;
             }
         }
+        if instructions.editing() {
+            if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
+                instructions.finish_edit();
+            } else {
+                instructions.key(key_event);
+                continue;
+            }
+        }
         if key_event.code == KeyCode::F(2) {
             let mut sources = BTreeSet::new();
             if let InspectorState::Input(form) = &mut inspector {
@@ -4848,13 +4942,14 @@ pub fn run(
                 notice.clear();
                 continue;
             }
-            let agent_files = match agents.edits() {
+            let mut agent_files = match agents.edits() {
                 Ok(edits) => edits,
                 Err(error) => {
                     tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
                     continue;
                 }
             };
+            agent_files.extend(instructions.edits(&instruction_scopes(&yaml)));
             return Ok(Some(ConfigResult {
                 prepared_sources: None,
                 yaml: serialized,
@@ -4958,13 +5053,14 @@ pub fn run(
                     notice = "Choose a target directory before applying".into();
                     continue;
                 }
-                let agent_files = match agents.edits() {
+                let mut agent_files = match agents.edits() {
                     Ok(edits) => edits,
                     Err(error) => {
                         tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
                         continue;
                     }
                 };
+                agent_files.extend(instructions.edits(&instruction_scopes(&yaml)));
                 let prepared_sources = if choice == 1 {
                     let plan = super::catalog_cache::metadata_plan(&proposed)?;
                     let mut messages = Vec::new();
@@ -5537,6 +5633,10 @@ pub fn run(
                                 .and_then(|entry| get(entry, "path"))
                                 .map(string)
                                 .unwrap_or_default();
+                            if let Err(error) = instructions.rename(&old_scope, &relative) {
+                                notice = error.message;
+                                continue;
+                            }
                             if let Some(entry) = get_mut(&mut yaml, "project")
                                 .and_then(|project| get_mut(project, "paths"))
                                 .and_then(Value::as_sequence_mut)
@@ -5804,6 +5904,13 @@ pub fn run(
             let (available_hooks, hooks_locked, hook_scope) =
                 scoped_hook_rows(&yaml, selected_profile, scope, &choices);
             match key_event.code {
+                KeyCode::Up | KeyCode::Down
+                    if path_focus == 1
+                        && path_field_cursor == 5
+                        && key_event.modifiers.contains(KeyModifiers::SHIFT) =>
+                {
+                    instructions.scroll(&current_scope_name(&yaml, scope), key_event);
+                }
                 KeyCode::Left => {
                     path_focus = path_focus.saturating_sub(1);
                 }
@@ -5944,8 +6051,18 @@ pub fn run(
                         notice = "Global represents the target root and cannot be changed".into();
                     }
                 }
+                KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor == 5 => {
+                    if let Err(error) = instructions.start(&current_scope_name(&yaml, scope)) {
+                        notice = error.message;
+                    }
+                }
                 KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor > 0 => {
                     path_focus = 2
+                }
+                KeyCode::Enter | KeyCode::Right
+                    if path_focus == 2 && path_field_cursor == 4 && scope.is_some() =>
+                {
+                    notice = "Command rules apply project-wide. Edit them under Global.".into();
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 4 => {
                     if let Some(rule) = project_command_rules(&yaml).get(path_rule_cursor).cloned()
@@ -6062,6 +6179,7 @@ pub fn run(
                     });
                 }
                 KeyCode::F(8) if path_focus == 0 && path_selected > 0 => {
+                    instructions.discard_scope(&current_scope_name(&yaml, scope));
                     if let Some(paths) = get_mut(&mut yaml, "project")
                         .and_then(|project| get_mut(project, "paths"))
                         .and_then(Value::as_sequence_mut)
@@ -6095,10 +6213,10 @@ pub fn run(
                         selected: 2,
                     });
                 }
-                KeyCode::F(7) if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(7) if path_field_cursor == 4 && path_focus == 2 && scope.is_none() => {
                     rule_editor = Some(CommandRuleEditor::new(None, None));
                 }
-                KeyCode::F(8) if path_field_cursor == 4 && path_focus == 2 => {
+                KeyCode::F(8) if path_field_cursor == 4 && path_focus == 2 && scope.is_none() => {
                     remove_command_rule(&mut yaml, path_rule_cursor);
                     path_rule_cursor =
                         path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
@@ -7393,14 +7511,19 @@ mod scope_menu_tests {
     fn command_rules_and_plugins_are_global_and_follow_relative_path() {
         let mut selected = 0;
         assert!(move_scope_selection(&mut selected, true, true));
+        assert_eq!(selected, 5);
+        assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 4);
         assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 3);
         assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 1);
         assert!(scope_fields(false).iter().all(|(id, _)| *id != 3));
-        assert!(scope_fields(false).iter().all(|(id, _)| *id != 4));
         selected = 0;
+        assert!(move_scope_selection(&mut selected, true, false));
+        assert_eq!(selected, 5);
+        assert!(move_scope_selection(&mut selected, true, false));
+        assert_eq!(selected, 4);
         assert!(move_scope_selection(&mut selected, true, false));
         assert_eq!(selected, 1);
     }
@@ -7934,6 +8057,48 @@ mod agent_file_save_tests {
     use super::*;
 
     #[test]
+    fn saving_removes_empty_instruction_templates() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = config::canonical(temp.path()).unwrap();
+        let shared = root.join(".agentenv/agents/AGENTS.md");
+        let scoped = root.join(".agentenv/agents/paths/frontend/AGENTS.md");
+        let kept = root.join(".agentenv/agents/paths/backend/AGENTS.md");
+        for path in [&scoped, &kept] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        fs::write(&shared, "Old shared instructions\n").unwrap();
+        fs::write(&scoped, "\u{2003}\n").unwrap();
+        fs::write(&kept, " \n").unwrap();
+        let result = ConfigResult {
+            prepared_sources: None,
+            yaml: "apiVersion: uae@v2\nid: demo\nname: Demo\nversion: 0.1.0\nprojectLayout: single\nagents: [codex]\nproject:\n  specification: {enabled: true, type: openspec, path: openspec}\n".into(),
+            target: None,
+            apply: false,
+            resume_tab: None,
+            checkout: false,
+            configure_profiles: false,
+            profile_hooks: vec![],
+            removed_profile_hooks: vec![],
+            agent_files: vec![
+                AgentFileEdit {
+                    path: shared.clone(),
+                    original: Some("Old shared instructions\n".into()),
+                    text: "\t \n".into(),
+                },
+                AgentFileEdit {
+                    path: kept.clone(),
+                    original: Some(" \n".into()),
+                    text: "New instructions\n".into(),
+                },
+            ],
+        };
+        result.save(&root).unwrap();
+        assert!(!shared.exists());
+        assert!(!scoped.exists());
+        assert_eq!(fs::read_to_string(kept).unwrap(), "New instructions\n");
+    }
+
+    #[test]
     fn failed_save_restores_existing_files_and_removes_new_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = config::canonical(temp.path()).unwrap();
@@ -8108,6 +8273,7 @@ mod layout_design_tests {
                         None,
                         &hooks,
                         &InspectorState::View,
+                        &mut Instructions::load(Path::new(".")).unwrap(),
                         editing.then_some(&mut editor),
                     );
                 })
@@ -8122,6 +8288,66 @@ mod layout_design_tests {
                 assert!(rendered.contains("RULE DETAILS"));
                 assert!(rendered.contains("git status *"));
             }
+        }
+    }
+
+    #[test]
+    fn scoped_instructions_use_the_details_pane_and_open_directly() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = config::canonical(temp.path()).unwrap();
+        let template = root.join(".agentenv/agents/paths/frontend/AGENTS.md");
+        fs::create_dir_all(template.parent().unwrap()).unwrap();
+        fs::write(&template, "Frontend guidance\n").unwrap();
+        let yaml: Value = serde_yaml::from_str("project: {paths: [{path: frontend}]}").unwrap();
+        let mut instructions = Instructions::load(&root).unwrap();
+        instructions.ensure("frontend").unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+
+        for editing in [false, true] {
+            if editing {
+                instructions.start("frontend").unwrap();
+            }
+            terminal
+                .draw(|frame| {
+                    render_project_paths(
+                        frame,
+                        frame.area(),
+                        &yaml,
+                        &root,
+                        None,
+                        &[],
+                        &[],
+                        0,
+                        1,
+                        1,
+                        5,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        &BTreeMap::new(),
+                        &InspectorState::View,
+                        &mut instructions,
+                        None,
+                    );
+                })
+                .unwrap();
+            let rendered = screen(&terminal);
+            let relative = rendered.find("Relative Path").unwrap();
+            let instructions = rendered.find("Instructions").unwrap();
+            let rules = rendered.find("Command Rules").unwrap();
+            assert!(relative < instructions && instructions < rules);
+            assert!(rendered.contains("Frontend guidance"));
+            assert!(
+                rendered.contains(if editing {
+                    "EDIT AGENTS.MD"
+                } else {
+                    "AGENTS.MD · SHIFT+"
+                }),
+                "{rendered}"
+            );
         }
     }
 
@@ -8203,6 +8429,7 @@ mod layout_design_tests {
                         None,
                         &hooks,
                         &InspectorState::View,
+                        &mut Instructions::load(Path::new(".")).unwrap(),
                         None,
                     );
                 })
@@ -8278,6 +8505,7 @@ mod layout_design_tests {
                         None,
                         &hooks,
                         &InspectorState::View,
+                        &mut Instructions::load(Path::new(".")).unwrap(),
                         None,
                     );
                 })
@@ -8334,6 +8562,7 @@ mod layout_design_tests {
                     Some("First line\nSecond line\nThird line"),
                     &BTreeMap::new(),
                     &InspectorState::View,
+                    &mut Instructions::load(Path::new(".")).unwrap(),
                     None,
                 );
             })

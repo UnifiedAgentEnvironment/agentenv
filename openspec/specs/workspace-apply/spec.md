@@ -85,7 +85,7 @@ Apply SHALL attempt to refresh configured Marketplace and standalone skill sourc
 Apply SHALL generate at most one shared `AGENTS.md` per checkout scope from
 the private shared template, selected shared profile guidance, documentation
 references and generated skill-scope rules. It SHALL preserve project-owned
-files and the private templates. It SHALL NOT generate `CLAUDE.md`.
+files and nonempty private templates. It SHALL NOT generate `CLAUDE.md`.
 Git-local exclusions SHALL cover managed outputs at the narrowest applicable
 path.
 
@@ -96,6 +96,13 @@ path.
   `.agentenv/agents/paths/<project-path>/AGENTS.md` leads the generated file
 - **AND** the same effective guidance produces the same file for each agent selection
 - **AND** no Claude import or second instruction file is generated
+
+#### Scenario: Link configured project paths
+
+- **WHEN** the project declares paths and shared instructions are generated
+- **THEN** the root `AGENTS.md` lists the configured paths and links to each generated scoped `AGENTS.md`
+- **AND** the root asks agents to read a scoped file before changing files there
+- **AND** paths without generated instructions are listed without a link
 
 #### Scenario: Generate skill-scope rules
 
@@ -145,6 +152,26 @@ path.
 - **WHEN** legacy project instruction files contain text absent from the shared source
 - **THEN** apply reports the paths and requests explicit migration before
   discarding their guidance
+
+### Requirement: Omit empty instructions
+
+Apply SHALL omit an empty or whitespace-only `AGENTS.md` result and remove
+any unchanged managed copy. Config saves and Apply SHALL also remove empty or
+whitespace-only private instruction templates.
+
+#### Scenario: Retire empty instructions
+
+- **WHEN** a scope's resulting instructions contain only whitespace or are empty
+- **THEN** Apply omits its `AGENTS.md` and removes any unchanged managed copy
+- **AND** modified or project-owned files and nonempty private templates are preserved
+- **AND** generated profile guidance, documentation and skill rules still contribute to the result
+
+#### Scenario: Clean private instruction templates
+
+- **WHEN** a shared or path instruction template is empty or contains only whitespace
+- **THEN** saving Config or applying the workspace removes the private template
+- **AND** a dry run reports the removal without changing the file
+- **AND** nonempty templates, other files and symbolic links are preserved
 
 ### Requirement: Expand repository paths in managed outputs
 
