@@ -3,6 +3,7 @@ pub mod config;
 pub mod console;
 pub mod git_url;
 mod hook_settings;
+pub mod mcp;
 mod placeholders;
 pub mod profiles;
 pub mod progress;

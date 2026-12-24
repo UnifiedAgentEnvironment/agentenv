@@ -135,6 +135,8 @@ pub(crate) struct ProfileFile {
     pub git_hooks: Vec<GitHook>,
     #[serde(default)]
     pub command_rules: Vec<CommandRule>,
+    #[serde(default, rename = "mcpServers")]
+    pub mcp_servers: Vec<crate::mcp::Server>,
     #[serde(default)]
     pub assets: Vec<String>,
 }
@@ -184,6 +186,8 @@ pub struct Profile {
     pub git_hooks: Vec<GitHook>,
     #[serde(default)]
     pub command_rules: Vec<CommandRule>,
+    #[serde(default)]
+    pub mcp_servers: Vec<crate::mcp::Server>,
     pub assets: BTreeMap<PathBuf, Vec<u8>>,
 }
 
@@ -207,6 +211,12 @@ pub struct Selection {
     pub excluded_hooks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_command_rules: Vec<CommandRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<crate::mcp::Server>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_mcp_servers: Vec<crate::mcp::Server>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_mcp_servers: Vec<crate::mcp::Server>,
 }
 
 impl Selection {
@@ -222,6 +232,9 @@ impl Selection {
             auto_command_rules: Vec::new(),
             excluded_hooks: Vec::new(),
             excluded_command_rules: Vec::new(),
+            mcp_servers: Vec::new(),
+            excluded_mcp_servers: Vec::new(),
+            auto_mcp_servers: Vec::new(),
         }
     }
 
@@ -229,6 +242,50 @@ impl Selection {
         !self.excluded_hooks.iter().any(|hook| hook == id)
             && (self.hooks.iter().any(|hook| hook == id)
                 || (trusted && self.auto_hooks.iter().any(|hook| hook == id)))
+    }
+
+    pub fn mcp_selected(&self, server: &crate::mcp::Server, trusted: bool) -> bool {
+        !self
+            .excluded_mcp_servers
+            .iter()
+            .any(|entry| entry.id == server.id)
+            && (self.mcp_servers.contains(server)
+                || (trusted && self.auto_mcp_servers.contains(server)))
+    }
+
+    pub fn refresh_mcp_defaults(&mut self, servers: &[crate::mcp::Server], trusted: bool) {
+        let previous = std::mem::take(&mut self.auto_mcp_servers);
+        self.auto_mcp_servers = servers
+            .iter()
+            .filter(|server| {
+                trusted
+                    && !self
+                        .mcp_servers
+                        .iter()
+                        .chain(&self.excluded_mcp_servers)
+                        .any(|entry| entry.id == server.id)
+            })
+            .map(|server| {
+                previous
+                    .iter()
+                    .find(|old| old.id == server.id)
+                    .unwrap_or(server)
+                    .clone()
+            })
+            .collect();
+    }
+
+    pub fn toggle_mcp(&mut self, server: &crate::mcp::Server, trusted: bool) {
+        let selected = self.mcp_selected(server, trusted);
+        self.mcp_servers.retain(|entry| entry.id != server.id);
+        self.auto_mcp_servers.retain(|entry| entry.id != server.id);
+        self.excluded_mcp_servers
+            .retain(|entry| entry.id != server.id);
+        if selected {
+            self.excluded_mcp_servers.push(server.clone());
+        } else {
+            self.mcp_servers.push(server.clone());
+        }
     }
 
     pub fn rule_selected(&self, rule: &CommandRule, trusted: bool) -> bool {
@@ -298,6 +355,8 @@ pub struct ActiveProfile {
     pub hooks: BTreeSet<String>,
     #[serde(default)]
     pub approved_rules: Vec<CommandRule>,
+    #[serde(default)]
+    pub mcp_servers: Vec<crate::mcp::Server>,
 }
 
 fn yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -415,6 +474,12 @@ pub(crate) fn validate_profile(profile: &ProfileFile, id: &str, file: &Path) -> 
         ));
     }
     let mut hook_ids = BTreeSet::new();
+    crate::mcp::validate_servers(&profile.mcp_servers, false).map_err(|message| {
+        err(
+            11,
+            format!("Invalid mcpServers in {}: {message}", file.display()),
+        )
+    })?;
     for (index, rule) in profile.command_rules.iter().enumerate() {
         rule.validate().map_err(|message| {
             err(
@@ -672,18 +737,6 @@ pub(crate) fn catalog_reporting(
                 }
                 let instructions: Option<String> = None;
                 let settings = optional_profile_file(&dir.join(settings), &root)?;
-                if let Some(text) = &settings {
-                    validate_native_settings(agent, text).map_err(|e| {
-                        err(
-                            11,
-                            format!(
-                                "Invalid {}: {e}",
-                                dir.join(agent_filenames(agent).expect("supported agent").1)
-                                    .display()
-                            ),
-                        )
-                    })?;
-                }
                 if instructions.is_some() || settings.is_some() {
                     agent_files.insert(
                         agent.to_owned(),
@@ -724,6 +777,7 @@ pub(crate) fn catalog_reporting(
                 ai_hooks: profile.ai_hooks,
                 git_hooks: profile.git_hooks,
                 command_rules: profile.command_rules,
+                mcp_servers: profile.mcp_servers,
                 assets,
             });
         }
@@ -1018,11 +1072,21 @@ pub(crate) fn activate(config: &Config, catalog: &Catalog) -> Result<Vec<ActiveP
                 .filter(|rule| selection.is_some_and(|entry| entry.rule_selected(rule, trusted)))
                 .cloned()
                 .collect();
+            let mcp_servers = profile
+                .mcp_servers
+                .iter()
+                .filter(|server| {
+                    scope == "."
+                        && selection.is_some_and(|entry| entry.mcp_selected(server, trusted))
+                })
+                .cloned()
+                .collect();
             active.push(ActiveProfile {
                 profile: profile.clone(),
                 scope,
                 hooks,
                 approved_rules,
+                mcp_servers,
             });
         }
     }
@@ -1096,7 +1160,11 @@ pub(crate) fn selection_warnings(config: &Config, catalog: &Catalog) -> Result<V
         let trusted = marketplace_trusted(config, &entry.marketplace);
         let active = explicitly_selected(config, profile, &entry.scope)
             || (trusted && profile.activation == Activation::Forced && entry.scope == ".");
-        if !trusted && (!entry.auto_hooks.is_empty() || !entry.auto_command_rules.is_empty()) {
+        if !trusted
+            && (!entry.auto_hooks.is_empty()
+                || !entry.auto_command_rules.is_empty()
+                || !entry.auto_mcp_servers.is_empty())
+        {
             warnings.push(format!("Trust-generated selections for {} from {} are no longer eligible; review in Config",
                 entry.profile, crate::git_url::redact(&entry.marketplace)));
         }
@@ -1129,6 +1197,14 @@ pub(crate) fn selection_warnings(config: &Config, catalog: &Catalog) -> Result<V
             {
                 warnings.push(format!("Selected command rule {} from {} in {} changed or is unavailable; review in Config",
                     rule.command, entry.profile, crate::git_url::redact(&entry.marketplace)));
+            }
+        }
+        for server in entry.mcp_servers.iter().chain(&entry.auto_mcp_servers) {
+            if !profile.mcp_servers.contains(server) {
+                warnings.push(format!(
+                    "Selected MCP {} in profile {} changed or is unavailable; review in Config",
+                    server.id, entry.profile
+                ));
             }
         }
     }

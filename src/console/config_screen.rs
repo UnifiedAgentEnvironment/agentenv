@@ -7,6 +7,7 @@ use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor
 use super::directory_browser::{self, bounded_directory, portable_path as portable_relative_path};
 use super::field_panel::render_fields;
 use super::instructions::Instructions;
+use super::mcp_editor::McpEditor;
 use super::selection::{self, checkbox, move_selection, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
 use super::text_input::TextBuffer;
@@ -173,7 +174,7 @@ const SECTIONS: [&str; 10] = [
     "Profiles",
     "Skills",
 ];
-const PROJECT_SETTINGS: [usize; 5] = [0, 6, 3, 1, 2];
+const PROJECT_SETTINGS: [usize; 4] = [0, 6, 3, 2];
 const ACTIVATION: [usize; 3] = [5, 8, 9];
 
 fn page_for(section: usize) -> usize {
@@ -240,7 +241,7 @@ fn default_manifest(root: &Path) -> String {
             }
         })
         .collect::<String>();
-    format!("apiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - project: true\n    path: docs/project\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
+    format!("apiVersion: {api_version}\nid: {id:?}\nname: {name:?}\nversion: 0.1.0\nenvironmentVariables: []\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adr: true\n    path: docs/adr\n  - project: true\n    path: docs/project\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: ''\n  profiles: []\n  skills: []\n  paths: []\n", api_version = config::API_VERSION)
 }
 
 fn key(name: &str) -> Value {
@@ -731,7 +732,6 @@ fn filter_marketplace_catalog(info: &mut MarketplaceInfo, entry: &Value) {
         info.profile_hooks.clear();
         info.profile_hook_details.clear();
         info.profile_rules.clear();
-        info.profile_native_settings.clear();
     }
     if !plugins {
         info.plugins.clear();
@@ -1420,6 +1420,12 @@ fn toggle_global_plugin(yaml: &mut Value, id: &str) {
         .any(|p| get(p, "id").and_then(Value::as_str) == Some(id));
     if active {
         plugins.retain(|p| get(p, "id").and_then(Value::as_str) != Some(id));
+        if let Some(overrides) = project
+            .get_mut(key("pluginMcpServers"))
+            .and_then(Value::as_sequence_mut)
+        {
+            overrides.retain(|entry| get(entry, "plugin").and_then(Value::as_str) != Some(id));
+        }
     } else {
         plugins.push(profile_entry(id));
     }
@@ -1513,11 +1519,6 @@ fn profile_options(infos: &[MarketplaceInfo], yaml: &Value) -> Vec<ProfileOption
                     forced: *forced && trusted,
                     declared_forced: *forced,
                     trusted,
-                    native_settings: info
-                        .profile_native_settings
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_default(),
                     hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
                     hook_details: info
                         .profile_hook_details
@@ -1526,6 +1527,11 @@ fn profile_options(infos: &[MarketplaceInfo], yaml: &Value) -> Vec<ProfileOption
                         .unwrap_or_default(),
                     agents: info.agents.clone(),
                     rules: info.profile_rules.get(id).cloned().unwrap_or_default(),
+                    mcp_servers: info
+                        .profile_mcp_servers
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default(),
                 })
         })
         .collect()
@@ -1586,6 +1592,9 @@ fn prepare_profile_choices(yaml: &Value, profiles: &[ProfileOption], choices: &m
                 .collect();
             entry.automatic_profile = profile.forced && scope == ".";
             entry.refresh_defaults(&hooks, &profile.rules, profile.trusted);
+            if scope == "." {
+                entry.refresh_mcp_defaults(&profile.mcp_servers, profile.trusted);
+            }
         }
     }
 }
@@ -1826,6 +1835,7 @@ fn scope_fields(global: bool) -> &'static [(usize, &'static str)] {
             (5, "Instructions"),
             (4, "Command Rules"),
             (3, "Plugins"),
+            (6, "MCP Servers"),
             (1, "Profiles"),
             (2, "Skills"),
         ]
@@ -1845,6 +1855,192 @@ fn project_command_rules(yaml: &Value) -> Vec<CommandRule> {
         .and_then(|project| get(project, "commandRules"))
         .map(|rules| serde_yaml::from_value(rules.clone()).expect("validated command rules"))
         .unwrap_or_default()
+}
+
+fn project_mcp_servers(yaml: &Value) -> Vec<crate::mcp::Server> {
+    get(yaml, "project")
+        .and_then(|project| get(project, "mcpServers"))
+        .and_then(|servers| serde_yaml::from_value(servers.clone()).ok())
+        .unwrap_or_default()
+}
+
+struct McpListEntry {
+    project_index: Option<usize>,
+    plugin: Option<String>,
+    id: String,
+    transport: String,
+    information: String,
+    enabled: bool,
+    partial: bool,
+    default_enabled: bool,
+}
+
+fn project_mcp_entries(yaml: &Value, plugins: &[PluginOption], root: &Path) -> Vec<McpListEntry> {
+    let mut entries: Vec<_> = project_mcp_servers(yaml)
+        .iter()
+        .enumerate()
+        .map(|(index, server)| McpListEntry {
+            project_index: Some(index),
+            plugin: None,
+            id: server.id.clone(),
+            transport: format!("{:?}", server.transport).to_lowercase(),
+            information: server
+                .command
+                .clone()
+                .or_else(|| server.url.clone())
+                .unwrap_or_default(),
+            enabled: server.enabled.unwrap_or(true),
+            partial: false,
+            default_enabled: true,
+        })
+        .collect();
+    let legacy = crate::runtime::legacy_disabled_plugin_mcp(root).unwrap_or_default();
+    let codex_legacy = crate::runtime::codex_disabled_plugin_mcp(root).unwrap_or_default();
+    let overrides: Vec<crate::mcp::PluginServer> = get(yaml, "project")
+        .and_then(|p| get(p, "pluginMcpServers"))
+        .and_then(|v| serde_yaml::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    for plugin in plugins
+        .iter()
+        .filter(|plugin| plugin_active(yaml, &plugin.id))
+    {
+        for (id, server) in &plugin.details.mcp_servers {
+            let identity = crate::runtime::plugin_mcp_key(&plugin.id, id);
+            let defaults: Vec<_> = server
+                .agents
+                .iter()
+                .map(|agent| {
+                    if agent == "claude-code" {
+                        !legacy.contains(&identity)
+                    } else {
+                        !codex_legacy.contains(&identity)
+                    }
+                })
+                .collect();
+            let states: Vec<_> = server
+                .agents
+                .iter()
+                .zip(&defaults)
+                .map(|(agent, default)| {
+                    overrides
+                        .iter()
+                        .find(|entry| {
+                            entry.plugin == plugin.id
+                                && entry.server == *id
+                                && entry.agents.contains(agent)
+                        })
+                        .or_else(|| {
+                            overrides.iter().find(|entry| {
+                                entry.plugin == plugin.id
+                                    && entry.server == *id
+                                    && entry.agents.is_empty()
+                            })
+                        })
+                        .map_or(*default, |entry| entry.enabled)
+                })
+                .collect();
+            let enabled = states.iter().any(|enabled| *enabled);
+            let partial = enabled && states.iter().any(|enabled| !enabled);
+            entries.push(McpListEntry {
+                project_index: None,
+                plugin: Some(plugin.id.clone()),
+                id: id.clone(),
+                transport: server.transport.clone(),
+                information: format!(
+                    "{}/{}{}",
+                    plugin.id,
+                    id,
+                    if partial { " · partially enabled" } else { "" }
+                ),
+                enabled,
+                partial,
+                default_enabled: defaults.iter().all(|enabled| *enabled),
+            });
+        }
+    }
+    entries
+}
+
+fn toggle_plugin_mcp(yaml: &mut Value, entry: &McpListEntry) {
+    let Some(plugin) = &entry.plugin else {
+        return;
+    };
+    let Some(project) = get_mut(yaml, "project").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let values = project
+        .entry(key("pluginMcpServers"))
+        .or_insert_with(|| Value::Sequence(Vec::new()));
+    let Some(values) = values.as_sequence_mut() else {
+        return;
+    };
+    values.retain(|v| {
+        !(get(v, "plugin").and_then(Value::as_str) == Some(plugin.as_str())
+            && get(v, "server").and_then(Value::as_str) == Some(entry.id.as_str()))
+    });
+    let enabled = entry.partial || !entry.enabled;
+    if enabled != entry.default_enabled || entry.partial {
+        if let Ok(value) = serde_yaml::to_value(crate::mcp::PluginServer {
+            plugin: plugin.clone(),
+            server: entry.id.clone(),
+            enabled,
+            agents: Vec::new(),
+        }) {
+            values.push(value);
+        }
+    }
+}
+
+fn save_mcp_server(editor: &mut Option<McpEditor>, yaml: &mut Value, cursor: &mut usize) -> bool {
+    let Some(active) = editor.as_mut() else {
+        return true;
+    };
+    let result = active.finish().and_then(|server| {
+        let project = get_mut(yaml, "project")
+            .and_then(Value::as_mapping_mut)
+            .ok_or("Project settings are unavailable")?;
+        let servers = project
+            .entry(key("mcpServers"))
+            .or_insert_with(|| Value::Sequence(Vec::new()))
+            .as_sequence_mut()
+            .ok_or("MCP servers must be a list")?;
+        let value = serde_yaml::to_value(&server).map_err(|e| e.to_string())?;
+        if servers.iter().enumerate().any(|(i, v)| {
+            Some(i) != active.index
+                && get(v, "id").and_then(Value::as_str) == Some(server.id.as_str())
+        }) {
+            return Err("MCP server id already exists".into());
+        }
+        let index = active.index.unwrap_or(servers.len());
+        if index < servers.len() {
+            servers[index] = value;
+        } else {
+            servers.push(value);
+        }
+        Ok(index)
+    });
+    match result {
+        Ok(index) => {
+            *cursor = index;
+            *editor = None;
+            true
+        }
+        Err(error) => {
+            active.set_error(error);
+            false
+        }
+    }
+}
+
+fn remove_mcp_server(yaml: &mut Value, index: usize) {
+    if let Some(servers) = get_mut(yaml, "project")
+        .and_then(|p| get_mut(p, "mcpServers"))
+        .and_then(Value::as_sequence_mut)
+    {
+        if index < servers.len() {
+            servers.remove(index);
+        }
+    }
 }
 
 fn save_command_rule(
@@ -2180,7 +2376,12 @@ fn scoped_hook_rows(
             } else {
                 event.clone()
             };
-            (enabled, locked, format!("{event} · {origin}"), id.clone())
+            (
+                enabled,
+                locked,
+                format!("Hook · {event}"),
+                format!("{id} · {origin}"),
+            )
         })
         .collect();
     for rule in &profile.rules {
@@ -2218,9 +2419,21 @@ fn scoped_hook_rows(
         rows.push((
             enabled,
             locked,
-            format!("{:?} · {origin}", rule.decision),
-            format!("{}{agents}{reason}", rule.command),
+            format!("Command Rule · {:?}", rule.decision),
+            format!("{}{agents}{reason} · {origin}", rule.command),
         ));
+    }
+    if scope.is_none() {
+        for server in &profile.mcp_servers {
+            let enabled = active_here
+                && selection.is_some_and(|entry| entry.mcp_selected(server, profile.trusted));
+            rows.push((
+                enabled,
+                locked,
+                format!("MCP · {:?}", server.transport).to_lowercase(),
+                server.id.clone(),
+            ));
+        }
     }
     (rows, locked, hook_scope)
 }
@@ -2345,7 +2558,13 @@ fn render_project_paths(
         return;
     }
 
-    let vertical_constraints = if field_cursor == 3 || field_cursor == 4 {
+    let vertical_constraints = if field_cursor == 6 {
+        [
+            Constraint::Percentage(54),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ]
+    } else if matches!(field_cursor, 3 | 4) {
         [
             Constraint::Fill(1),
             Constraint::Length(1),
@@ -2374,6 +2593,55 @@ fn render_project_paths(
         .direction(Direction::Vertical)
         .constraints(vertical_constraints)
         .split(right);
+    if field_cursor == 6 {
+        let servers = project_mcp_entries(yaml, plugins, root);
+        let entries: Vec<_> = servers
+            .iter()
+            .map(|server| {
+                (
+                    server.enabled,
+                    false,
+                    format!("{} · {}", server.id, server.transport),
+                    server.information.clone(),
+                )
+            })
+            .collect();
+        tui::config_activation_table_notice(
+            frame,
+            rows[0],
+            "MCP SERVERS",
+            ["STATUS", "ID / TYPE", "INFORMATION"],
+            &entries,
+            rule_cursor.min(entries.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 { tui::TEAL } else { tui::LINE },
+            None,
+        );
+        if let Some(server) = servers.get(rule_cursor) {
+            let mut details = vec![
+                ("ID".into(), server.id.clone()),
+                ("Type".into(), server.transport.clone()),
+                ("Information".into(), server.information.clone()),
+                (
+                    "Source".into(),
+                    server.plugin.clone().unwrap_or_else(|| "Project".into()),
+                ),
+            ];
+            if let Some(index) = server.project_index {
+                if let Some(definition) = project_mcp_servers(yaml).get(index) {
+                    details.extend(
+                        definition
+                            .details()
+                            .into_iter()
+                            .skip(2)
+                            .filter(|(name, _)| name != "Agents"),
+                    );
+                }
+            }
+            tui::config_detail_table(frame, rows[2], "MCP DETAILS", &details);
+        }
+        return;
+    }
     if field_cursor == 4 {
         let rules = project_command_rules(yaml);
         let table = rules
@@ -2493,8 +2761,8 @@ fn render_project_paths(
             tui::config_activation_table_notice(
                 frame,
                 rows[0],
-                "HOOKS / COMMAND RULES",
-                ["STATUS", "EVENT / RULE", "HOOK / COMMAND"],
+                "PROFILE CONFIGURATION",
+                ["STATUS", "TYPE", "INFORMATION"],
                 &hooks,
                 hook_cursor.min(hooks.len().saturating_sub(1)),
                 matches!(inspector, InspectorState::View),
@@ -2509,9 +2777,15 @@ fn render_project_paths(
                 ));
                 details.push(("Event / Rule".into(), event.clone()));
                 details.push(("Hook / Command".into(), hook_id.clone()));
-                if let Some((profile, hook)) =
-                    selected.and_then(|p| p.hook_details.get(hook_id).map(|h| (p, h)))
-                {
+                if let Some((profile, hook)) = selected.and_then(|profile| {
+                    profile
+                        .hooks
+                        .iter()
+                        .filter(|(id, _)| path_scope.is_none() || !id.starts_with("git:"))
+                        .nth(hook_cursor)
+                        .and_then(|(id, _)| profile.hook_details.get(id))
+                        .map(|hook| (profile, hook))
+                }) {
                     let agents = effective_hook_agents(yaml, profile, hook);
                     details.push(("Scope".into(), hook_scope.clone()));
                     details.push((
@@ -2552,7 +2826,13 @@ fn render_project_paths(
                         .iter()
                         .filter(|(id, _)| path_scope.is_none() || !id.starts_with("git:"))
                         .count();
-                    if let Some(rule) = hook_cursor
+                    if let Some(server) = hook_cursor
+                        .checked_sub(hook_count + profile.rules.len())
+                        .and_then(|index| profile.mcp_servers.get(index))
+                        .filter(|_| path_scope.is_none())
+                    {
+                        details.extend(server.details());
+                    } else if let Some(rule) = hook_cursor
                         .checked_sub(hook_count)
                         .and_then(|index| profile.rules.get(index))
                     {
@@ -2622,15 +2902,6 @@ fn render_project_paths(
                     .into(),
                 ),
             ]);
-            if !profile.native_settings.is_empty() {
-                details.push((
-                    "Native settings".into(),
-                    format!(
-                        "{} · review separately from profile items",
-                        profile.native_settings.join(", ")
-                    ),
-                ));
-            }
         }
         tui::config_detail_table(frame, rows[2], "PROFILE DETAILS", &details);
     } else {
@@ -3472,9 +3743,9 @@ const PROJECT_SETTING_SECTIONS: [&str; 5] = [
 
 fn project_setting_sections(yaml: &Value) -> &'static [usize] {
     if single_repository(yaml) {
-        &[0, 3, 1, 2]
+        &[0, 3, 2]
     } else {
-        &[0, 4, 3, 1, 2]
+        &[0, 4, 3, 2]
     }
 }
 
@@ -3639,11 +3910,11 @@ struct ProfileOption {
     forced: bool,
     declared_forced: bool,
     trusted: bool,
-    native_settings: Vec<String>,
     hooks: Vec<(String, String)>,
     hook_details: BTreeMap<String, crate::profiles::AiHook>,
     agents: Vec<String>,
     rules: Vec<CommandRule>,
+    mcp_servers: Vec<crate::mcp::Server>,
 }
 
 #[derive(Clone)]
@@ -4373,6 +4644,7 @@ pub fn run(
         .map(|workspace| installed_skill_descriptions(&yaml, workspace, &text))
         .unwrap_or_default();
     let mut rule_editor: Option<CommandRuleEditor> = None;
+    let mut mcp_editor: Option<McpEditor> = None;
     let mut changed_catalog_sources = BTreeSet::new();
     let mut refresh_all_catalogs = false;
     let mut previous_markets: Vec<_> = marketplace_entries(&yaml)
@@ -4445,12 +4717,19 @@ pub fn run(
                 notice = error.message;
             }
         }
-        path_rule_cursor =
-            path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1));
+        path_rule_cursor = if path_field_cursor == 6 {
+            path_rule_cursor.min(
+                project_mcp_entries(&yaml, &plugin_options(&infos), root)
+                    .len()
+                    .saturating_sub(1),
+            )
+        } else {
+            path_rule_cursor.min(project_command_rules(&yaml).len().saturating_sub(1))
+        };
         let status = if rule_editor.is_some() {
             "Editing command rule".into()
-        } else if agents.editing() || instructions.editing() {
-            "Editing instructions or agent settings".into()
+        } else if instructions.editing() {
+            "Editing instructions".into()
         } else if !notice.is_empty() {
             notice.clone()
         } else if active_tab == 1 {
@@ -4479,7 +4758,6 @@ pub fn run(
             || choices != initial_choices
             || target != initial_target_snapshot
             || pending_input
-            || agents.changed()
             || instructions.changed();
         let config_display = if modified {
             format!("{config_id} (modified)")
@@ -4503,7 +4781,9 @@ pub fn run(
             InspectorState::View if active_tab == 2 => (
                 (path_focus == 0 && target.as_deref().is_some_and(Path::is_dir))
                     || (path_field_cursor == 2 && path_focus >= 2)
-                    || (path_field_cursor == 4 && path_focus == 2 && path_selected == 0),
+                    || (matches!(path_field_cursor, 4 | 6)
+                        && path_focus == 2
+                        && path_selected == 0),
                 (path_focus == 0 && path_selected > 0)
                     || (path_field_cursor == 2
                         && path_focus >= 2
@@ -4513,12 +4793,16 @@ pub fn run(
                     || (path_field_cursor == 4
                         && path_selected == 0
                         && path_focus == 2
-                        && !project_command_rules(&yaml).is_empty()),
+                        && !project_command_rules(&yaml).is_empty())
+                    || (path_field_cursor == 6
+                        && path_selected == 0
+                        && path_focus == 2
+                        && path_rule_cursor < project_mcp_servers(&yaml).len()),
             ),
             InspectorState::Browser(browser) if !browser.creating_directory => (true, false),
             _ => (false, false),
         };
-        let (can_new, can_delete) = if rule_editor.is_some() {
+        let (can_new, can_delete) = if rule_editor.is_some() || mcp_editor.is_some() {
             (false, false)
         } else {
             (can_new, can_delete)
@@ -4533,17 +4817,21 @@ pub fn run(
             );
         let path_toggle = active_tab == 2
             && matches!(inspector, InspectorState::View)
-            && path_can_toggle(
-                &yaml,
-                profile_catalog.get(path_profile_cursor),
-                path_selected.checked_sub(1),
-                (path_focus, path_field_cursor),
-                path_hook_cursor,
-                path_focus == 2
-                    && path_field_cursor == 3
-                    && plugin_options(&infos).get(path_plugin_cursor).is_some(),
-                &choices,
-            );
+            && ((path_focus == 2
+                && path_field_cursor == 6
+                && path_rule_cursor
+                    < project_mcp_entries(&yaml, &plugin_options(&infos), root).len())
+                || path_can_toggle(
+                    &yaml,
+                    profile_catalog.get(path_profile_cursor),
+                    path_selected.checked_sub(1),
+                    (path_focus, path_field_cursor),
+                    path_hook_cursor,
+                    path_focus == 2
+                        && path_field_cursor == 3
+                        && plugin_options(&infos).get(path_plugin_cursor).is_some(),
+                    &choices,
+                ));
         let actions = AvailableActions {
             toggle: rule_editor
                 .as_ref()
@@ -4557,13 +4845,15 @@ pub fn run(
                     && (agents.can_toggle() || (column_focus == 1 && !agents.is_open()))),
             add: can_new,
             delete: can_delete,
-            reorder: false,
+            reorder: active_tab == 2
+                && path_focus == 2
+                && path_field_cursor == 6
+                && project_mcp_servers(&yaml).len() > 1
+                && project_mcp_entries(&yaml, &plugin_options(&infos), root)
+                    .get(path_rule_cursor)
+                    .is_some_and(|entry| entry.project_index.is_some()),
         };
-        let keys = project_legend(
-            &actions,
-            rule_editor.is_some(),
-            agents.editing() || instructions.editing(),
-        );
+        let keys = project_legend(&actions, rule_editor.is_some(), instructions.editing());
         let skill_description = if active_tab == 2 && path_field_cursor == 2 && path_focus >= 2 {
             path_skill_entries(&yaml, path_selected.checked_sub(1))
                 .get(path_skill_cursor)
@@ -4582,7 +4872,6 @@ pub fn run(
             None
         };
         let refresh_allowed = matches!(inspector, InspectorState::View)
-            && !agents.editing()
             && !instructions.editing()
             && rule_editor.is_none();
         let metadata_status = format_last_refresh(catalogs.last_refresh(&catalog_sources(&yaml)));
@@ -4640,6 +4929,9 @@ pub fn run(
                     &mut instructions,
                     rule_editor.as_mut(),
                 );
+                if let Some(editor) = &mut mcp_editor {
+                    editor.render(frame, tui::config_navigation_columns(content)[1]);
+                }
                 return;
             }
             if active_tab != 0 {
@@ -4819,16 +5111,18 @@ pub fn run(
         })?;
 
         tui.bracketed_paste(
-            agents.editing()
-                || instructions.editing()
+            instructions.editing()
                 || rule_editor.is_some()
+                || mcp_editor.is_some()
                 || matches!(&inspector, InspectorState::Input(form) if form.typing)
                 || matches!(&inspector, InspectorState::Browser(browser) if browser.creating_directory),
         )?;
         let mut key_event = match tui.input()? {
             tui::Input::Key(key) => key,
             tui::Input::Paste(text) => {
-                if let Some(editor) = &mut rule_editor {
+                if let Some(editor) = &mut mcp_editor {
+                    editor.paste(&text);
+                } else if let Some(editor) = &mut rule_editor {
                     editor.paste(&text);
                 } else if let InspectorState::Input(form) = &mut inspector {
                     if form.typing {
@@ -4840,8 +5134,6 @@ pub fn run(
                     }
                 } else if instructions.editing() {
                     instructions.paste(&text);
-                } else {
-                    agents.paste(&text);
                 }
                 continue;
             }
@@ -4867,6 +5159,14 @@ pub fn run(
             }
             continue;
         }
+        if mcp_editor.is_some() {
+            if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10))
+                || !mcp_editor.as_mut().unwrap().key(key_event)
+            {
+                save_mcp_server(&mut mcp_editor, &mut yaml, &mut path_rule_cursor);
+            }
+            continue;
+        }
         if rule_editor.is_some() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
                 if !save_command_rule(&mut rule_editor, &mut yaml, &mut path_rule_cursor) {
@@ -4889,18 +5189,10 @@ pub fn run(
                 continue;
             }
         }
-        if matches!(inspector, InspectorState::View) && !agents.editing() {
+        if matches!(inspector, InspectorState::View) {
             key_event = selection::collection_shortcut(key_event);
         } else if can_new && key_event.code == KeyCode::F(7) {
             key_event.code = KeyCode::Char('n');
-        }
-        if agents.editing() {
-            if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
-                agents.finish_edit();
-            } else {
-                agents.key(key_event, &mut yaml);
-                continue;
-            }
         }
         if instructions.editing() {
             if matches!(key_event.code, KeyCode::F(2) | KeyCode::F(10)) {
@@ -4942,14 +5234,7 @@ pub fn run(
                 notice.clear();
                 continue;
             }
-            let mut agent_files = match agents.edits() {
-                Ok(edits) => edits,
-                Err(error) => {
-                    tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
-                    continue;
-                }
-            };
-            agent_files.extend(instructions.edits(&instruction_scopes(&yaml)));
+            let agent_files = instructions.edits(&instruction_scopes(&yaml));
             return Ok(Some(ConfigResult {
                 prepared_sources: None,
                 yaml: serialized,
@@ -5053,14 +5338,7 @@ pub fn run(
                     notice = "Choose a target directory before applying".into();
                     continue;
                 }
-                let mut agent_files = match agents.edits() {
-                    Ok(edits) => edits,
-                    Err(error) => {
-                        tui.validation_error(&error, &tabs, active_tab, &workspace, &config_id)?;
-                        continue;
-                    }
-                };
-                agent_files.extend(instructions.edits(&instruction_scopes(&yaml)));
+                let agent_files = instructions.edits(&instruction_scopes(&yaml));
                 let prepared_sources = if choice == 1 {
                     let plan = super::catalog_cache::metadata_plan(&proposed)?;
                     let mut messages = Vec::new();
@@ -5248,7 +5526,6 @@ pub fn run(
                                 yaml[key("specificationLocation")] =
                                     serde_yaml::to_value(requested).expect("location");
                             } else if yaml != initial_yaml
-                                || agents.changed()
                                 || choices != initial_choices
                                 || target != initial_target_snapshot
                             {
@@ -5904,6 +6181,26 @@ pub fn run(
             let (available_hooks, hooks_locked, hook_scope) =
                 scoped_hook_rows(&yaml, selected_profile, scope, &choices);
             match key_event.code {
+                KeyCode::F(5) | KeyCode::F(6) if path_focus == 2 && path_field_cursor == 6 => {
+                    if let Some(index) = project_mcp_entries(&yaml, &plugins, root)
+                        .get(path_rule_cursor)
+                        .and_then(|entry| entry.project_index)
+                    {
+                        let count = project_mcp_servers(&yaml).len();
+                        let next = if key_event.code == KeyCode::F(6) {
+                            (index + 1).min(count.saturating_sub(1))
+                        } else {
+                            index.saturating_sub(1)
+                        };
+                        if let Some(servers) = get_mut(&mut yaml, "project")
+                            .and_then(|project| get_mut(project, "mcpServers"))
+                            .and_then(Value::as_sequence_mut)
+                        {
+                            servers.swap(index, next);
+                            path_rule_cursor = next;
+                        }
+                    }
+                }
                 KeyCode::Up | KeyCode::Down
                     if path_focus == 1
                         && path_field_cursor == 5
@@ -5962,6 +6259,13 @@ pub fn run(
                         &mut path_rule_cursor,
                         key_event.code == KeyCode::Down,
                         project_command_rules(&yaml).len(),
+                    );
+                }
+                KeyCode::Up | KeyCode::Down if path_focus == 2 && path_field_cursor == 6 => {
+                    move_selection(
+                        &mut path_rule_cursor,
+                        key_event.code == KeyCode::Down,
+                        project_mcp_entries(&yaml, &plugins, root).len(),
                     );
                 }
                 KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 3 => {
@@ -6058,6 +6362,36 @@ pub fn run(
                 }
                 KeyCode::Enter | KeyCode::Right if path_focus == 1 && path_field_cursor > 0 => {
                     path_focus = 2
+                }
+                KeyCode::Enter | KeyCode::Right if path_focus == 2 && path_field_cursor == 6 => {
+                    if let Some(index) = project_mcp_entries(&yaml, &plugins, root)
+                        .get(path_rule_cursor)
+                        .and_then(|entry| entry.project_index)
+                    {
+                        if let Some(server) = project_mcp_servers(&yaml).get(index).cloned() {
+                            mcp_editor = Some(McpEditor::new(Some(index), Some(server), true));
+                        }
+                    }
+                }
+                KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 6 => {
+                    let entries = project_mcp_entries(&yaml, &plugins, root);
+                    if let Some(entry) = entries
+                        .get(path_rule_cursor)
+                        .filter(|entry| entry.plugin.is_some())
+                    {
+                        toggle_plugin_mcp(&mut yaml, entry);
+                    } else if let Some(server) = get_mut(&mut yaml, "project")
+                        .and_then(|p| get_mut(p, "mcpServers"))
+                        .and_then(Value::as_sequence_mut)
+                        .and_then(|list| list.get_mut(path_rule_cursor))
+                        .and_then(Value::as_mapping_mut)
+                    {
+                        let enabled = server
+                            .get(key("enabled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        server.insert(key("enabled"), Value::Bool(!enabled));
+                    }
                 }
                 KeyCode::Enter | KeyCode::Right
                     if path_focus == 2 && path_field_cursor == 4 && scope.is_some() =>
@@ -6216,6 +6550,22 @@ pub fn run(
                 KeyCode::F(7) if path_field_cursor == 4 && path_focus == 2 && scope.is_none() => {
                     rule_editor = Some(CommandRuleEditor::new(None, None));
                 }
+                KeyCode::F(7) if path_field_cursor == 6 && path_focus == 2 && scope.is_none() => {
+                    mcp_editor = Some(McpEditor::new(None, None, true));
+                }
+                KeyCode::F(8) if path_field_cursor == 6 && path_focus == 2 && scope.is_none() => {
+                    if let Some(index) = project_mcp_entries(&yaml, &plugins, root)
+                        .get(path_rule_cursor)
+                        .and_then(|entry| entry.project_index)
+                    {
+                        remove_mcp_server(&mut yaml, index);
+                        path_rule_cursor = path_rule_cursor.min(
+                            project_mcp_entries(&yaml, &plugins, root)
+                                .len()
+                                .saturating_sub(1),
+                        );
+                    }
+                }
                 KeyCode::F(8) if path_field_cursor == 4 && path_focus == 2 && scope.is_none() => {
                     remove_command_rule(&mut yaml, path_rule_cursor);
                     path_rule_cursor =
@@ -6283,7 +6633,45 @@ pub fn run(
                             "Enable this profile in the current scope before changing items".into();
                     } else if let Some(profile) = selected_profile {
                         let key = (profile.id.clone(), hook_scope.clone());
-                        if path_hook_cursor >= hook_count {
+                        if scope.is_none() && path_hook_cursor >= hook_count + profile.rules.len() {
+                            if let Some(server) = profile
+                                .mcp_servers
+                                .get(path_hook_cursor - hook_count - profile.rules.len())
+                            {
+                                let selection = choices.entry(key).or_insert_with(|| {
+                                    crate::profiles::Selection::new(
+                                        profile.source.clone(),
+                                        profile.id.split('@').next().unwrap_or_default().into(),
+                                        hook_scope.clone(),
+                                    )
+                                });
+                                if !selection.mcp_selected(server, profile.trusted) {
+                                    let details = vec![
+                                        format!("Profile: {}", profile.id),
+                                        format!("MCP: {}", server.id),
+                                        format!("Type: {:?}", server.transport),
+                                        format!(
+                                            "Command / URL: {}",
+                                            server
+                                                .command
+                                                .as_ref()
+                                                .or(server.url.as_ref())
+                                                .map_or("", String::as_str)
+                                        ),
+                                    ];
+                                    if !tui.config_preview(
+                                        "Review MCP server",
+                                        "MCP",
+                                        &details,
+                                        "Enter Select · Esc Cancel",
+                                    )? {
+                                        continue;
+                                    }
+                                }
+                                selection.toggle_mcp(server, profile.trusted);
+                                configure_profiles = true;
+                            }
+                        } else if path_hook_cursor >= hook_count {
                             if let Some(rule) = profile.rules.get(path_hook_cursor - hook_count) {
                                 let selection = choices.entry(key).or_insert_with(|| {
                                     crate::profiles::Selection::new(
@@ -7517,6 +7905,8 @@ mod scope_menu_tests {
         assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 3);
         assert!(move_scope_selection(&mut selected, true, true));
+        assert_eq!(selected, 6);
+        assert!(move_scope_selection(&mut selected, true, true));
         assert_eq!(selected, 1);
         assert!(scope_fields(false).iter().all(|(id, _)| *id != 3));
         selected = 0;
@@ -7758,13 +8148,13 @@ mod project_settings_form_tests {
             "projectLayout: dual\nproject:\n  environmentVariables: [{key: MODE, value: dev}]\n",
         )
         .unwrap();
-        assert_eq!(project_setting_sections(&yaml), &[0, 4, 3, 1, 2]);
+        assert_eq!(project_setting_sections(&yaml), &[0, 4, 3, 2]);
         assert_eq!(
             environment_table_rows(&yaml),
             [["MODE".to_owned(), "dev".to_owned()]]
         );
         yaml[key("projectLayout")] = key("single");
-        assert_eq!(project_setting_sections(&yaml), &[0, 3, 1, 2]);
+        assert_eq!(project_setting_sections(&yaml), &[0, 3, 2]);
         assert_eq!(setting_section_rows(&yaml, 3, None).len(), 4);
     }
 
@@ -8474,7 +8864,7 @@ mod layout_design_tests {
             forced: false,
             declared_forced: false,
             trusted: false,
-            native_settings: Vec::new(),
+            mcp_servers: Vec::new(),
             hooks: vec![("hook-id".into(), "BeforeEdit".into())],
             hook_details: BTreeMap::new(),
             agents: Vec::new(),
@@ -8518,7 +8908,7 @@ mod layout_design_tests {
                     assert!(!rendered.contains("HOOKS / COMMAND RULES"));
                 }
                 (3, 1) => {
-                    assert!(rendered.contains("HOOKS / COMMAND RULES"));
+                    assert!(rendered.contains("PROFILE CONFIGURATION"));
                     assert!(rendered.contains("HOOK DETAILS"));
                     assert!(!rendered.contains("PROFILE DETAILS"));
                 }
@@ -8601,7 +8991,7 @@ mod hook_view_tests {
             forced: false,
             declared_forced: false,
             trusted: false,
-            native_settings: Vec::new(),
+            mcp_servers: Vec::new(),
             hooks: vec![("ai:audit".into(), "PreToolUse".into())],
             hook_details: BTreeMap::new(),
             agents: Vec::new(),
@@ -8703,7 +9093,7 @@ mod hook_view_tests {
             forced: true,
             declared_forced: true,
             trusted: true,
-            native_settings: Vec::new(),
+            mcp_servers: Vec::new(),
             hooks: vec![("ai:audit".into(), "PreToolUse".into())],
             hook_details: BTreeMap::from([("ai:audit".into(), hook.clone())]),
             agents: vec!["codex".into(), "claude-code".into()],

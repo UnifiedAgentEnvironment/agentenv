@@ -84,7 +84,9 @@ pub fn prepare_workspace_reporting(
             &format!("Prepare the {agent} runtime and verify project Marketplace registrations"),
         ))?;
         preflight_reconciliation_sources(native, config)?;
+        let migrate_plugin_mcp = super::mcp::migration_candidates(native, root, config)?;
         ensure_home(native, &config.root)?;
+        changes.extend(super::managed_settings::sync(native, &config.root, root)?);
         changes.extend(sync_defaults(
             native,
             root,
@@ -107,6 +109,13 @@ pub fn prepare_workspace_reporting(
             &format!("Verify and install configured project plugins for {agent}"),
         ))?;
         changes.extend(sync_plugins(native, root, config, &names)?);
+        changes.extend(super::mcp::sync(
+            native,
+            root,
+            config,
+            &workspace.active_profiles,
+            &migrate_plugin_mcp,
+        )?);
         completed_steps += 1;
         progress(Update::substeps(completed_steps, total_steps))?;
         let resolution = command_rules::resolve(config, &workspace.active_profiles, agent);
@@ -231,10 +240,20 @@ pub fn launch_with_report(
         super::defaults::validate_hook_launch(native, args, workspace, config)?;
     }
     if let Some(config) = &config {
+        if !super::managed_settings::managed(native, &config.root) {
+            return Err(err(
+                15,
+                "Managed agent settings are not initialized. Run agentenv apply before starting.",
+            ));
+        }
         if !super::plugins::plugins_current(native, &root, config)
             || !super::marketplaces::marketplaces_current(native, &root, config)
         {
             return Err(err(15, format!("Managed {native} plugins or Marketplaces need reconciliation. Run agentenv apply before starting.")));
+        }
+        let active = workspace.map_or(&[][..], |workspace| workspace.active_profiles.as_slice());
+        if !super::mcp::current(native, &root, config, active)? {
+            return Err(err(15, "Managed MCP configuration needs reconciliation. Run agentenv apply before starting."));
         }
     }
     let managed_home = ensure_home(native, config_root)?;
@@ -295,6 +314,8 @@ pub fn launch_with_report(
             "--no-daemon",
             "--disable",
             "daemon_auto_start",
+            "--disable",
+            "apps",
         ]);
         if let (Some(workspace), Some(config)) = (workspace, config.as_ref()) {
             for value in
@@ -312,7 +333,12 @@ pub fn launch_with_report(
             .env("CLAUDE_CONFIG_DIR", managed_home)
             .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-            .args(["--strict-mcp-config", "--setting-sources", "project"])
+            .args(["--strict-mcp-config", "--setting-sources", "user,project"]);
+        if config.is_some() {
+            command.arg("--mcp-config").arg(root.join(".mcp.json"));
+        }
+        command
+            .args(["--settings", r#"{"disableClaudeAiConnectors": true}"#])
             .args(args);
     }
     drop(guard);

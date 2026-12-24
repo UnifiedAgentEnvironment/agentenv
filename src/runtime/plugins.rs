@@ -156,7 +156,7 @@ pub(super) fn native_command(agent: &str, directory: &Path, root: &Path) -> Resu
 pub(super) struct NativePlugin {
     pub(super) version: Option<String>,
     pub(super) scope: String,
-    identity: Option<Value>,
+    pub(super) identity: Option<Value>,
 }
 
 pub(super) fn installed_plugins(

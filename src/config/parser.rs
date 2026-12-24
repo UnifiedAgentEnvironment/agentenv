@@ -19,6 +19,8 @@ pub fn normalize_manifest(mut value: Value) -> Value {
     let Some(root) = value.as_mapping_mut() else {
         return value;
     };
+    root.entry(yaml_key("agents"))
+        .or_insert_with(|| Value::Sequence(vec![yaml_key("codex"), yaml_key("claude-code")]));
     if let Some(documentation) = root
         .get_mut(yaml_key("project"))
         .and_then(|project| project.get_mut(yaml_key("documentation")))
@@ -157,6 +159,17 @@ pub fn public_manifest(value: Value) -> Value {
         omit_unset_values(&mut value);
         return value;
     };
+    if root
+        .get(yaml_key("agents"))
+        .and_then(Value::as_sequence)
+        .is_some_and(|agents| {
+            agents.len() == 2
+                && agents.iter().any(|a| a.as_str() == Some("codex"))
+                && agents.iter().any(|a| a.as_str() == Some("claude-code"))
+        })
+    {
+        root.remove(yaml_key("agents"));
+    }
     if let Some(agents) = root
         .get_mut(yaml_key("agents"))
         .and_then(Value::as_sequence_mut)
@@ -974,6 +987,28 @@ fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
         &diagnostic,
     )?;
     validate_skills(&manifest.project.skills, "project", &diagnostic)?;
+    crate::mcp::validate_servers(&manifest.project.mcp_servers, true).map_err(|message| {
+        diagnostic.issue(
+            "project.mcpServers",
+            "MCP definitions",
+            "unique valid stdio or http servers",
+            message,
+            "Correct the MCP definitions or remove them.",
+        )
+    })?;
+    crate::mcp::validate_plugin_servers(
+        &manifest.project.plugin_mcp_servers,
+        &manifest.project.plugins,
+    )
+    .map_err(|message| {
+        diagnostic.issue(
+            "project.pluginMcpServers",
+            "Plugin MCP selections",
+            "unique selections for configured plugins",
+            message,
+            "Select servers belonging to configured plugins.",
+        )
+    })?;
     validate_profiles(&manifest.project.profiles, "project.profiles", &diagnostic)?;
     for (index, rule) in manifest.project.command_rules.iter().enumerate() {
         rule.validate().map_err(|message| {
@@ -1170,7 +1205,7 @@ mod marketplace_migration_tests {
         ).unwrap();
         let expected = public_manifest(input.clone());
         let text = serialize_manifest(input).unwrap();
-        assert!(text.contains("agents:\n  - id: codex"), "{text}");
+        assert!(!text.contains("agents:"), "{text}");
         assert!(text.contains("  - type: local"), "{text}");
         assert!(
             text.contains("artefacts: [agents, plugins, skills]"),

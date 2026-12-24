@@ -68,6 +68,21 @@ pub(super) fn plan(
     // Generated project settings and ownership files can contain local paths.
     // Keep newly created outputs local while preserving tracked project files.
     if git {
+        let relative = Path::new(".mcp.json");
+        let already_excluded = workspace
+            .exclusions
+            .iter()
+            .any(|entry| Path::new(entry).ends_with(relative));
+        if config
+            .manifest
+            .agents
+            .iter()
+            .any(|agent| agent == "claude-code")
+            && (!root.join(relative).exists() || already_excluded)
+            && !tracked(root, relative)?
+        {
+            exclusions.push(relative.to_path_buf());
+        }
         for (agent, paths) in [
             (
                 "claude-code",

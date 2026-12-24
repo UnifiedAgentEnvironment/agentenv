@@ -11,6 +11,7 @@ mod input;
 mod instructions;
 mod marketplace_draft;
 pub mod marketplace_screen;
+mod mcp_editor;
 mod selection;
 mod table_layout;
 mod tables;

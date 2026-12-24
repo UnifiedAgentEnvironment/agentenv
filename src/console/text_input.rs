@@ -29,6 +29,13 @@ impl TextBuffer {
         chars.iter().collect()
     }
 
+    pub fn masked(&self) -> Self {
+        Self {
+            chars: vec!['*'; self.chars.len()],
+            cursor: self.cursor,
+        }
+    }
+
     pub fn at_start(&self) -> bool {
         self.cursor == 0
     }

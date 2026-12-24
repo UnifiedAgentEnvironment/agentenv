@@ -36,7 +36,7 @@ case "$1 $2" in
             version=$(cat "$file")
             scope=user
             [ "$agent" != claude ] || scope=project
-            printf '%s{"id":"%s","version":"%s","scope":"%s"}' "$comma" "$id" "$version" "$scope"
+            printf '%s{"id":"%s","version":"%s","scope":"%s","installPath":"%s"}' "$comma" "$id" "$version" "$scope" "$state"
             comma=,
         done
         if [ "$agent" = codex ]; then printf ']}\n'; else printf ']\n'; fi

@@ -3,6 +3,13 @@ mod defaults;
 mod doctor;
 mod home;
 mod launch;
+mod managed_settings;
+mod mcp;
+pub use mcp::preview as preview_mcp;
+pub(crate) use mcp::{
+    codex_disabled as codex_disabled_plugin_mcp, legacy_disabled as legacy_disabled_plugin_mcp,
+    plugin_key as plugin_mcp_key,
+};
 mod marketplaces;
 mod native_rules;
 mod plugins;

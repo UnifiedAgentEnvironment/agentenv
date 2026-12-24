@@ -44,6 +44,7 @@ pub struct Manifest {
     pub layout: ProjectLayout,
     #[serde(rename = "specificationLocation")]
     pub specification_location: Option<SpecificationLocation>,
+    #[serde(default = "default_agents")]
     pub agents: Vec<String>,
     #[serde(default)]
     pub marketplaces: Vec<Marketplace>,
@@ -51,6 +52,9 @@ pub struct Manifest {
 }
 fn default_project_version() -> String {
     "0.1.0".into()
+}
+fn default_agents() -> Vec<String> {
+    vec!["codex".into(), "claude-code".into()]
 }
 fn default_true() -> bool {
     true
@@ -114,6 +118,10 @@ pub struct Project {
     pub profiles: Vec<ProfileDeclaration>,
     #[serde(default, rename = "commandRules")]
     pub command_rules: Vec<crate::command_rules::CommandRule>,
+    #[serde(default, rename = "mcpServers")]
+    pub mcp_servers: Vec<crate::mcp::Server>,
+    #[serde(default, rename = "pluginMcpServers")]
+    pub plugin_mcp_servers: Vec<crate::mcp::PluginServer>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

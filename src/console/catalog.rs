@@ -21,7 +21,8 @@ pub struct MarketplaceInfo {
     pub profile_hook_details: BTreeMap<String, BTreeMap<String, crate::profiles::AiHook>>,
     pub agents: Vec<String>,
     pub profile_rules: BTreeMap<String, Vec<CommandRule>>,
-    pub profile_native_settings: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub profile_mcp_servers: BTreeMap<String, Vec<crate::mcp::Server>>,
     pub skills: Vec<String>,
     pub artefacts: Vec<String>,
     pub skill_descriptions: BTreeMap<String, String>,
@@ -36,6 +37,14 @@ pub struct PluginDetails {
     pub owner: String,
     pub license: String,
     pub hooks: Vec<(String, String)>,
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, PluginMcp>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct PluginMcp {
+    pub transport: String,
+    pub agents: Vec<String>,
 }
 
 fn plugin_hooks(
@@ -186,12 +195,41 @@ fn plugin_details(root: &Path, entry: &serde_json::Value) -> PluginDetails {
             })
         })
         .unwrap_or_default();
+    let mut mcp_servers: BTreeMap<String, PluginMcp> = BTreeMap::new();
+    if let Some(directory) = &directory {
+        for (native, agent) in [("codex", "codex"), ("claude", "claude-code")] {
+            if let Ok(servers) = crate::mcp::plugin_definitions(directory, native) {
+                for (id, definition) in servers {
+                    let transport = definition.get("type").and_then(|v| v.as_str()).unwrap_or(
+                        if definition.get("command").is_some() {
+                            "stdio"
+                        } else {
+                            "http"
+                        },
+                    );
+                    let transport = match transport {
+                        "streamable-http" if native == "codex" => "http",
+                        other => other,
+                    };
+                    if !matches!(transport, "stdio" | "http") {
+                        continue;
+                    }
+                    let entry = mcp_servers.entry(id).or_default();
+                    if entry.transport.is_empty() {
+                        entry.transport = transport.into();
+                    }
+                    entry.agents.push(agent.into());
+                }
+            }
+        }
+    }
     PluginDetails {
         description: field("description"),
         version: field("version"),
         owner,
         license: field("license"),
         hooks: plugin_hooks(directory.as_deref(), &manifests, entry),
+        mcp_servers,
     }
 }
 
@@ -278,18 +316,6 @@ pub(super) fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                     if !path.starts_with(root) {
                         continue;
                     }
-                    if let Some(directory) = path.parent() {
-                        let settings = ["codex", "claude-code"]
-                            .into_iter()
-                            .filter(|agent| {
-                                crate::profiles::agent_filenames(agent).is_some_and(|(_, file)| {
-                                    directory.join("agents").join(agent).join(file).is_file()
-                                })
-                            })
-                            .map(str::to_owned)
-                            .collect();
-                        info.profile_native_settings.insert(id.into(), settings);
-                    }
                     if let Ok(bytes) = fs::read(path) {
                         if let Ok(profile) = serde_yaml::from_slice::<Yaml>(&bytes) {
                             let name = profile.get("name").and_then(Yaml::as_str).unwrap_or(id);
@@ -346,6 +372,11 @@ pub(super) fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                                     serde_yaml::from_value::<Vec<CommandRule>>(rules.clone())
                                 {
                                     info.profile_rules.insert(id.into(), rules);
+                                }
+                            }
+                            if let Some(servers) = profile.get("mcpServers") {
+                                if let Ok(servers) = serde_yaml::from_value(servers.clone()) {
+                                    info.profile_mcp_servers.insert(id.into(), servers);
                                 }
                             }
                         }

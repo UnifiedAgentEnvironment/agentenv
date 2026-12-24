@@ -1,7 +1,7 @@
 use crate::config::{canonical, safe_relative, API_VERSION};
 use crate::profiles::{
-    agent_filenames, validate_catalog, validate_native_settings, validate_profile, Activation,
-    CatalogFile, ProfileAgentFiles, ProfileDeclaration, ProfileFile,
+    agent_filenames, validate_catalog, validate_profile, Activation, CatalogFile,
+    ProfileAgentFiles, ProfileDeclaration, ProfileFile,
 };
 use crate::{err, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -148,6 +148,7 @@ impl MarketplaceDraft {
                 ai_hooks: Vec::new(),
                 git_hooks: Vec::new(),
                 command_rules: Vec::new(),
+                mcp_servers: Vec::new(),
                 assets: Vec::new(),
             },
             None => return Err(err(11, format!("Missing {}", relative.display()))),
@@ -402,17 +403,6 @@ impl MarketplaceDraft {
                         "Move agent-specific instructions to shared instructions.md",
                     ));
                 }
-                if let Some(text) = files.and_then(|f| f.settings.as_deref()) {
-                    validate_native_settings(agent, text).map_err(|e| {
-                        err(
-                            11,
-                            format!(
-                                "Invalid {}: {e}",
-                                parent.join("agents").join(agent).join(settings).display()
-                            ),
-                        )
-                    })?;
-                }
                 for (name, value) in [
                     (instructions, files.and_then(|f| f.instructions.as_ref())),
                     (settings, files.and_then(|f| f.settings.as_ref())),
@@ -606,23 +596,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_native_settings_rules_and_paths_do_not_write() {
+    fn invalid_mcp_rules_and_paths_do_not_write() {
         let root = fixture();
         let mut draft = MarketplaceDraft::load(root.path()).unwrap();
         draft.catalog.name = "Changed".into();
-        draft.profiles[0].agents.get_mut("codex").unwrap().settings = Some("[broken".into());
+        draft.profiles[0].file.mcp_servers.push(crate::mcp::Server {
+            id: "invalid".into(),
+            ..Default::default()
+        });
         assert!(draft.save().is_err());
         assert!(draft.change_path(0, "../outside").is_err());
-        draft.profiles[0].agents.get_mut("codex").unwrap().settings = Some("model = 'ok'".into());
-        draft.profiles[0].agents.insert(
-            "claude-code".into(),
-            ProfileAgentFiles {
-                instructions: None,
-                settings: Some("[]".into()),
-            },
-        );
-        assert!(draft.save().is_err());
-        draft.profiles[0].agents.remove("claude-code");
+        draft.profiles[0].file.mcp_servers.clear();
         draft.profiles[0]
             .file
             .command_rules

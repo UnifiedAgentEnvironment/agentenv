@@ -2,6 +2,7 @@ use super::command_rule_editor::{agents_label, decision_label, CommandRuleEditor
 use super::directory_browser::{self, portable_path};
 use super::field_panel::{agent_controls, render_fields, render_input, DetailFields};
 use super::marketplace_draft::MarketplaceDraft;
+use super::mcp_editor::McpEditor;
 use super::selection::{self, checkbox, AvailableActions, ChoiceAction};
 use super::table_layout::aligned_rows;
 use super::text_editor::{render_text_panel, TextEditor};
@@ -25,7 +26,7 @@ const AGENT_LABELS: [&str; 2] = ["OpenAI Codex", "Claude Code"];
 const FIELDS: [&str; 5] = [
     "Information",
     "Relative Path",
-    "Agents",
+    "MCP Servers",
     "Command Rules",
     "Hooks",
 ];
@@ -36,7 +37,7 @@ enum Node {
     Profile(usize),
     Path(usize),
     Information(usize),
-    Agents(usize),
+    Mcp(usize),
     Agent(usize, usize),
     Rules(usize),
     Hooks(usize),
@@ -68,7 +69,7 @@ impl Navigation {
             match self.field {
                 0 => Node::Information(i),
                 1 => Node::Path(i),
-                2 => self.agent.map_or(Node::Agents(i), |a| Node::Agent(i, a)),
+                2 => Node::Mcp(i),
                 3 => Node::Rules(i),
                 _ => Node::Hooks(i),
             }
@@ -90,14 +91,6 @@ impl Navigation {
                     }
                     let last = field + 1 == FIELDS.len();
                     lines.push(TreeRow::branch(label, &[], last));
-                    if field == 2 && self.field == 2 {
-                        for (a, label) in AGENT_LABELS.iter().enumerate() {
-                            if self.agent == Some(a) {
-                                selected = lines.len();
-                            }
-                            lines.push(TreeRow::branch(label, &[!last], a + 1 == AGENTS.len()));
-                        }
-                    }
                 }
             } else {
                 if i == self.profile {
@@ -128,7 +121,6 @@ impl Navigation {
                 self.row = 0;
                 self.agent = None;
             }
-            (1, 1, Some(Node::Agents(_))) => self.agent = Some(0),
             (1, 1, Some(_)) => {
                 self.focus = 2;
                 self.row = 0;
@@ -158,23 +150,7 @@ impl Navigation {
                 self.agent = None;
             }
             1 => {
-                match (self.field, self.agent, down) {
-                    (2, None, true) => self.agent = Some(0),
-                    (2, Some(a), true) if a + 1 < AGENTS.len() => self.agent = Some(a + 1),
-                    (2, Some(_), true) => {
-                        self.field = 3;
-                        self.agent = None;
-                    }
-                    (2, Some(0), false) => self.agent = None,
-                    (2, Some(a), false) => self.agent = Some(a - 1),
-                    (3, None, false) => {
-                        self.field = 2;
-                        self.agent = Some(AGENTS.len() - 1);
-                    }
-                    _ => {
-                        selection::move_selection(&mut self.field, down, FIELDS.len());
-                    }
-                }
+                selection::move_selection(&mut self.field, down, FIELDS.len());
                 self.row = 0;
             }
             2 => {
@@ -238,7 +214,7 @@ fn profile_summary(draft: &MarketplaceDraft, i: usize) -> Vec<String> {
         ("Tags", tags(file)),
         ("Activation", activation(&file.activation).into()),
         ("Relative Path", portable_path(&relative_path(draft, i))),
-        ("Agents", profile.agents.len().to_string()),
+        ("MCP Servers", file.mcp_servers.len().to_string()),
         ("Command Rules", file.command_rules.len().to_string()),
         (
             "Hooks",
@@ -285,20 +261,11 @@ fn rows(node: Node, draft: &MarketplaceDraft) -> Vec<(String, String)> {
                 pair("Shared instructions", "instructions.md".into()),
             ]
         }
-        Node::Agents(i) => AGENTS
+        Node::Mcp(i) => draft.profiles[i]
+            .file
+            .mcp_servers
             .iter()
-            .enumerate()
-            .map(|(a, id)| {
-                pair(
-                    AGENT_LABELS[a],
-                    if draft.profiles[i].agents.contains_key(*id) {
-                        "[✓]"
-                    } else {
-                        "[ ]"
-                    }
-                    .into(),
-                )
-            })
+            .map(|server| pair(&server.id, format!("{:?}", server.transport).to_lowercase()))
             .collect(),
         Node::Agent(i, a) => {
             let files = draft.profiles[i].agents.get(AGENTS[a]);
@@ -343,7 +310,7 @@ fn title(node: Node) -> &'static str {
         Node::Catalog | Node::Information(_) => "Information",
         Node::Profile(_) => "Profile",
         Node::Path(_) => "Relative Path",
-        Node::Agents(_) => "Agents",
+        Node::Mcp(_) => "MCP Servers",
         Node::Agent(_, a) => AGENT_LABELS[a],
         Node::Rules(_) => "Command Rules",
         Node::Hooks(_) => "Hooks",
@@ -712,6 +679,7 @@ enum Mode {
     Activation(usize, usize),
     Deactivate(usize, usize, usize),
     Rule(usize, Option<usize>, CommandRuleEditor),
+    Mcp(usize, McpEditor),
     Browser(PathBrowser),
     HookType(usize, usize),
     Hook(HookEditor),
@@ -957,16 +925,19 @@ fn available_actions(nav: &Navigation, draft: &MarketplaceDraft, mode: &Mode) ->
         };
     }
     let node = nav.node(draft);
-    let add =
-        (nav.tab == 1 && nav.focus == 0) || matches!(node, Some(Node::Rules(_) | Node::Hooks(_)));
+    let add = (nav.tab == 1 && nav.focus == 0)
+        || matches!(node, Some(Node::Rules(_) | Node::Hooks(_) | Node::Mcp(_)));
     let delete = match (nav.focus, node) {
         (0, Some(Node::Profile(_))) => true,
-        (2, Some(node @ (Node::Rules(_) | Node::Hooks(_)))) => nav.row < rows(node, draft).len(),
+        (2, Some(node @ (Node::Rules(_) | Node::Hooks(_) | Node::Mcp(_)))) => {
+            nav.row < rows(node, draft).len()
+        }
         _ => false,
     };
     let reorder = match (nav.focus, node) {
         (0, Some(Node::Profile(_))) => draft.profiles.len() > 1,
         (2, Some(Node::Rules(i))) => draft.profiles[i].file.command_rules.len() > 1,
+        (2, Some(Node::Mcp(i))) => draft.profiles[i].file.mcp_servers.len() > 1,
         (2, Some(Node::Hooks(i))) => {
             let file = &draft.profiles[i].file;
             match hook_indices(file).get(nav.row) {
@@ -1250,6 +1221,10 @@ fn render(
         },
     );
     let node = nav.node(draft);
+    if let Mode::Mcp(_, editor) = mode {
+        editor.render(frame, right);
+        return;
+    }
     match &mut *mode {
         Mode::Browser(browser) => {
             let (entries, _, _) = browser.entries();
@@ -1497,21 +1472,38 @@ fn render(
         }
         return;
     }
-    if let Node::Agents(_) = node {
-        let table = data
+    if let Node::Mcp(i) = node {
+        let servers = &draft.profiles[i].file.mcp_servers;
+        let table: Vec<_> = servers
             .iter()
-            .map(|(name, active)| [name.clone(), active.clone()])
-            .collect::<Vec<_>>();
-        tui::config_settings_table(
+            .map(|server| {
+                [
+                    server.id.clone(),
+                    format!("{:?}", server.transport).to_lowercase(),
+                    server
+                        .command
+                        .clone()
+                        .or_else(|| server.url.clone())
+                        .unwrap_or_default(),
+                ]
+            })
+            .collect();
+        let details = servers
+            .get(row)
+            .map(|server| server.details())
+            .unwrap_or_default();
+        render_resource_table(
             frame,
             right,
-            "Agents",
-            ["Agent", "Activated"],
+            "MCP Servers",
+            ["ID", "Type", "Information"],
             &table,
+            row,
+            nav.focus == 2,
+            &details,
             None,
             None,
-            usize::MAX,
-            false,
+            None,
         );
         return;
     }
@@ -1709,6 +1701,14 @@ fn begin_edit(nav: &mut Navigation, draft: &MarketplaceDraft) -> Mode {
                 _ => Mode::View,
             }
         }
+        Node::Mcp(i) => draft.profiles[i]
+            .file
+            .mcp_servers
+            .get(row)
+            .cloned()
+            .map_or(Mode::View, |server| {
+                Mode::Mcp(i, McpEditor::new(Some(row), Some(server), false))
+            }),
         Node::Rules(i) => {
             if let Some(rule) = draft.profiles[i].file.command_rules.get(row) {
                 Mode::Rule(
@@ -1755,6 +1755,7 @@ fn add_mode(nav: &Navigation, draft: &MarketplaceDraft) -> Mode {
     }
     match nav.node(draft) {
         Some(Node::Rules(i)) => Mode::Rule(i, None, CommandRuleEditor::marketplace(None, None)),
+        Some(Node::Mcp(i)) => Mode::Mcp(i, McpEditor::new(None, None, false)),
         Some(Node::Hooks(i)) => Mode::HookType(i, 0),
         _ => Mode::View,
     }
@@ -1773,13 +1774,16 @@ fn remove_entry(tui: &mut Tui, nav: &mut Navigation, draft: &mut MarketplaceDraf
                 nav.profile = i.min(draft.profiles.len().saturating_sub(1));
             }
         }
-        Some(node @ (Node::Rules(i) | Node::Hooks(i))) if nav.focus == 2 => {
+        Some(node @ (Node::Rules(i) | Node::Hooks(i) | Node::Mcp(i))) if nav.focus == 2 => {
             let len = rows(node, draft).len();
             if nav.row < len
                 && tui.confirm(title(node), "Remove this entry?", &["Remove", "Cancel"])? == Some(0)
             {
                 let file = &mut draft.profiles[i].file;
                 match node {
+                    Node::Mcp(_) => {
+                        file.mcp_servers.remove(nav.row);
+                    }
                     Node::Rules(_) => {
                         file.command_rules.remove(nav.row);
                     }
@@ -1823,6 +1827,14 @@ fn reorder(nav: &mut Navigation, draft: &mut MarketplaceDraft, down: bool) {
                 nav.row = next;
             }
         }
+        (2, Some(Node::Mcp(i))) => {
+            let servers = &mut draft.profiles[i].file.mcp_servers;
+            if nav.row < servers.len() {
+                let next = step(nav.row, servers.len());
+                servers.swap(nav.row, next);
+                nav.row = next;
+            }
+        }
         (2, Some(Node::Hooks(i))) => {
             let file = &mut draft.profiles[i].file;
             match hook_indices(file).get(nav.row).copied() {
@@ -1855,6 +1867,41 @@ fn edit_key(
         Input::Paste(_) => None,
     };
     Ok(match mode {
+        Mode::Mcp(i, mut editor) => match input {
+            Input::Paste(text) => {
+                editor.paste(&text);
+                Mode::Mcp(i, editor)
+            }
+            Input::Key(key)
+                if matches!(key.code, KeyCode::F(2) | KeyCode::F(10)) || !editor.key(key) =>
+            {
+                match editor.finish() {
+                    Ok(server) => {
+                        let servers = &mut draft.profiles[i].file.mcp_servers;
+                        if servers.iter().enumerate().any(|(index, entry)| {
+                            Some(index) != editor.index && entry.id == server.id
+                        }) {
+                            editor.set_error("MCP server id already exists".into());
+                            Mode::Mcp(i, editor)
+                        } else {
+                            let index = editor.index.unwrap_or(servers.len());
+                            if index < servers.len() {
+                                servers[index] = server;
+                            } else {
+                                servers.push(server);
+                            }
+                            nav.row = index;
+                            Mode::View
+                        }
+                    }
+                    Err(error) => {
+                        editor.set_error(error);
+                        Mode::Mcp(i, editor)
+                    }
+                }
+            }
+            Input::Key(_) => Mode::Mcp(i, editor),
+        },
         Mode::Browser(mut browser) => {
             if browser.key(input, draft, status) {
                 Mode::View
@@ -2426,10 +2473,9 @@ mod tests {
 
         nav.focus = 2;
         nav.field = 2;
-        nav.agent = Some(0);
         let keys = legend(&nav, &draft, &Mode::View);
-        assert!(keys.contains("Enter Select  ·  Space Toggle"));
-        assert!(!keys.contains("F7 Add"));
+        assert!(keys.contains("Enter Select"));
+        assert!(keys.contains("F7 Add"));
         assert!(!keys.contains("F8 Delete"));
 
         nav.field = 3;
@@ -2711,7 +2757,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_submenu_follows_the_requested_tree_order() {
+    fn mcp_menu_follows_the_requested_tree_order() {
         let (_root, draft) = fixture();
         let mut nav = Navigation {
             tab: 1,
@@ -2722,21 +2768,14 @@ mod tests {
         nav.move_row(true, &draft);
         assert_eq!(nav.node(&draft), Some(Node::Path(0)));
         nav.move_row(true, &draft);
-        assert_eq!(nav.node(&draft), Some(Node::Agents(0)));
+        assert_eq!(nav.node(&draft), Some(Node::Mcp(0)));
         let (tree, _) = nav.tree(&draft);
-        assert!(tree.iter().any(|line| line.label() == "OpenAI Codex"));
-        nav.enter(&draft);
-        assert_eq!(nav.node(&draft), Some(Node::Agent(0, 0)));
-        nav.move_row(true, &draft);
-        assert_eq!(nav.node(&draft), Some(Node::Agent(0, 1)));
+        assert!(tree.iter().any(|line| line.label() == "MCP Servers"));
+        assert!(!tree.iter().any(|line| line.label() == "OpenAI Codex"));
         nav.move_row(true, &draft);
         assert_eq!(nav.node(&draft), Some(Node::Rules(0)));
-        nav.move_row(false, &draft);
-        assert_eq!(nav.node(&draft), Some(Node::Agent(0, 1)));
-        nav.enter(&draft);
-        assert_eq!(nav.focus, 2);
-        assert!(nav.back());
-        assert_eq!(nav.node(&draft), Some(Node::Agent(0, 1)));
+        nav.move_row(true, &draft);
+        assert_eq!(nav.node(&draft), Some(Node::Hooks(0)));
     }
 
     #[test]
@@ -2746,7 +2785,7 @@ mod tests {
         assert!(summary[0].contains("one / One"));
         assert!(summary[2].is_empty());
         assert!(summary[6].is_empty());
-        assert!(summary[7].contains("Agents"));
+        assert!(summary[7].contains("MCP Servers"));
         assert!(summary[9].contains("Hooks"));
         let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
         terminal
@@ -2935,32 +2974,18 @@ mod tests {
     }
 
     #[test]
-    fn editing_an_inactive_agent_activates_it_only_when_applied() {
+    fn escaping_a_valid_mcp_draft_saves_it_to_the_profile() {
         let (_root, mut draft) = fixture();
-        let mut nav = Navigation {
-            tab: 1,
-            field: 2,
-            focus: 2,
-            agent: Some(1),
-            row: 1,
-            ..Navigation::default()
-        };
+        let server: crate::mcp::Server = serde_json::from_value(serde_json::json!({
+            "id": "local", "type": "stdio", "command": "node"
+        }))
+        .unwrap();
+        let mut nav = Navigation::default();
         let mut status = String::new();
-        let mode = begin_edit(&mut nav, &draft);
-        assert!(matches!(
-            mode,
-            Mode::Document(DocumentTarget::Agent(0, 1, true), ..)
-        ));
+        let mode = Mode::Mcp(0, McpEditor::new(None, Some(server), false));
         let mode = edit_key(mode, key(KeyCode::Esc), &mut draft, &mut nav, &mut status).unwrap();
         assert!(matches!(mode, Mode::View));
-        assert!(!draft.profiles[0].agents.contains_key("claude-code"));
-        let mode = begin_edit(&mut nav, &draft);
-        let mode = edit_key(mode, key(KeyCode::F(2)), &mut draft, &mut nav, &mut status).unwrap();
-        assert!(matches!(mode, Mode::View));
-        assert_eq!(
-            draft.profiles[0].agents["claude-code"].settings.as_deref(),
-            Some("{}\n")
-        );
+        assert_eq!(draft.profiles[0].file.mcp_servers[0].id, "local");
     }
 
     #[test]

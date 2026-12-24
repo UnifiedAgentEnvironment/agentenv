@@ -309,6 +309,23 @@ fn reconcile(
             ));
         }
         changes.extend(runtime::preview_defaults(&updated, config)?);
+        if let Some(target) = updated.target_root.as_deref() {
+            for agent in &config.manifest.agents {
+                let native = if agent == "claude-code" {
+                    "claude"
+                } else {
+                    "codex"
+                };
+                if agentenv::find_executable(native).is_some() {
+                    changes.extend(runtime::preview_mcp(
+                        native,
+                        target,
+                        config,
+                        &updated.active_profiles,
+                    )?);
+                }
+            }
+        }
         changes.extend(runtime::preview_command_rules(&updated, config)?);
         changes.extend(runtime::preview_hooks(&updated, config)?);
         if let Some(view) = progress {

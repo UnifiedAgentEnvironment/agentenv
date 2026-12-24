@@ -6,7 +6,6 @@ use crate::hook_settings::{self, Groups};
 use crate::workspace::Workspace;
 use crate::{err, profiles, Result};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -428,59 +427,13 @@ fn merge_toml(destination: &Path, sources: &[(PathBuf, String)]) -> Result<bool>
     }
 }
 
-fn overlay_json(current: &mut Value, incoming: Value) {
-    match (current, incoming) {
-        (Value::Object(current), Value::Object(incoming)) => {
-            for (key, value) in incoming {
-                overlay_json(current.entry(key).or_insert(Value::Null), value);
-            }
-        }
-        (current, incoming) => *current = incoming,
-    }
-}
-
-fn merge_migrated_claude(previous: &mut Value, current: Value, path: &Path) -> Result<()> {
-    let hooks = previous.get("hooks").cloned();
-    overlay_json(previous, current);
-    if let Some(hooks) = hooks {
-        let events = hooks.as_object().ok_or_else(|| {
-            err(
-                11,
-                format!("Claude hooks in {} must be an object", path.display()),
-            )
-        })?;
-        let target = previous
-            .as_object_mut()
-            .and_then(|object| {
-                object
-                    .entry("hooks")
-                    .or_insert_with(|| serde_json::json!({}))
-                    .as_object_mut()
-            })
-            .ok_or_else(|| err(11, "Claude hooks must be an object"))?;
-        for (event, groups) in events {
-            let groups = groups
-                .as_array()
-                .ok_or_else(|| err(11, format!("Claude {event} hooks must be an array")))?;
-            let target = target
-                .entry(event.clone())
-                .or_insert_with(|| serde_json::json!([]))
-                .as_array_mut()
-                .ok_or_else(|| err(11, format!("Claude {event} hooks must be an array")))?;
-            for group in groups {
-                if !target.contains(group) {
-                    target.push(group.clone());
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn legacy_settings_present(config: &Config) -> bool {
     [("codex", "config.toml"), ("claude", "settings.json")]
         .iter()
-        .any(|(agent, file)| agent_home(agent, &config.root).join(file).exists())
+        .any(|(agent, file)| {
+            agent_home(agent, &config.root).join(file).exists()
+                && !super::managed_settings::managed(agent, &config.root)
+        })
         || native_rules::legacy_codex_rules(&agent_home("codex", &config.root))
             .is_ok_and(|rules| rules.is_some())
         || [
@@ -511,7 +464,7 @@ pub(crate) fn legacy_settings_present(config: &Config) -> bool {
         })
 }
 
-fn legacy_settings_preview(config: &Config, repository: &Path) -> Result<Vec<String>> {
+fn legacy_settings_preview(config: &Config, _repository: &Path) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     for (old, new) in [
         (".agenthome", ".agentenv/.homedirs"),
@@ -530,11 +483,13 @@ fn legacy_settings_preview(config: &Config, repository: &Path) -> Result<Vec<Str
         let legacy = agent_home(agent, &config.root).join(filename);
         crate::workspace::validate_parent(&legacy, &config.root)?;
         regular_destination(&legacy)?;
-        if legacy.exists() {
+        if legacy.exists() && !super::managed_settings::managed(agent, &config.root) {
             changes.push(format!(
-                "Would move {} to {} and retain a migration backup",
+                "Would back up {} before managing its defaults at {}",
                 legacy.display(),
-                project_dir(agent, repository).join(filename).display()
+                agent_state(agent, &config.root)
+                    .join(format!("legacy-home-{filename}"))
+                    .display()
             ));
         }
     }
@@ -578,230 +533,66 @@ fn legacy_settings_preview(config: &Config, repository: &Path) -> Result<Vec<Str
     Ok(changes)
 }
 
-const CODEX_SESSION_KEYS: &[&str] = &[
-    "projects",
-    "openai_base_url",
-    "chatgpt_base_url",
-    "apps_mcp_product_sku",
-    "model_provider",
-    "model_providers",
-    "notify",
-    "profile",
-    "profiles",
-    "experimental_realtime_ws_base_url",
-    "otel",
-];
-
-fn overlay_session_keys(values: &mut DocumentMut, path: &Path, text: &str) -> Result<()> {
-    let document = text
-        .parse::<DocumentMut>()
-        .map_err(|error| err(11, format!("Invalid {}: {error}", path.display())))?;
-    for &key in CODEX_SESSION_KEYS {
-        if let Some(item) = document.get(key) {
-            if let Some(existing) = values.get_mut(key) {
-                overlay_toml(existing, item);
-            } else {
-                values.as_table_mut().insert(key, item.clone());
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Codex reads these options only from the user or session layer. Supply the
-/// configured project values for this invocation without writing its home.
+/// Managed sandbox and approval defaults live in the isolated Codex home.
 pub(crate) fn codex_session_overrides(
-    config: &Config,
-    repository: &Path,
-    active: &[profiles::ActiveProfile],
+    _config: &Config,
+    _repository: &Path,
+    _active: &[profiles::ActiveProfile],
 ) -> Result<Vec<String>> {
-    let defaults = collect_defaults("codex", repository, config, active)?;
-    let mut values = DocumentMut::new();
-    // Preserve user-layer options from a migrated home only while the backup
-    // still matches the record in the private configuration checkout.
-    let digest_path = agent_state("codex", &config.root).join("legacy-config.sha256");
-    crate::workspace::validate_parent(&digest_path, &config.root)?;
-    regular_destination(&digest_path)?;
-    if digest_path.exists() {
-        let backup = project_dir("codex", repository).join(".agentenv/legacy-config.toml");
-        crate::workspace::validate_parent(&backup, repository)?;
-        regular_destination(&backup)?;
-        let bytes = fs::read(&backup)
-            .map_err(|error| err(11, format!("Cannot read {}: {error}", backup.display())))?;
-        let expected =
-            fs::read_to_string(&digest_path).map_err(|error| err(11, error.to_string()))?;
-        if format!("{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(err(11, format!("Migration backup {} changed. Review it and move desired Codex settings to the project template.", backup.display())));
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|error| err(11, error.to_string()))?;
-        overlay_session_keys(&mut values, &backup, text)?;
-    }
-    for (path, text) in defaults.sources {
-        overlay_session_keys(&mut values, &path, &text)?;
-    }
-    values
-        .as_table()
-        .iter()
-        .map(|(key, item)| {
-            let value = item
-                .clone()
-                .into_value()
-                .map_err(|_| err(11, format!("Cannot render Codex setting {key}")))?;
-            Ok(format!("{key}={value}"))
-        })
-        .collect()
+    Ok(Vec::new())
 }
 
-/// Move the old managed settings into the checkout before reconciling new settings.
-/// Keep the original in the project for recovery if an existing file has conflicting values.
+/// Back up legacy home settings before AgentEnv takes ownership of its defaults.
 pub(crate) fn migrate_legacy_settings(config: &Config, repository: &Path) -> Result<Vec<String>> {
     let mut changes = Vec::new();
-    for (agent, filename, backup_name) in [
-        ("codex", "config.toml", "legacy-config.toml"),
-        ("claude", "settings.json", "legacy-settings.json"),
-    ] {
-        let legacy_home = agent_home(agent, &config.root);
-        let legacy = legacy_home.join(filename);
-        crate::workspace::validate_parent(&legacy, &config.root)?;
-        regular_destination(&legacy)?;
-        if !legacy.exists() {
+    for (agent, filename) in [("codex", "config.toml"), ("claude", "settings.json")] {
+        if super::managed_settings::managed(agent, &config.root) {
             continue;
         }
-        let bytes = fs::read(&legacy)
-            .map_err(|error| err(11, format!("Cannot read {}: {error}", legacy.display())))?;
-        let directory = ensure_project_dir(agent, repository)?;
-        let state = directory.join(".agentenv");
-        crate::workspace::validate_parent(&state.join(backup_name), repository)?;
-        if !state.exists() {
-            fs::create_dir(&state)
-                .map_err(|error| err(11, format!("Cannot create {}: {error}", state.display())))?;
+        let home = agent_home(agent, &config.root);
+        let source = home.join(filename);
+        crate::workspace::validate_parent(&source, &config.root)?;
+        regular_destination(&source)?;
+        if !source.exists() {
+            continue;
         }
-        let backup = state.join(backup_name);
+        let bytes = fs::read(&source).map_err(|e| err(11, e.to_string()))?;
+        let backup = agent_state(agent, &config.root).join(format!("legacy-home-{filename}"));
+        crate::workspace::validate_parent(&backup, &config.root)?;
         regular_destination(&backup)?;
+        if let Some(parent) = backup.parent() {
+            fs::create_dir_all(parent).map_err(|e| err(11, e.to_string()))?;
+        }
         if backup.exists() {
-            if fs::read(&backup).map_err(|error| err(11, error.to_string()))? != bytes {
+            if fs::read(&backup).map_err(|e| err(11, e.to_string()))? != bytes {
                 return Err(err(
                     11,
-                    format!(
-                        "Existing migration backup {} differs from {}. Review both files.",
-                        backup.display(),
-                        legacy.display()
-                    ),
+                    format!("Conflicting legacy home backup {}.", backup.display()),
                 ));
             }
         } else {
             write_settings(&backup, &bytes)?;
         }
-        if agent == "codex" {
-            let digest_path = agent_state("codex", &config.root).join("legacy-config.sha256");
-            crate::workspace::validate_parent(&digest_path, &config.root)?;
-            regular_destination(&digest_path)?;
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            if digest_path.exists()
-                && fs::read_to_string(&digest_path).map_err(|error| err(11, error.to_string()))?
-                    != digest
-            {
-                return Err(err(
-                    11,
-                    format!("Conflicting migration record {}.", digest_path.display()),
-                ));
-            }
-            write_settings(&digest_path, digest.as_bytes())?;
-        }
-        let destination = directory.join(filename);
-        regular_destination(&destination)?;
-        if agent == "codex" {
-            let legacy_text =
-                String::from_utf8(bytes).map_err(|error| err(11, error.to_string()))?;
-            let mut sources = vec![(legacy.clone(), legacy_text)];
-            if destination.exists() {
-                sources.push((
-                    destination.clone(),
-                    fs::read_to_string(&destination).map_err(|error| err(11, error.to_string()))?,
-                ));
-            }
-            merge_toml(&destination, &sources)?;
-        } else {
-            let mut previous: Value = serde_json::from_slice(&bytes)
-                .map_err(|error| err(11, format!("Invalid {}: {error}", legacy.display())))?;
-            let old_hooks = read_hooks(&legacy_home)?;
+        if agent == "claude" {
+            let previous: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| err(11, format!("Invalid {}: {e}", source.display())))?;
+            let old_hooks = read_hooks(&home)?;
             if !old_hooks.is_empty() {
-                (previous, _) = hook_settings::reconcile_claude(
-                    &legacy,
+                let (clean, _) = hook_settings::reconcile_claude(
+                    &source,
                     &previous,
                     &old_hooks,
                     &Groups::new(),
                 )?;
-            }
-            if !previous.is_object() {
-                return Err(err(
-                    11,
-                    format!("{} must contain a JSON object", legacy.display()),
-                ));
-            }
-            if destination.exists() {
-                let current: Value = serde_json::from_slice(
-                    &fs::read(&destination).map_err(|error| err(11, error.to_string()))?,
-                )
-                .map_err(|error| err(11, format!("Invalid {}: {error}", destination.display())))?;
-                merge_migrated_claude(&mut previous, current, &legacy)?;
-            }
-            write_settings(
-                &destination,
-                &serde_json::to_vec_pretty(&previous)
-                    .map_err(|error| err(11, error.to_string()))?,
-            )?;
-            for name in ["command-rules.json", "default-settings-keys.json"] {
-                let source = legacy_home.join(".agentenv").join(name);
-                regular_destination(&source)?;
-                if source.exists() {
-                    let target = state.join(name);
-                    regular_destination(&target)?;
-                    let data = fs::read(&source).map_err(|error| err(11, error.to_string()))?;
-                    if target.exists()
-                        && fs::read(&target).map_err(|error| err(11, error.to_string()))? != data
-                    {
-                        return Err(err(
-                            11,
-                            format!(
-                                "Conflicting ownership records {} and {}",
-                                source.display(),
-                                target.display()
-                            ),
-                        ));
-                    }
-                    if !target.exists() {
-                        write_settings(&target, &data)?;
-                    }
-                }
+                let output =
+                    serde_json::to_vec_pretty(&clean).map_err(|e| err(11, e.to_string()))?;
+                write_settings(&source, &output)?;
             }
         }
-        fs::remove_file(&legacy).map_err(|error| {
-            err(
-                11,
-                format!("Cannot remove migrated {}: {error}", legacy.display()),
-            )
-        })?;
         changes.push(format!(
-            "Moved {} to {}",
-            legacy.display(),
-            destination.display()
+            "Backed up legacy {agent} home settings to {}",
+            backup.display()
         ));
-        if agent == "claude" {
-            for name in [
-                "command-rules.json",
-                "default-settings-keys.json",
-                "hooks.json",
-            ] {
-                let source = legacy_home.join(".agentenv").join(name);
-                regular_destination(&source)?;
-                if source.exists() {
-                    fs::remove_file(&source).map_err(|error| {
-                        err(11, format!("Cannot remove {}: {error}", source.display()))
-                    })?;
-                }
-            }
-        }
     }
     // Older homes may contain ownership records even if settings.json is gone.
     let legacy_claude = agent_home("claude", &config.root).join(".agentenv");
@@ -908,7 +699,7 @@ struct NativeDefaults {
 
 fn collect_defaults(
     agent: &str,
-    repository: &Path,
+    _repository: &Path,
     config: &Config,
     active: &[profiles::ActiveProfile],
 ) -> Result<NativeDefaults> {
@@ -918,64 +709,31 @@ fn collect_defaults(
         "codex"
     };
     let filename = settings_filename(agent_id);
-    let paths = crate::placeholders::RepositoryPaths::new(&config.root, repository)?;
-    let expand = |text: &str| -> Result<String> {
-        let bytes = paths.render(Path::new(filename), text.as_bytes())?;
-        String::from_utf8(bytes).map_err(|e| err(11, format!("Invalid {filename}: {e}")))
-    };
-    let destination = project_dir(agent, repository).join(filename);
-    let mut sources = Vec::new();
     let mut changes = Vec::new();
-    let mut ordered = active.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|p| p.profile.catalog_order);
-    for profile in ordered {
-        if !profile.profile.agents.is_empty()
-            && !profile.profile.agents.iter().any(|a| a == agent_id)
-        {
-            continue;
-        }
-        let Some(text) = profile
+    if let Some((path, _)) = read_agent_file(&config.root, agent_id, filename)? {
+        changes.push(format!(
+            "Skipped legacy {agent_id} settings at {}; move MCP definitions to project.mcpServers",
+            path.display()
+        ));
+    }
+    for profile in active.iter().filter(|profile| profile.scope == ".") {
+        if profile
             .profile
             .agent_files
             .get(agent_id)
-            .and_then(|f| f.settings.as_ref())
-        else {
-            continue;
-        };
-        if profile.scope != "." {
-            let selected_at_root = active.iter().any(|other| {
-                other.scope == "."
-                    && other.profile.id == profile.profile.id
-                    && other.profile.marketplace == profile.profile.marketplace
-            });
-            if !selected_at_root {
-                changes.push(format!(
-                    "Skipped {agent_id} settings from profile {} at {}: agent home is shared",
-                    profile.profile.id, profile.scope
-                ));
-            }
-            continue;
+            .and_then(|files| files.settings.as_ref())
+            .is_some()
+        {
+            changes.push(format!(
+                "Skipped legacy {agent_id} settings from profile {}; use mcpServers in the profile",
+                profile.profile.id
+            ));
         }
-        let label = PathBuf::from(format!(
-            "profile {}@{}/agents/{agent_id}/{filename}",
-            profile.profile.id, profile.profile.marketplace
-        ));
-        sources.push((label, expand(text)?));
-        changes.push(format!(
-            "Applied {agent_id} settings from profile {} to {}",
-            profile.profile.id,
-            destination.display()
-        ));
     }
-    if let Some((path, source)) = read_agent_file(&config.root, agent_id, filename)? {
-        changes.push(format!(
-            "Applied {agent_id} project settings from {} to {}",
-            path.display(),
-            destination.display()
-        ));
-        sources.push((path, expand(&source)?));
-    }
-    Ok(NativeDefaults { sources, changes })
+    Ok(NativeDefaults {
+        sources: Vec::new(),
+        changes,
+    })
 }
 
 /// Plan native settings using the same expanded sources and merge logic as Apply.
@@ -1294,8 +1052,8 @@ pub(crate) fn validate_hook_launch(
                     let sources = inline
                         .or_else(|| iter.next().map(String::as_str))
                         .ok_or_else(|| blocker(flag))?;
-                    if sources != "project" {
-                        return Err(blocker("--setting-sources must remain project"));
+                    if sources != "user,project" {
+                        return Err(blocker("--setting-sources must remain user,project"));
                     }
                 }
                 "--settings" => {

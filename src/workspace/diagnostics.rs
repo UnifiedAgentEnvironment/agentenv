@@ -489,6 +489,18 @@ fn check_workspace(
                 error.message,
             )),
         }
+        match crate::runtime::preview_mcp(native, target, &config, &active_profiles) {
+            Ok(pending) => checks.push(Check::new(
+                format!("mcp.{native}"),
+                pending.is_empty(),
+                if pending.is_empty() {
+                    format!("Managed {native} MCP configuration is current.")
+                } else {
+                    format!("{}. Run agentenv apply.", pending.join(". "))
+                },
+            )),
+            Err(error) => checks.push(Check::new(format!("mcp.{native}"), false, error.message)),
+        }
         if let Err(error) = crate::runtime::marketplace_preview(native, target, &config) {
             checks.push(Check::new(
                 format!("marketplace.{native}.reconciliation"),
